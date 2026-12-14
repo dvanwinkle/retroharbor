@@ -16,3 +16,5 @@ sh scripts/check.sh
 ```
 
 For local development build with npm run build in web, then run python -m uvicorn server.main:app from the root. Use a disposable library/ directory. See README for runtime settings.
+
+CI uses Node 24 for browser checks and Node 26 for the container builder. Run Go 1.25+ tests with `cd agent && go vet ./... && go test -race ./...`. From the root, `sh scripts/build-agent.sh /tmp/retroharbor-build` creates static Linux binaries in a new output directory. See deploy/relay/README.md for the full isolated network test.

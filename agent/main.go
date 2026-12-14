@@ -168,7 +168,14 @@ func main() {
 	mode := flag.String("adapter", "sim", "sim, desktop, knulli or batocera")
 	simulate := flag.String("simulate-play", "", "offline simulator game ID")
 	seconds := flag.Int("seconds", 1, "simulated play duration")
+	diagnose := flag.Bool("probe", false, "read-only KNULLI compatibility report")
 	flag.Parse()
+	if *diagnose {
+		if err := json.NewEncoder(os.Stdout).Encode(probe(knulli{})); err != nil {
+			log.Fatal("cannot write report")
+		}
+		return
+	}
 	if *state == "" || *roms == "" {
 		log.Fatal("set -state and -roms")
 	}

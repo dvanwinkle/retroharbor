@@ -151,3 +151,45 @@ func TestDesktopLease(t *testing.T) {
 		t.Fatal("stale lease")
 	}
 }
+
+func TestFrontendContract(t *testing.T) {
+	for _, tc := range []struct {
+		code int
+		body string
+		idle bool
+	}{
+		{201, `{"msg":"NO GAME RUNNING"}`, true},
+		{200, `{"game":"synthetic"}`, false},
+		{201, `{"msg":"NO GAME RUNNING"} error`, false},
+		{403, "", false}, {302, "", false},
+	} {
+		t.Run(fmt.Sprint(tc.code, tc.idle), func(t *testing.T) {
+			var reload atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/runningGame":
+					w.WriteHeader(tc.code)
+					fmt.Fprint(w, tc.body)
+				case "/reloadgames":
+					reload.Add(1)
+					w.WriteHeader(200)
+				default:
+					t.Error("unsupported action")
+				}
+			}))
+			defer server.Close()
+			adapter := knulli{endpoint: server.URL}
+			if (adapter.idle() == nil) != tc.idle {
+				t.Fatal("unsafe idle decision")
+			}
+			if reload.Load() != 0 {
+				t.Fatal("status mutated frontend")
+			}
+			if tc.idle {
+				if err := adapter.reload(); err != nil || reload.Load() != 1 {
+					t.Fatal("refresh failed")
+				}
+			}
+		})
+	}
+}

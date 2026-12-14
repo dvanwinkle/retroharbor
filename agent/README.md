@@ -53,3 +53,9 @@ Sync a freshly assigned player device with rules via `-once`. With that agent st
 The opt-in desktop adapter expects a cooperating launcher to refresh a regular file named idle in the private state directory only while idle, deleting it before play. A missing or older-than-ten-second lease blocks installation. On a change, read the JSON string from reload.json and atomically write that same string to reloaded.json only after a successful refresh. Without a matching receipt within five seconds the agent reports failure. The launcher is responsible for excluding starts during installation. No external command is accepted.
 
 The experimental batocera adapter shares the KNULLI loopback API checks. Verify the exact OS and permissions before use. Neither physical target is certified. For remote deployment see the [relay guide](../deploy/relay/README.md).
+
+## Read-only compatibility probe
+
+The Linux ARM64 and AMD64 binaries support `-probe` before enrollment. Run only the matching binary on a test system. For example, on the ARM64 handheld run `./retroharbor-linux-arm64 -probe` once at the menu and again with a game already running. The JSON report includes architecture, presence of standard directories, system CA availability, a coarse clock check and the frontend status category. It does not pair, persist state, enumerate games, change metadata or request a reload. The only HTTP request goes to the device's loopback running-game endpoint.
+
+An idle result depends on an exact API response. Unknown or unreachable results block installation. A directory check does not prove write permission, available space, executable support or persistence. Include the firmware version separately when reporting results. Verify the downloaded binaries with SHA256SUMS before use. Builds are unsigned developer previews.

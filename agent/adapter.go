@@ -26,26 +26,39 @@ func (s simulator) idle() error {
 }
 func (s simulator) reload() error { return save(filepath.Join(s.state, "refresh.json"), time.Now()) }
 
-type knulli struct{}
+type knulli struct{ endpoint string }
 
-func local(route string) (*http.Response, error) {
+func (k knulli) local(route string) (*http.Response, error) {
+	if k.endpoint == "" {
+		k.endpoint = "http://127.0.0.1:1234"
+	}
 	c := http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return c.Get("http://127.0.0.1:1234/" + route)
+	return c.Get(k.endpoint + "/" + route)
 }
-func (knulli) idle() error {
-	r, err := local("runningGame")
+func (k knulli) status() string {
+	r, err := k.local("runningGame")
 	if err != nil {
-		return errBusy
+		return "unreachable"
 	}
 	defer r.Body.Close()
+	if r.StatusCode == 200 {
+		return "busy-or-unknown"
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 1025))
 	var v struct{ Msg string }
-	if r.StatusCode != 201 || json.NewDecoder(io.LimitReader(r.Body, 1024)).Decode(&v) != nil || v.Msg != "NO GAME RUNNING" {
+	if err != nil || len(raw) > 1024 || r.StatusCode != 201 || json.Unmarshal(raw, &v) != nil || v.Msg != "NO GAME RUNNING" {
+		return "unrecognized"
+	}
+	return "idle"
+}
+func (k knulli) idle() error {
+	if k.status() != "idle" {
 		return errBusy
 	}
 	return nil
 }
-func (knulli) reload() error {
-	r, err := local("reloadgames")
+func (k knulli) reload() error {
+	r, err := k.local("reloadgames")
 	if err != nil {
 		return err
 	}
