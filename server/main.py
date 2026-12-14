@@ -22,7 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import create_engine, event
 from sqlalchemy.exc import IntegrityError
 
-from . import assets, catalog, devices, family, policy, saves
+from . import assets, catalog, devices, family, integrations, policy, saves
 from .library import recover, worker
 
 
@@ -129,7 +129,9 @@ def create() -> FastAPI:
                 req.method != "GET"
                 and not (
                     public
-                    and req.url.path.startswith("/api/v1/agent/")
+                    and req.url.path.startswith(
+                        ("/api/v1/agent/", "/api/v1/integrations/")
+                    )
                     and "origin" not in req.headers
                     and "cookie" not in req.headers
                 )
@@ -262,6 +264,7 @@ def create() -> FastAPI:
         except IntegrityError:
             raise HTTPException(409, "Choose a unique name and valid games.") from None
 
+    integrations.register(api, db, public)
     policy.register(private, api, db)
     family.register(private, api, db, member, hasher)
     devices.register(private, api, db, root, public)

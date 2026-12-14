@@ -73,3 +73,5 @@ Expand a player under Family and requests to set school-night and weekend end ho
 The simulator stores the received policy, including its allowed game IDs, for seven days. It rejects new simulated sessions after expiry or backward clock movement and reserves up to five seconds before each interval. A restart can therefore count a few extra seconds. A temporary extension overrides time limits until 15 minutes after the server action and does not override game eligibility. The player total combines reported time today. Limits are enforced separately per device and cannot prevent playing on two offline devices. Clock jumps, lost state, unrestricted launchers and removable storage can bypass controls.
 
 **No real emulator enforcement is claimed.** Policy received means stored, not enforced by KNULLI. A simulated session warns before expiry and exits cooperatively. No emulator is terminated and no frontend is locked down. Real hardware tests remain required.
+
+See [optional integrations](docs/INTEGRATIONS.md) for approved fulfillment, external library imports and notification delivery.

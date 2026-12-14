@@ -6,6 +6,8 @@ services:
     environment:
       PUBLIC_URL: "${PUBLIC_URL:-}"
       PLATFORMS: "${PLATFORMS:-}"
+      EVENT_TOKEN_SHA256: "${EVENT_TOKEN_SHA256:-}"
+      IMPORT_TOKEN_SHA256: "${IMPORT_TOKEN_SHA256:-}"
     volumes:
       - state:/data
       - ${LIBRARY_PATH:-../library}:/library:ro

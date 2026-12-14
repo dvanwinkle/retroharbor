@@ -86,7 +86,7 @@ def test_library(folder):
         assert rom.read_bytes() == b"synthetic"
     with sqlite3.connect(folder.parents[1] / "data/app.db") as db:
         assert db.execute("select version_num from alembic_version").fetchone() == (
-            "007",
+            "008",
         )
         db.execute("insert into jobs(state,attempts) values('running',1)")
     with client() as c:
@@ -481,3 +481,53 @@ def test_rating_policy(folder):
             assert c.post(f"/api/v1/player/{offer}/request").is_success == visible
             assert c.post(f"/api/v1/policies/{person}/extend").status_code == 403
             c.post("/api/v1/auth/login", json=AUTH)
+
+
+def test_integrations(folder, monkeypatch, tmp_path):
+    import hashlib
+
+    from scripts import notify
+
+    origin = "https://games.example.org"
+    with client() as c:
+        c.post("/api/v1/auth/setup", json=AUTH)
+        assert c.get("/api/v1/integrations/events").status_code == 404
+    monkeypatch.setenv("PUBLIC_URL", origin)
+    event = "e" * 48
+    importer = "i" * 48
+    for name, value in [("EVENT", event), ("IMPORT", importer)]:
+        monkeypatch.setenv(
+            name + "_TOKEN_SHA256", hashlib.sha256(value.encode()).hexdigest()
+        )
+    with client(origin) as c:
+        prefix = "/api/v1/integrations/"
+        auth = {"Authorization": "Bearer " + event}
+        other = {"Authorization": "Bearer " + importer}
+        assert c.post(prefix + "rescan", headers=auth).status_code == 401
+        assert c.post(prefix + "rescan", headers=other).status_code == 202
+        assert c.post(prefix + "rescan", headers=other).status_code == 429
+        assert c.get(prefix + "waiting", headers=auth).status_code == 401
+        assert c.get(prefix + "events", headers=other).status_code == 401
+        assert c.get("/api/v1/library", headers=other).status_code == 401
+        c.post("/api/v1/auth/login", json=AUTH)
+        view(c)
+        entries = c.get(prefix + "events", headers=auth).json()
+        assert set(entries[0]) == {"id", "kind", "created"}
+        assert (
+            c.get(
+                prefix + "events?after=" + str(entries[-1]["id"]), headers=auth
+            ).json()
+            == []
+        )
+    cursor = tmp_path / "cursor"
+
+    def fake(url, method, headers, body=None):
+        if method == "GET":
+            return b'[{"id":1,"kind":"save.verified","created":1,"private":"secret"}]'
+        assert "Authorization" not in headers and b"secret" not in body
+        raise RuntimeError("outage")
+
+    monkeypatch.setattr(notify, "exchange", fake)
+    with pytest.raises(RuntimeError):
+        notify.deliver(cursor, origin, event, "https://example.org")
+    assert not cursor.exists()
