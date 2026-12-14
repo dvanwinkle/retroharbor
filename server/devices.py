@@ -131,7 +131,7 @@ def register(
             return [
                 dict(row._mapping)
                 for row in c.exec_driver_sql(
-                    "select id,name,state,seen,version,free,revision,applied,report,coalesce(seen>unixepoch()-90,0) online from devices order by name"
+                    "select id,person,name,state,seen,version,free,revision,applied,report,coalesce(seen>unixepoch()-90,0) online from devices order by name"
                 )
             ]
 

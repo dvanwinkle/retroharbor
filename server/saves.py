@@ -1,4 +1,4 @@
-"""Bounded immutable single-user save snapshots and explicit restore copies."""
+"""Bounded immutable per-player save snapshots and explicit restore copies."""
 
 import hashlib
 import re
@@ -65,7 +65,7 @@ def register(private: APIRouter, api: APIRouter, db: Engine) -> None:
         with db.connect() as c:
             versions = [
                 dict(row._mapping)
-                for row in c.exec_driver_sql("""select s.id,s.game,s.name,s.sha,s.created,length(s.body) size,g.title,d.name device
+                for row in c.exec_driver_sql("""select d.person,s.id,s.game,s.name,s.sha,s.created,length(s.body) size,g.title,d.name device
     from saves s join games g on s.game=g.id join devices d on d.id=s.device order by s.rowid desc""")
             ]
             restores = [
@@ -81,7 +81,8 @@ def register(private: APIRouter, api: APIRouter, db: Engine) -> None:
         with db.begin() as c:
             c.exec_driver_sql("begin immediate")
             row = c.exec_driver_sql(
-                "select game from saves where id=?", (version,)
+                "select game,person from saves join devices on saves.device=devices.id where saves.id=?",
+                (version,),
             ).first()
             if (
                 not row
@@ -90,6 +91,15 @@ def register(private: APIRouter, api: APIRouter, db: Engine) -> None:
                 ).first()
             ):
                 raise HTTPException(404, "Unknown version or device")
+            if (
+                c.exec_driver_sql(
+                    "select person from devices where id=?", (device,)
+                ).scalar()
+                != row.person
+            ):
+                raise HTTPException(
+                    403, "Restore to a device assigned to the same player."
+                )
             assigned(c, device, row.game)
             key = secrets.token_hex(16)
             c.exec_driver_sql(
@@ -108,7 +118,7 @@ def register(private: APIRouter, api: APIRouter, db: Engine) -> None:
             return [
                 dict(row._mapping)
                 for row in c.exec_driver_sql(
-                    """select r.id,s.game,s.name,s.sha from restores r join saves s on s.id=r.version where r.device=? and r.state='queued' and exists(select 1 from desired where device=r.device and game=s.game) order by r.rowid limit 10""",
+                    """select r.id,s.game,s.name,s.sha from restores r join saves s on s.id=r.version where r.device=? and (select person from devices where id=s.device) is (select person from devices where id=r.device) and r.state='queued' and exists(select 1 from desired where device=r.device and game=s.game) order by r.rowid limit 10""",
                     (d.id,),
                 )
             ]
@@ -118,7 +128,7 @@ def register(private: APIRouter, api: APIRouter, db: Engine) -> None:
         with db.connect() as c:
             device = authorize(c, req)
             row = c.exec_driver_sql(
-                "select s.game,s.sha,s.body from saves s join restores r on r.version=s.id where r.id=? and r.state='queued' and r.device=?",
+                "select s.game,s.sha,s.body from saves s join restores r on r.version=s.id where r.id=? and (select person from devices where id=s.device) is (select person from devices where id=r.device) and r.state='queued' and r.device=?",
                 (key, device.id),
             ).first()
             if not row:

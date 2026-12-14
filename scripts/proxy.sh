@@ -4,7 +4,7 @@ set -eu
 tmp=$(mktemp -d)
 name="harbor-$(basename "$tmp" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9')"
 cleanup(){
-  for unit in client relay edge api; do docker rm -fv "$name-$unit" >/dev/null 2>&1 || true; done
+  for unit in blocked client relay edge api; do docker rm -fv "$name-$unit" >/dev/null 2>&1 || true; done
   docker network rm "$name-middle" >/dev/null 2>&1 || true
   docker network rm "$name-back" "$name-front" >/dev/null 2>&1 || true
   docker volume rm "$name-state" >/dev/null 2>&1 || true
@@ -101,6 +101,14 @@ device=call("devices")[0]
 assert device["state"]=="pending"
 path="devices/"+device["id"]+"/"
 call(path+"access/approve",{})
+account={"name":"junior","password":"synthetic-player-pass"}
+player=call("people",dict(account,role="child"))["id"]
+offer=call("share",{"people":[player],"collection":collection["id"]})["offers"][0]
+call("auth/login",account)
+call(f"player/{offer}/request",{})
+call("auth/login",json.loads(body))
+call(f"requests/{player}/{offer}/approved",{})
+call(f"people/{player}/device/"+device["id"],{})
 run("-rotate")
 call(path+"assign",{"collection":collection["id"]})
 busy=pathlib.Path("/tmp/state/running")
@@ -149,13 +157,6 @@ run("-pin",os.environ["PIN"],"-pair","Replacement",code=call("pairing",{})["code
 replacement=next(d for d in call("devices") if d["name"]=="Replacement")
 newpath="devices/"+replacement["id"]+"/"
 call(newpath+"access/approve",{})
-account={"name":"junior","password":"synthetic-player-pass"}
-player=call("people",dict(account,role="child"))["id"]
-offer=call("share",{"people":[player],"collection":collection["id"]})["offers"][0]
-call("auth/login",account)
-call(f"player/{offer}/request",{})
-call("auth/login",json.loads(body))
-call(f"requests/{player}/{offer}/approved",{})
 call(f"people/{player}/device/"+replacement["id"],{})
 call(f"policies/{player}",{"unknown":True,"daily":0})
 call(newpath+"assign",{"collection":collection["id"]})
@@ -170,8 +171,9 @@ run()
 run("-simulate-play",game)
 run()
 policy=call("policies")[0]
-assert policy["devices"][0]["policy_received"]==2
-assert policy["devices"][0]["today"]>=1
+reported=next(d for d in policy["devices"] if d["name"]=="Replacement")
+assert reported["policy_received"]==2
+assert reported["today"]>=1
 print("Offline budget, temporary extension, receipt and accounting passed")
 args=original
 call(path+"assign",{"collection":None})

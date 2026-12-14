@@ -64,7 +64,7 @@ Under Family and requests, add a child or standard player and share a collection
 
 Players sign in with their own usernames and passwords. A pending request can be cancelled. The administrator may approve or decline each request. A shared catalog entry has one fulfillment record. If a game is missing, import authorized content, select the matching game and explicitly link it to that entry. Approval never starts an external download.
 
-Assign a freshly approved device to a player before the first deployment. Only approved games can be assigned to that device. Select a matching collection under Devices. Ready requires the device to acknowledge the revision. Disabling a player invalidates sessions and revokes assigned devices without deleting installed content. The current server has a single optional family group and one administrator. Recovery copies are managed centrally by this administrator.
+Assign a freshly approved device to a player before the first deployment. Only approved games can be assigned to that device. Select a matching collection under Devices. Ready requires the device to acknowledge the revision. Disabling a player invalidates sessions and revokes assigned devices without deleting installed content. The current server has a single optional family group and one administrator. Recovery copies are managed centrally by this administrator and restricted to devices assigned to the same player. Unassigned devices share the administrator’s save scope.
 
 ### Play rules · simulator only
 

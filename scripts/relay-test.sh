@@ -32,3 +32,21 @@ for i in $(seq 1 40); do
   fi
   sleep .5
 done
+# Verify one authenticated connector cannot request a port outside the allowlist.
+sed 's/remotePort = 443/remotePort = 9443/; s/name = "retroharbor"/name = "rejected"/' deploy/relay/frpc.toml > "$tmp/blocked.toml"
+docker run -d --name "$name-blocked" --network "$name-middle" \
+  -e RELAY_HOST=relay.test -e EDGE_HOST="$name-edge" \
+  -v "$tmp/client:/run/relay:ro" -v "$tmp/blocked.toml:/frpc.toml:ro" \
+  ghcr.io/fatedier/frpc:v0.72.1 -c /frpc.toml >/dev/null
+for i in $(seq 1 20); do
+  if docker logs "$name-blocked" 2>&1 | grep -qi 'port.*not allowed'; then
+    echo 'Out-of-scope port rejected'
+    break
+  fi
+  if [ "$i" = 20 ]; then
+    docker logs "$name-blocked"
+    docker logs "$name-relay"
+    exit 1
+  fi
+  sleep .5
+done

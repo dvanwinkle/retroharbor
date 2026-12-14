@@ -319,6 +319,17 @@ def test_device_lifecycle(folder, monkeypatch):
         assert len(c.get("/api/v1/saves").json()["versions"]) == 1
         assert c.post(upload, headers=headers, content=b"bad").status_code == 422
         assert c.get("/api/v1/saves").json()["versions"][0]["size"] == 4
+        snapshot = c.get("/api/v1/saves").json()["versions"][0]["id"]
+        with sqlite3.connect(folder.parents[1] / "data/app.db") as db:
+            db.execute("insert into people(id,name,role) values(1,'test','child')")
+            db.execute(
+                "insert into devices(id,person,state) values('different',1,'approved')"
+            )
+            db.execute(
+                "insert into desired(device,id,game) values('different','file',?)",
+                (game,),
+            )
+        assert c.post(f"/api/v1/saves/{snapshot}/restore/different").status_code == 403
         rom.unlink()
         rom.symlink_to(folder.parents[1] / "data/app.db")
         assert c.get(target, headers=auth).status_code == 409

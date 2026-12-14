@@ -13,7 +13,7 @@ docker build -t retroharbor:test .
 WITH_RELAY=1 sh scripts/proxy.sh retroharbor:test
 ```
 
-Three temporary internal networks isolate the device, relay path and application. A dedicated short-lived CA signs independent relay and connector certificates. Caddy uses a separate CA. The simulated device has no route to the application network. This tests the actual binaries and configuration templates including the rejected first origin, authentication, game install, backup, replacement and revocation. No system CA or personal network is changed.
+Three temporary internal networks isolate the device, relay path and application. A dedicated short-lived CA signs independent relay and connector certificates. Caddy uses a separate CA. The simulated device has no route to the application network. This tests the actual binaries and configuration templates including refusal of a second connector requesting a disallowed port, the rejected first origin, authentication, game install, backup, replacement and revocation. No system CA or personal network is changed.
 
 ## Operator deployment
 

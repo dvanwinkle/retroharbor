@@ -36,7 +36,7 @@ Pass `-saves /path/to/saves` to enable one-way backup for saves directly under a
 
 When idle, the agent snapshots stable nonempty regular files up to 16 MiB and journals them locally until it receives a matching hash receipt. Preserve the state directory across outages. Pending files require the game to remain assigned or be reassigned. Backups stay in the server state volume indefinitely. Monitor available space and back up that volume separately.
 
-For replacement, pair and approve the new device, assign the same collection and enable saves. In Save backups, select the old version and the new device, then confirm Restore a copy. Look under RetroHarbor-Restores/<game-id>/<request-id>/ in the save tree. Copied means the device verified the recovered file. It does not activate it. Check emulator compatibility and preserve a copy of the current file before manually importing. No automatic overwrite or bidirectional synchronization.
+For replacement, pair and approve the new device, assign the same player and collection and enable saves. In Save backups, select the old version and the new device, then confirm Restore a copy. Look under RetroHarbor-Restores/<game-id>/<request-id>/ in the save tree. Copied means the device verified the recovered file. It does not activate it. Check emulator compatibility and preserve a copy of the current file before manually importing. No automatic overwrite or bidirectional synchronization.
 
 ## Optional transfers
 

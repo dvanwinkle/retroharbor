@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 type Version = {
+  person: number | null;
   id: string;
   title: string;
   device: string;
@@ -9,7 +10,12 @@ type Version = {
   created: number;
 };
 type Restore = { id: string; version: string; state: string; device: string };
-type Device = { id: string; name: string; state: string };
+type Device = {
+  person: number | null;
+  id: string;
+  name: string;
+  state: string;
+};
 type Props = { api: <T>(path: string, body?: unknown) => Promise<T> };
 export function Saves({ api }: Props) {
   const [devices, setDevices] = useState<Device[]>([]);
@@ -79,7 +85,8 @@ export function Saves({ api }: Props) {
         <p>
           {items.length} versions ·{" "}
           {(items.reduce((sum, v) => sum + v.size, 0) / 1048576).toFixed(2)}{" "}
-          MiB. Assign the game to the replacement device before restoring.
+          MiB. Assign the same player and game to the replacement device before
+          restoring.
         </p>
       )}
       {items.map((v) => (
@@ -111,11 +118,13 @@ export function Saves({ api }: Props) {
               <option value="" disabled>
                 Choose device
               </option>
-              {devices.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.name} · {d.id.slice(0, 8)}
-                </option>
-              ))}
+              {devices
+                .filter((d) => d.person === v.person)
+                .map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name} · {d.id.slice(0, 8)}
+                  </option>
+                ))}
             </select>
             <button disabled={saving}>Restore a copy</button>
           </form>
