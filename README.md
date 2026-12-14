@@ -1,6 +1,6 @@
 # RetroHarbor
 
-A self-hosted game library for collectors and families. **Early developer preview.** Browse local games and build collections from a phone-sized or desktop browser. Experimental [device sync](agent/README.md) is available. Versioned backups and recovery copies are available for the simulator. Physical verification and family controls are on the [roadmap](https://github.com/dvanwinkle/retroharbor/milestones).
+A self-hosted game library for collectors and families. **Early developer preview.** Browse local games and build collections from a phone-sized or desktop browser. Experimental [device sync](agent/README.md) is available. Versioned backups and recovery copies are available for the simulator. Physical verification and offline policy enforcement are on the [roadmap](https://github.com/dvanwinkle/retroharbor/milestones).
 
 ![Library with synthetic games and locally generated fallback covers](docs/library.png)
 
@@ -57,3 +57,11 @@ To reproduce verification, build with `docker build -t retroharbor:test .` and r
 Beside a game such as Moon.gb, place Moon.gb.json with a title and optional description, year, developer, publisher, genre and player count (players). A neighboring Moon.gb.png supplies a cover. Use UTF-8 JSON up to 64 KiB and PNG up to 2 MiB with dimensions at most 2048 on each axis. Rescan to import. The latest imported metadata stays available if the sidecar disappears. Keep a backup of edited sidecars. Reassign a collection to send changes.
 
 Firmware validation is opt-in. Put independently verified SHA-256 values in a JSON object at .retroharbor/checksums.json inside the library. Keys use the original platform folder and filename, such as gba/demo.bin. Place your authorized files under .retroharbor/bios with the same relative names. Supported extensions are bin, rom and bios. The maximum is 32 MiB per file. Library settings shows missing, conflicting, unreadable and verified entries. A match establishes agreement with your checksum list. Check the actual device and emulator requirements separately.
+
+### Optional household
+
+Under Family and requests, add a child or standard player and share a collection or enter a catalog title for the selected players. Both player roles have restricted discovery, private collections and independent requests. No infrastructure, device credentials or save history is exposed to either player role.
+
+Players sign in with their own usernames and passwords. A pending request can be cancelled. The administrator may approve or decline each request. A shared catalog entry has one fulfillment record. If a game is missing, import authorized content, select the matching game and explicitly link it to that entry. Approval never starts an external download.
+
+Assign a freshly approved device to a player before the first deployment. Only approved games can be assigned to that device. Select a matching collection under Devices. Ready requires the device to acknowledge the revision. Disabling a player invalidates sessions and revokes assigned devices without deleting installed content. The current server has a single optional family group and one administrator. Recovery copies are managed centrally by this administrator.

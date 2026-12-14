@@ -22,7 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import create_engine, event
 from sqlalchemy.exc import IntegrityError
 
-from . import assets, catalog, devices, saves
+from . import assets, catalog, devices, family, saves
 from .library import recover, worker
 
 
@@ -94,18 +94,25 @@ def create() -> FastAPI:
     def digest(token: str) -> str:
         return hashlib.sha256(token.encode()).hexdigest()
 
-    def signed(req: Request) -> bool:
+    def principal(req: Request) -> tuple[int | None, str]:
         with db.connect() as c:
-            return bool(
-                c.exec_driver_sql(
-                    "select 1 from sessions where token=? and expires>unixepoch()",
-                    (digest(req.cookies.get("session", "")),),
-                ).first()
-            )
+            row = c.exec_driver_sql(
+                "select person,coalesce(role,'admin') from sessions left join people on people.id=person where token=? and expires>unixepoch() and (person is null or active=1)",
+                (digest(req.cookies.get("session", "")),),
+            ).first()
+            if not row:
+                raise HTTPException(401, "Sign in again.")
+            return row[0], row[1]
 
     def admin(req: Request) -> None:
-        if not signed(req):
-            raise HTTPException(401, "Sign in again.")
+        if principal(req)[0] is not None:
+            raise HTTPException(403, "Administrator required")
+
+    def member(req: Request) -> int:
+        person, _ = principal(req)
+        if person is None:
+            raise HTTPException(403, "Player required")
+        return person
 
     @app.exception_handler(RequestValidationError)
     async def invalid_input(_: Request, error: RequestValidationError) -> JSONResponse:
@@ -146,10 +153,14 @@ def create() -> FastAPI:
         return {"ok": True}
 
     @api.get("/session")
-    def status(req: Request) -> dict[str, bool]:
+    def status(req: Request) -> dict[str, Any]:
         with db.connect() as c:
             setup = not bool(c.exec_driver_sql("select 1 from admin").first())
-        return {"setup": setup, "signed": signed(req)}
+        try:
+            role = principal(req)[1]
+        except HTTPException:
+            role = None
+        return {"setup": setup, "signed": bool(role), "role": role}
 
     @api.post("/auth/{action}")
     def authenticate(
@@ -157,6 +168,7 @@ def create() -> FastAPI:
     ) -> dict[str, bool]:
         with guard, db.begin() as c:
             row = c.exec_driver_sql("select * from admin").first()
+            person = None
             if action == "setup":
                 if row or public:
                     raise HTTPException(
@@ -175,6 +187,13 @@ def create() -> FastAPI:
                     >= 8
                 ):
                     raise HTTPException(429, "Wait one minute before trying again.")
+                account = c.exec_driver_sql(
+                    "select id,name,password from people where name=? and active=1",
+                    (form.name,),
+                ).first()
+                if account:
+                    person = account.id
+                    row = account
                 try:
                     hasher.verify(row.password, form.password)
                     if row.name != form.name:
@@ -190,7 +209,8 @@ def create() -> FastAPI:
             token = secrets.token_urlsafe(32)
             c.exec_driver_sql("delete from sessions where expires<=unixepoch()")
             c.exec_driver_sql(
-                "insert into sessions values(?,unixepoch()+43200)", (digest(token),)
+                "insert into sessions(token,expires,person) values(?,unixepoch()+43200,?)",
+                (digest(token), person),
             )
             c.exec_driver_sql("insert into audit(event) values(?)", (action,))
             response.set_cookie(
@@ -205,8 +225,9 @@ def create() -> FastAPI:
 
     private = APIRouter(dependencies=[Depends(admin)])
 
-    @private.post("/logout")
+    @api.post("/logout")
     def logout(req: Request, response: Response) -> None:
+        principal(req)
         with db.begin() as c:
             c.exec_driver_sql(
                 "delete from sessions where token=?", (digest(req.cookies["session"]),)
@@ -241,6 +262,7 @@ def create() -> FastAPI:
         except IntegrityError:
             raise HTTPException(409, "Choose a unique name and valid games.") from None
 
+    family.register(private, api, db, member, hasher)
     devices.register(private, api, db, root, public)
     assets.register(private, api, db, root)
     saves.register(private, api, db)

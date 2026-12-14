@@ -1,0 +1,283 @@
+"""Household membership, explicit eligibility and independent approvals."""
+
+from collections.abc import Callable
+from typing import Any, Literal
+
+from argon2 import PasswordHasher
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import Connection, Engine
+
+
+class Account(BaseModel):
+    name: str = Field(pattern=r"^\S+$", max_length=60)
+    password: str = Field(min_length=12, max_length=256)
+    role: Literal["standard", "child"]
+
+
+class Share(BaseModel):
+    collection: int | None = Field(default=None, gt=0, lt=2**63)
+    title: str | None = Field(default=None, min_length=1, max_length=160)
+    people: list[int] = Field(min_length=1, max_length=100)
+
+
+class Label(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    name: str = Field(min_length=1, max_length=50)
+
+
+class Binding(BaseModel):
+    game: str = Field(pattern="^[a-f0-9]{64}$")
+
+
+def require(c: Connection, person: int, offer: int) -> None:
+    if not c.exec_driver_sql(
+        "select 1 from eligible where person=? and offer=?", (person, offer)
+    ).first():
+        raise HTTPException(403, "Not available")
+
+
+def rows(c: Connection, sql: str, *args: Any) -> list[dict[str, Any]]:
+    return [dict(r._mapping) for r in c.exec_driver_sql(sql, args)]
+
+
+def validate_assignment(c: Connection, key: str, games: list[str]) -> None:
+    person = c.exec_driver_sql("select person from devices where id=?", (key,)).scalar()
+    if person is None:
+        return
+    for game in games:
+        if not c.exec_driver_sql(
+            """select 1 from eligible e join requests r using(person,offer) join people p on p.id=e.person join offers o on o.id=e.offer
+  where e.person=? and p.active and o.game=? and r.status='approved'""",
+            (person, game),
+        ).first():
+            raise HTTPException(
+                403, "Every assigned game needs approval for this player."
+            )
+
+
+def register(
+    private: APIRouter,
+    api: APIRouter,
+    db: Engine,
+    member: Callable[[Request], int],
+    hasher: PasswordHasher,
+) -> None:
+    @private.post("/people")
+    def create(form: Account) -> dict[str, int]:
+        password = hasher.hash(form.password)
+        with db.begin() as c:
+            c.exec_driver_sql("begin immediate")
+            if c.exec_driver_sql(
+                "select 1 from admin where name=? collate nocase union select 1 from people where name=?",
+                (form.name, form.name),
+            ).first():
+                raise HTTPException(409, "Username taken")
+            key = c.exec_driver_sql(
+                "insert into people(name,password,role) values(?,?,?) returning id",
+                (form.name, password, form.role),
+            ).scalar_one()
+            c.exec_driver_sql(
+                "insert into audit(event) values(?)", (f"account created {key}",)
+            )
+            return {"id": key}
+
+    @private.post("/people/{person}/disable")
+    def disable(person: int) -> dict[str, bool]:
+        with db.begin() as c:
+            c.exec_driver_sql("update people set active=0 where id=?", (person,))
+            c.exec_driver_sql("delete from sessions where person=?", (person,))
+            c.exec_driver_sql(
+                "update devices set state='revoked' where person=?", (person,)
+            )
+            c.exec_driver_sql(
+                "insert into audit(event) values(?)", (f"disabled {person}",)
+            )
+        return {"disabled": True}
+
+    @private.post("/people/{person}/device/{device}")
+    def assign(person: int, device: str) -> dict[str, bool]:
+        with db.begin() as c:
+            if not c.exec_driver_sql(
+                """update devices set person=? where id=? and state='approved' and person is null and revision=0
+    and exists(select 1 from people where id=? and active=1) returning id""",
+                (person, device, person),
+            ).first():
+                raise HTTPException(
+                    409, "Use a freshly approved device for this account."
+                )
+            c.exec_driver_sql(
+                "insert into audit(event) values(?)",
+                (f"assigned device {device} to {person}",),
+            )
+        return {"assigned": True}
+
+    @private.post("/share")
+    def share(form: Share) -> dict[str, list[int]]:
+        with db.begin() as c:
+            c.exec_driver_sql("begin immediate")
+            if form.collection:
+                choices = rows(
+                    c,
+                    "select game,title from members join games on game=games.id where collection=?",
+                    form.collection,
+                )
+            elif form.title and form.title.strip():
+                choices = [{"game": None, "title": form.title.strip()}]
+            else:
+                choices = []
+            if not choices:
+                raise HTTPException(422, "Choose games or enter a catalog title.")
+            ids = []
+            for item in choices:
+                key = c.exec_driver_sql(
+                    "select id from offers where game=?", (item["game"],)
+                ).scalar()
+                if key is None:
+                    key = c.exec_driver_sql(
+                        "insert into offers(game,title) values(?,?) returning id",
+                        (item["game"], item["title"]),
+                    ).scalar_one()
+                for person in set(form.people):
+                    if not c.exec_driver_sql(
+                        "select 1 from people where id=? and active=1", (person,)
+                    ).first():
+                        raise HTTPException(404, "Unknown player")
+                    c.exec_driver_sql(
+                        "insert or ignore into eligible values(?,?)", (person, key)
+                    )
+                ids.append(key)
+            c.exec_driver_sql(
+                "insert into audit(event) values('shared catalog choices')"
+            )
+            return {"offers": ids}
+
+    @private.get("/family")
+    def family() -> dict[str, Any]:
+        with db.connect() as c:
+            return {
+                "people": rows(c, "select id,name,role from people where active=1"),
+                "devices": rows(
+                    c,
+                    "select id,name,person,revision from devices where state='approved'",
+                ),
+                "requests": rows(
+                    c,
+                    "select r.person,r.offer,p.name,o.title,r.status,o.game from requests r join people p on p.id=r.person join offers o on o.id=r.offer where p.active order by r.rowid desc",
+                ),
+                "waiting": rows(
+                    c,
+                    "select o.id,o.title from fulfillment f join offers o on o.id=f.offer where o.game is null",
+                ),
+            }
+
+    @private.post("/requests/{person}/{offer}/{action}")
+    def decide(
+        person: int, offer: int, action: Literal["approved", "declined"]
+    ) -> dict[str, str]:
+        with db.begin() as c:
+            c.exec_driver_sql("begin immediate")
+            require(c, person, offer)
+            if not c.exec_driver_sql(
+                "update requests set status=? where person=? and offer=? and status='pending' returning offer",
+                (action, person, offer),
+            ).first():
+                raise HTTPException(409, "Already reviewed")
+            if action == "approved":
+                c.exec_driver_sql(
+                    "insert or ignore into fulfillment(offer) select id from offers where id=? and game is null",
+                    (offer,),
+                )
+            c.exec_driver_sql(
+                "insert into notices(person,message) select ?,title||' · '||? from offers where id=?",
+                (person, action, offer),
+            )
+            c.exec_driver_sql(
+                "insert into audit(event) values(?)",
+                (f"request {person}/{offer} {action}",),
+            )
+        return {"status": action}
+
+    @private.post("/fulfillment/{offer}")
+    def fulfill(offer: int, form: Binding) -> dict[str, bool]:
+        with db.begin() as c:
+            if not c.exec_driver_sql(
+                """update offers set game=? where id=? and game is null and exists(select 1 from files where game=? and present) and exists(select 1 from fulfillment where offer=?) returning id""",
+                (form.game, offer, form.game, offer),
+            ).first():
+                raise HTTPException(
+                    409, "Select one available game for an outstanding request."
+                )
+            c.exec_driver_sql(
+                "insert into notices(person,message) select person,'Game available' from requests where offer=? and status='approved'",
+                (offer,),
+            )
+            c.exec_driver_sql(
+                "insert into audit(event) values(?)", (f"fulfilled {offer}",)
+            )
+        return {"available": True}
+
+    @api.get("/player")
+    def player(req: Request) -> dict[str, Any]:
+        person = member(req)
+        with db.connect() as c:
+            return {
+                "choices": rows(
+                    c,
+                    """select o.id,o.title,case when r.status='approved' then
+    case when exists(select 1 from desired d join devices v on v.id=d.device where v.person=e.person and v.state='approved' and d.game=o.game and v.applied=v.revision) then 'ready'
+    when exists(select 1 from desired d join devices v on v.id=d.device where v.person=e.person and v.state='approved' and d.game=o.game and v.report='failed') then 'failed'
+    when exists(select 1 from desired d join devices v on v.id=d.device where v.person=e.person and v.state='approved' and d.game=o.game) then 'deploying' 
+    when exists(select 1 from files where game=o.game and present) then 'available' else 'waiting' end
+    else coalesce(r.status,'eligible') end status from eligible e join offers o on o.id=e.offer left join requests r using(person,offer) where e.person=? order by o.title""",
+                    person,
+                ),
+                "favorites": rows(
+                    c,
+                    "select label,offer from favorites join eligible using(person,offer) where person=?",
+                    person,
+                ),
+                "devices": rows(
+                    c,
+                    "select name from devices where person=? and state='approved'",
+                    person,
+                ),
+                "notices": rows(
+                    c,
+                    "select message from notices where person=? order by id desc limit 10",
+                    person,
+                ),
+            }
+
+    @api.post("/player/{offer}/request")
+    def request(req: Request, offer: int) -> dict[str, bool]:
+        person = member(req)
+        with db.begin() as c:
+            require(c, person, offer)
+            c.exec_driver_sql(
+                "insert into requests values(?,?,'pending') on conflict(person,offer) do update set status='pending' where status='cancelled'",
+                (person, offer),
+            )
+            return {"requested": True}
+
+    @api.post("/player/{offer}/favorite")
+    def favorite(req: Request, offer: int, form: Label) -> dict[str, bool]:
+        person = member(req)
+        with db.begin() as c:
+            require(c, person, offer)
+            c.exec_driver_sql(
+                "insert or ignore into favorites values(?,?,?)",
+                (person, form.name, offer),
+            )
+            return {"saved": True}
+
+    @api.post("/player/{offer}/cancel")
+    def cancel(req: Request, offer: int) -> dict[str, bool]:
+        person = member(req)
+        with db.begin() as c:
+            if not c.exec_driver_sql(
+                "update requests set status='cancelled' where status='pending' and person=? and offer=? returning offer",
+                (person, offer),
+            ).first():
+                raise HTTPException(409, "Only pending requests can be cancelled")
+            return {"cancelled": True}

@@ -244,6 +244,9 @@ def register(
                 )
                 if not games:
                     raise HTTPException(409, "Choose a nonempty collection")
+                from .family import validate_assignment
+
+                validate_assignment(c, key, list(games))
                 for game in games:
                     rows = c.exec_driver_sql(
                         """with recursive parts(path) as (

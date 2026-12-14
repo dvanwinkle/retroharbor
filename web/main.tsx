@@ -1,3 +1,4 @@
+import { Family, Player } from "./Family";
 import { Saves } from "./Saves";
 import { Devices } from "./Devices";
 import { useEffect, useState } from "react";
@@ -25,7 +26,7 @@ type Library = {
   collections: Shelf[];
   job: null | { state: string; message: string };
 };
-type Session = { signed: boolean; setup: boolean };
+type Session = { role: string | null; signed: boolean; setup: boolean };
 async function api<T>(path: string, body?: unknown): Promise<T> {
   const r = await fetch(
     "/api/v1/" + path,
@@ -141,7 +142,7 @@ function App() {
   const job = data?.job;
   const scanning = job?.state === "queued" || job?.state === "running";
   useEffect(() => {
-    if (!session?.signed) return;
+    if (session?.role !== "admin") return;
     let active = true;
     const params = new URLSearchParams({
       q: query,
@@ -267,6 +268,8 @@ function App() {
             </button>
           </form>
         </section>
+      ) : session.role !== "admin" ? (
+        <Player api={api} />
       ) : (
         data && (
           <>
@@ -299,6 +302,11 @@ function App() {
                 <div role="status">{job?.message}</div>
               </div>
             </section>
+            <Family
+              api={api}
+              collections={data.collections}
+              selected={selected}
+            />
             <Saves api={api} />
             <Devices
               api={api}

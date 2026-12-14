@@ -58,6 +58,34 @@ test("create admin, import, search, collect and sign back in", async ({
     .selectOption({ label: "Weekend" });
   await expect(page.locator(".card")).toHaveCount(1);
   await expect(page.locator(".card")).toContainText("Moon Bay");
+  await page.getByText(/Family and requests/).click();
+  await page.getByLabel("Player username").fill("junior");
+  await page.getByLabel("Player password").fill("synthetic child password");
+  await page.getByText("Create player").click();
+  await page.getByRole("checkbox", { name: "junior" }).check();
+  await page.getByLabel("Shared collection").selectOption({ label: "Weekend" });
+  await page.getByRole("button", { name: "Share choices" }).click();
+  await expect(
+    page.getByRole("checkbox", { name: "junior" }),
+  ).not.toBeChecked();
+  await page.getByText("Sign out").click();
+  await page.getByLabel("Username", { exact: true }).fill("junior");
+  await page
+    .getByLabel("Password", { exact: true })
+    .fill("synthetic child password");
+  await page.getByText("Sign in", { exact: true }).click();
+  await page.getByText("Request game").click();
+  await expect(page.getByText("pending", { exact: true })).toBeVisible();
+  await expect(page.getByText("Library settings", { exact: true })).toHaveCount(
+    0,
+  );
+  await check();
+  await page.getByText("Sign out").click();
+  await input();
+  await page.getByText("Sign in", { exact: true }).click();
+  await page.getByText(/Family and requests/).click();
+  await page.getByText("Approve", { exact: true }).click();
+  await expect(page.getByText("approved", { exact: true })).toBeVisible();
   await page.reload();
   await page.context().setOffline(true);
   await page.goto("http://127.0.0.1:8000");

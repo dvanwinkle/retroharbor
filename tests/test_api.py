@@ -86,7 +86,7 @@ def test_library(folder):
         assert rom.read_bytes() == b"synthetic"
     with sqlite3.connect(folder.parents[1] / "data/app.db") as db:
         assert db.execute("select version_num from alembic_version").fetchone() == (
-            "005",
+            "006",
         )
         db.execute("insert into jobs(state,attempts) values('running',1)")
     with client() as c:
@@ -366,3 +366,87 @@ def test_sidecars_and_firmware(folder):
         failed = view(c)
         assert failed["job"]["state"] == "failed"
         assert failed["games"] == result["games"]
+
+
+def test_family_boundaries(folder):
+    (folder / "Shared.gb").write_bytes(b"game")
+    with client() as c:
+        c.post("/api/v1/auth/setup", json=AUTH)
+        admin = c.cookies.get("session")
+        c.post("/api/v1/scan")
+        game = view(c)["games"][0]["id"]
+        shelf = c.post(
+            "/api/v1/collections", json={"name": "Everyone", "games": [game]}
+        ).json()["id"]
+
+        def login(name):
+            assert c.post("/api/v1/auth/login", json={**AUTH, "name": name}).is_success
+
+        def parent():
+            c.cookies.clear()
+            c.cookies.set("session", admin)
+
+        ids = [
+            c.post("/api/v1/people", json={**AUTH, "name": name, "role": role}).json()[
+                "id"
+            ]
+            for name, role in [("small", "child"), ("big", "standard")]
+        ]
+        a, b = ids
+        shared = c.post(
+            "/api/v1/share", json={"people": ids, "title": "Future"}
+        ).json()["offers"][0]
+        other = c.post(
+            "/api/v1/share", json={"people": [b], "title": "Unshared"}
+        ).json()["offers"][0]
+        owned = c.post(
+            "/api/v1/share", json={"people": [a], "collection": shelf}
+        ).json()["offers"][0]
+        c.cookies.clear()
+        login("small")
+        child = c.cookies.get("session")
+        assert c.get("/api/v1/session").json()["role"] == "child"
+        for route in ["family", "library", "saves", "devices", "firmware"]:
+            assert c.get("/api/v1/" + route).status_code == 403
+        for route in ["scan", "pairing", f"requests/{a}/{shared}/approved"]:
+            assert c.post("/api/v1/" + route).status_code == 403
+        assert c.post(f"/api/v1/player/{other}/request").status_code == 403
+        assert c.post(
+            f"/api/v1/player/{owned}/favorite", json={"name": "Mine"}
+        ).is_success
+        for offer in [shared, owned, shared]:
+            assert c.post(f"/api/v1/player/{offer}/request").is_success
+        login("big")
+        assert c.get("/api/v1/player").json()["favorites"] == []
+        assert c.post(f"/api/v1/player/{shared}/request").is_success
+        parent()
+        assert len(c.get("/api/v1/family").json()["requests"]) == 3
+        for offer in [shared, owned]:
+            assert c.post(f"/api/v1/requests/{a}/{offer}/approved").is_success
+        c.cookies.clear()
+        login("big")
+        assert (
+            next(
+                x
+                for x in c.get("/api/v1/player").json()["choices"]
+                if x["id"] == shared
+            )["status"]
+            == "pending"
+        )
+        parent()
+        assert c.post(f"/api/v1/requests/{b}/{shared}/approved").is_success
+        assert len(c.get("/api/v1/family").json()["waiting"]) == 1
+        assert c.post(f"/api/v1/fulfillment/{shared}", json={"game": game}).is_success
+        with sqlite3.connect(folder.parents[1] / "data/app.db") as db:
+            db.execute(
+                "insert into devices(id,name,state) values('pocket','Pocket','approved')"
+            )
+        assert c.post(f"/api/v1/people/{a}/device/pocket").is_success
+        assert c.post(
+            "/api/v1/devices/pocket/assign", json={"collection": shelf}
+        ).is_success
+        assert c.post(f"/api/v1/people/{a}/disable").is_success
+        assert c.get("/api/v1/devices").json()[0]["state"] == "revoked"
+        c.cookies.clear()
+        c.cookies.set("session", child)
+        assert c.get("/api/v1/player").status_code == 401
