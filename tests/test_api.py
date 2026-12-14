@@ -86,7 +86,7 @@ def test_library(folder):
         assert rom.read_bytes() == b"synthetic"
     with sqlite3.connect(folder.parents[1] / "data/app.db") as db:
         assert db.execute("select version_num from alembic_version").fetchone() == (
-            "002",
+            "003",
         )
         db.execute("insert into jobs(state,attempts) values('running',1)")
     with client() as c:
@@ -232,3 +232,100 @@ def test_paging_and_mapping(folder):
             and "Lost.chd" in result["job"]["message"]
         )
         assert result["total"] == 45
+
+
+def test_device_lifecycle(folder, monkeypatch):
+    import secrets
+
+    rom = folder / "Moon.gb"
+    rom.write_bytes(b"0123456789")
+    with client() as c:
+        c.post("/api/v1/auth/setup", json=AUTH)
+        c.post("/api/v1/scan")
+        game = view(c)["games"][0]["id"]
+        collection = c.post(
+            "/api/v1/collections", json={"name": "Handheld", "games": [game]}
+        ).json()["id"]
+    url = "https://games.example.org"
+    monkeypatch.setenv("PUBLIC_URL", url)
+    with client(url) as c:
+        c.post("/api/v1/auth/login", json=AUTH)
+
+        def pair():
+            return c.post("/api/v1/pairing").json()["code"]
+
+        token = secrets.token_hex()
+
+        def enroll(code):
+            return c.post(
+                "/api/v1/agent/enroll",
+                json={"name": "Pocket", "code": code, "token": token},
+            )
+
+        code = pair()
+        with sqlite3.connect(folder.parents[1] / "data/app.db") as db:
+            db.execute("update pairing set expires=0")
+        assert enroll(code).status_code == 403
+        code = pair()
+        key = enroll(code).json()["id"]
+        assert enroll(code).status_code == 403
+        agent = "/api/v1/agent/"
+        device = "/api/v1/devices/" + key + "/"
+        auth = {"Authorization": "Bearer " + token}
+        assert c.get(agent + "manifest", headers=auth).status_code == 403
+        assert c.post(device + "access/approve").is_success
+        assert (
+            c.post(
+                agent + "heartbeat", headers=auth, json={"version": "1", "free": 1000}
+            ).json()["id"]
+            == key
+        )
+        assert (
+            c.post(device + "assign", json={"collection": collection}).json()[
+                "revision"
+            ]
+            == 1
+        )
+        manifest = c.get(agent + "manifest", headers=auth)
+        assert (
+            c.get(
+                agent + "manifest",
+                headers={**auth, "If-None-Match": manifest.headers["etag"]},
+            ).status_code
+            == 304
+        )
+        target = agent + "files/" + manifest.json()["files"][0]["id"]
+        assert c.get(target).status_code == 401
+        assert c.get(agent + "files/unknown", headers=auth).status_code == 404
+        data = c.get(target, headers={**auth, "Range": "bytes=3-6"})
+        assert data.status_code == 206 and data.content == b"3456"
+        assert c.get(target, headers={**auth, "Range": "bytes=30-"}).status_code == 416
+        assert c.get("/api/v1/devices").json()[0]["applied"] == 0
+        for _ in range(2):
+            assert c.post(
+                agent + "report",
+                headers=auth,
+                json={"revision": 1, "status": "applied"},
+            ).is_success
+        assert c.get("/api/v1/devices").json()[0]["applied"] == 1
+        rom.unlink()
+        rom.symlink_to(folder.parents[1] / "data/app.db")
+        assert c.get(target, headers=auth).status_code == 409
+        assert c.post(device + "assign", json={"collection": None}).is_success
+        assert c.get(target, headers=auth).status_code == 404
+        assert (
+            c.post(
+                agent + "report",
+                headers=auth,
+                json={"revision": 1, "status": "applied"},
+            ).status_code
+            == 409
+        )
+        new = secrets.token_hex()
+        assert c.post(agent + "rotate", headers=auth, json={"token": new}).is_success
+        assert c.get(agent + "manifest", headers=auth).status_code == 401
+        auth = {"Authorization": "Bearer " + new}
+        assert c.get(agent + "manifest", headers=auth).is_success
+        assert c.post(device + "access/revoke").is_success
+        assert c.get(agent + "manifest", headers=auth).status_code == 401
+        assert c.post(device + "access/approve").status_code == 409

@@ -1,0 +1,320 @@
+"""Separate browser administration and outbound device capabilities."""
+
+import hashlib
+import os
+import re
+import secrets
+import stat
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any, BinaryIO, Literal
+
+from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import Connection, Engine
+
+
+def digest(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+class Enrollment(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    name: str = Field(min_length=1, max_length=60)
+    code: str = Field(min_length=10, max_length=32)
+    token: str = Field(pattern="^[0-9a-f]{64}$")
+
+
+class Heartbeat(BaseModel):
+    version: str = Field(min_length=1, max_length=40)
+    free: int = Field(ge=0, lt=2**63)
+
+
+class Rotate(BaseModel):
+    token: str = Field(pattern="^[0-9a-f]{64}$")
+
+
+class Report(BaseModel):
+    revision: int = Field(gt=0, lt=2**63)
+    status: Literal["downloading", "deferred", "applied", "failed"]
+
+
+class Assignment(BaseModel):
+    collection: int | None = Field(gt=0, lt=2**63)
+
+
+def authorize(c: Connection, req: Request, pending: bool = False) -> Any:
+    value = req.headers.get("authorization", "")
+    if not re.fullmatch(r"Bearer [0-9a-f]{64}", value):
+        raise HTTPException(401, "Device credentials required")
+    device = c.exec_driver_sql(
+        "select * from devices where token=?", (digest(value[7:]),)
+    ).first()
+    if not device or device.state == "revoked":
+        raise HTTPException(401, "Device unavailable")
+    if not pending and device.state != "approved":
+        raise HTTPException(403, "Awaiting approval")
+    return device
+
+
+def open_regular(root: Path, path: str) -> BinaryIO:
+    parts = path.split("/")
+    if any(p in ("", ".", "..") or chr(92) in p for p in parts):
+        raise OSError
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for part in parts[:-1]:
+            sub = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = sub
+        stream = os.fdopen(
+            os.open(parts[-1], os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=fd),
+            "rb",
+        )
+    finally:
+        os.close(fd)
+    if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+        stream.close()
+        raise OSError
+    return stream
+
+
+def chunks(stream: BinaryIO, count: int) -> Iterator[bytes]:
+    with stream:
+        while count:
+            block = stream.read(min(262144, count))
+            if not block:
+                raise OSError("Library file changed")
+            yield block
+            count -= len(block)
+
+
+def download(req: Request, root: Path, row: Any) -> Response:
+    size = row.size
+    start, end = 0, size - 1
+    headers = {"Accept-Ranges": "bytes", "ETag": '"' + row.sha + '"'}
+    partial = req.headers.get("range")
+    if partial:
+        match = re.fullmatch(r"bytes=([0-9]{1,19})-([0-9]{0,19})", partial)
+        if match:
+            start = int(match[1])
+            end = min(end, int(match[2] or end))
+        if not match or start > end:
+            raise HTTPException(
+                416, "Invalid range", headers={"Content-Range": f"bytes */{size}"}
+            )
+        headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+    try:
+        f = open_regular(root, row.path)
+        if os.fstat(f.fileno()).st_size != size:
+            f.close()
+            raise OSError
+        f.seek(start)
+    except OSError as exc:
+        raise HTTPException(409, "Rescan and reassign this collection.") from exc
+    headers["Content-Length"] = str(end - start + 1)
+    return StreamingResponse(
+        chunks(f, end - start + 1),
+        status_code=206 if partial else 200,
+        headers=headers,
+        media_type="application/octet-stream",
+    )
+
+
+def register(
+    admin: APIRouter, api: APIRouter, db: Engine, root: Path, public: str
+) -> None:
+    @admin.get("/devices")
+    def devices() -> list[dict[str, Any]]:
+        with db.connect() as c:
+            return [
+                dict(row._mapping)
+                for row in c.exec_driver_sql(
+                    "select id,name,state,seen,version,free,revision,applied,report,coalesce(seen>unixepoch()-90,0) online from devices order by name"
+                )
+            ]
+
+    @admin.post("/pairing")
+    def pair() -> dict[str, str]:
+        if not public:
+            raise HTTPException(409, "Configure HTTPS before pairing.")
+        code = secrets.token_hex(6)
+        with db.begin() as c:
+            c.exec_driver_sql("delete from pairing")
+            c.exec_driver_sql(
+                "insert into pairing values(?,unixepoch()+300)", (digest(code),)
+            )
+            c.exec_driver_sql("insert into audit(event) values('pairing issued')")
+        return {"code": code}
+
+    @api.post("/agent/enroll")
+    def enroll(form: Enrollment) -> dict[str, str]:
+        if not public:
+            raise HTTPException(403, "HTTPS required")
+        with db.begin() as c:
+            c.exec_driver_sql("begin immediate")
+            if (
+                c.exec_driver_sql(
+                    "select count(*) from audit where event='invalid pairing' and at>unixepoch()-60"
+                ).scalar_one()
+                >= 10
+            ):
+                raise HTTPException(429, "Retry later")
+            if not c.exec_driver_sql(
+                "delete from pairing where code=? and expires>unixepoch() returning code",
+                (digest(form.code),),
+            ).first():
+                c.exec_driver_sql("insert into audit(event) values('invalid pairing')")
+                c.commit()
+                raise HTTPException(403, "Invalid or expired pairing code")
+            key = secrets.token_hex(16)
+            c.exec_driver_sql(
+                "insert into devices(id,name,token,state) values(?,?,?,'pending')",
+                (key, form.name, digest(form.token)),
+            )
+            c.exec_driver_sql(
+                "insert into audit(event) values(?)", ("enrolled " + key,)
+            )
+            return {"id": key}
+
+    @admin.post("/devices/{key}/access/{action}")
+    def access(key: str, action: Literal["approve", "revoke"]) -> dict[str, str]:
+        state = "approved" if action == "approve" else "revoked"
+        with db.begin() as c:
+            if not c.exec_driver_sql(
+                "update devices set state=? where id=? and (state='pending' or ?='revoked') returning id",
+                (state, key, state),
+            ).first():
+                raise HTTPException(409, "Invalid device transition")
+            c.exec_driver_sql(
+                "insert into audit(event) values(?)", (state + " " + key,)
+            )
+        return {"state": state}
+
+    @api.post("/agent/heartbeat")
+    def heartbeat(req: Request, form: Heartbeat) -> dict[str, Any]:
+        with db.begin() as c:
+            c.exec_driver_sql("begin immediate")
+            d = authorize(c, req, True)
+            c.exec_driver_sql(
+                "update devices set seen=unixepoch(),version=?,free=? where id=?",
+                (form.version, form.free, d.id),
+            )
+            return {
+                "id": d.id,
+                "state": d.state,
+                "revision": d.revision,
+                "applied": d.applied,
+            }
+
+    @api.post("/agent/rotate")
+    def rotate(req: Request, form: Rotate) -> dict[str, bool]:
+        with db.begin() as c:
+            c.exec_driver_sql("begin immediate")
+            d = authorize(c, req)
+            c.exec_driver_sql(
+                "update devices set token=? where id=?", (digest(form.token), d.id)
+            )
+            c.exec_driver_sql(
+                "insert into audit(event) values(?)", ("rotated " + d.id,)
+            )
+        return {"rotated": True}
+
+    @admin.post("/devices/{key}/assign")
+    def assign(key: str, form: Assignment) -> dict[str, int]:
+        with db.begin() as c:
+            c.exec_driver_sql("begin immediate")
+            rev = c.exec_driver_sql(
+                "update devices set revision=revision+1,report='queued' where id=? and state='approved' returning revision",
+                (key,),
+            ).scalar()
+            if rev is None:
+                raise HTTPException(409, "Approve this device first")
+            c.exec_driver_sql("delete from desired where device=?", (key,))
+            if form.collection is not None:
+                games = (
+                    c.exec_driver_sql(
+                        "select game from members where collection=?",
+                        (form.collection,),
+                    )
+                    .scalars()
+                    .all()
+                )
+                if not games:
+                    raise HTTPException(409, "Choose a nonempty collection")
+                for game in games:
+                    rows = c.exec_driver_sql(
+                        """with recursive parts(path) as (
+       select min(path) from files where game=? and present=1
+       union select components.path from components join parts on components.root=parts.path
+     ) select files.* from files join parts using(path) where present=1""",
+                        (game,),
+                    ).all()
+                    if not rows:
+                        raise HTTPException(
+                            409, "A game is missing. Rescan before assigning."
+                        )
+                    for row in rows:
+                        c.exec_driver_sql(
+                            "insert into desired values(?,?,?,?,?,?)",
+                            (
+                                key,
+                                secrets.token_hex(16),
+                                row.path,
+                                row.sha,
+                                row.size,
+                                game,
+                            ),
+                        )
+            c.exec_driver_sql(
+                "insert into audit(event) values(?)",
+                (f"assigned {key} revision {rev}",),
+            )
+            return {"revision": rev}
+
+    @api.get("/agent/manifest")
+    def manifest(req: Request) -> Response:
+        from fastapi.responses import JSONResponse
+
+        with db.connect() as c:
+            c.exec_driver_sql("begin")
+            d = authorize(c, req)
+            tag = f'"{d.id}-{d.revision}"'
+            if req.headers.get("if-none-match") == tag:
+                return Response(status_code=304, headers={"ETag": tag})
+            files = [
+                dict(r._mapping)
+                for r in c.exec_driver_sql(
+                    "select id,path,sha,size,game from desired where device=? order by path",
+                    (d.id,),
+                )
+            ]
+            return JSONResponse(
+                {"revision": d.revision, "files": files}, headers={"ETag": tag}
+            )
+
+    @api.get("/agent/files/{file}")
+    def transfer(req: Request, file: str) -> Response:
+        with db.connect() as c:
+            d = authorize(c, req)
+            row = c.exec_driver_sql(
+                "select * from desired where device=? and id=?", (d.id, file)
+            ).first()
+            if not row:
+                raise HTTPException(404, "Not assigned")
+            return download(req, root, row)
+
+    @api.post("/agent/report")
+    def report(req: Request, form: Report) -> dict[str, bool]:
+        with db.begin() as c:
+            c.exec_driver_sql("begin immediate")
+            d = authorize(c, req)
+            if form.revision != d.revision:
+                raise HTTPException(409, "Refresh manifest")
+            if d.applied != d.revision:
+                c.exec_driver_sql(
+                    "update devices set report=?, applied=case when ?='applied' then revision else applied end where id=?",
+                    (form.status, form.status, d.id),
+                )
+            return {"ok": True}

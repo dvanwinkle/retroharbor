@@ -1,3 +1,4 @@
+import { Devices } from "./Devices";
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 
@@ -288,6 +289,11 @@ function App() {
                 <div role="status">{job?.message}</div>
               </div>
             </section>
+            <Devices
+              api={api}
+              collections={data.collections}
+              remote={!!data.endpoint}
+            />
             <details className="settings">
               <summary>Library settings</summary>
               <h2>Server connection</h2>

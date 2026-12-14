@@ -264,3 +264,15 @@ h1 {
 [role="status"] {
   overflow-wrap: anywhere;
 }
+.device {
+  padding: 18px;
+  margin: 12px 0;
+  background: var(--paper);
+  border-radius: 15px;
+}
+.device h3 {
+  margin: 0;
+}
+.device button {
+  margin: 5px;
+}

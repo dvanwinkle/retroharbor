@@ -27,13 +27,13 @@ test("create admin, import, search, collect and sign back in", async ({
   await page.evaluate(async () => {
     await navigator.serviceWorker.ready;
   });
-  await page.getByText("Library settings").click();
+  await page.getByText("Library settings", { exact: true }).click();
   await page.getByLabel("Display name for GB", { exact: true }).fill("Pocket");
   await page.getByText("Save mapping").first().click();
   await expect(page.getByLabel("Platform", { exact: true })).toContainText(
     "Pocket",
   );
-  await page.getByText("Library settings").click();
+  await page.getByText("Library settings", { exact: true }).click();
   await page.screenshot({ path: "test-results/library.png" });
   await page.setViewportSize({ width: 375, height: 812 });
   await check();
