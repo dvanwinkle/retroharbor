@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import create_engine, event
 from sqlalchemy.exc import IntegrityError
 
+from . import catalog
 from .library import recover, worker
 
 
@@ -216,31 +217,7 @@ def create() -> FastAPI:
                 ).scalar_one()
             }
 
-    @private.get("/library")
-    def library() -> dict[str, Any]:
-        with db.connect() as c:
-            c.exec_driver_sql("begin")
-            job = c.exec_driver_sql(
-                "select * from jobs order by id desc limit 1"
-            ).first()
-            groups = [
-                dict(r._mapping, games=[])
-                for r in c.exec_driver_sql("select * from collections order by name")
-            ]
-            lookup = {g["id"]: g["games"] for g in groups}
-            for row in c.exec_driver_sql("select * from members"):
-                lookup[row.collection].append(row.game)
-            games = [
-                dict(r._mapping)
-                for r in c.exec_driver_sql(
-                    "select g.*,count(f.path) copies from games g left join files f on f.game=g.id and f.present=1 group by g.id order by title collate nocase"
-                )
-            ]
-            return {
-                "games": games,
-                "collections": groups,
-                "job": dict(job._mapping) if job else None,
-            }
+    catalog.register(private, db, public)
 
     @private.post("/collections", status_code=201)
     def collect(form: Collection) -> dict[str, int]:

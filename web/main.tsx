@@ -4,6 +4,12 @@ import { createRoot } from "react-dom/client";
 type Game = { id: string; title: string; platform: string; copies: number };
 type Shelf = { id: number; name: string; games: string[] };
 type Library = {
+  total: number;
+  matched: number;
+  missing: number;
+  duplicates: number;
+  mappings: Record<string, string>;
+  endpoint: string;
   games: Game[];
   collections: Shelf[];
   job: null | { state: string; message: string };
@@ -111,13 +117,12 @@ function App() {
       setBusy(false);
     }
   }
-  async function refresh() {
-    setData(await api<Library>("library"));
+  const [revision, invalidate] = useState(0);
+  function refresh() {
+    invalidate((n) => n + 1);
   }
   async function load() {
-    const s = await api<Session>("session");
-    setSession(s);
-    if (s.signed) await refresh();
+    setSession(await api<Session>("session"));
   }
   useEffect(() => {
     void run(load);
@@ -125,33 +130,48 @@ function App() {
   const job = data?.job;
   const scanning = job?.state === "queued" || job?.state === "running";
   useEffect(() => {
-    if (!scanning) return;
-    const t = setTimeout(
-      () => void refresh().catch((e) => setError(e.message)),
-      650,
+    if (!session?.signed) return;
+    let active = true;
+    const params = new URLSearchParams({
+      q: query,
+      platform,
+      shelf: String(shelf),
+      health,
+      page: String(page),
+    });
+    const timer = setTimeout(
+      () =>
+        void api<Library>("library?" + params)
+          .then((next) => {
+            if (active) {
+              setData(next);
+              if (!next.games.length && page > 0) setPage(0);
+            }
+          })
+          .catch((e) => {
+            if (active) setError(e.message);
+          }),
+      100,
     );
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [session, query, platform, shelf, health, page, revision]);
+  useEffect(() => {
+    if (!scanning) return;
+    const t = setTimeout(refresh, 650);
     return () => clearTimeout(t);
   }, [data]);
   const setup = session?.setup;
-  const games = data?.games ?? [];
-  const systems = [...new Set(games.map((g) => g.platform))].sort();
-  const current = data?.collections.find((c) => c.id === shelf);
-  const members = current && new Set(current.games);
-  const visible = games.filter(
-    (g) =>
-      (!members || members.has(g.id)) &&
-      (!health ||
-        (health === "missing"
-          ? !g.copies
-          : health === "copies"
-            ? g.copies > 1
-            : g.copies > 0)) &&
-      (!platform || platform === g.platform) &&
-      g.title.toLowerCase().includes(query.toLowerCase()),
-  );
-  const pages = Math.ceil(visible.length / 40);
-  const index = Math.max(0, Math.min(page, pages - 1));
+  const visible = data?.games ?? [];
+  const systems = [...new Set(Object.values(data?.mappings ?? {}))].sort();
+  const pages = Math.ceil((data?.matched ?? 0) / 40);
+  const index = page;
   useEffect(() => setPage(0), [query, platform, shelf, health]);
+  function count(n: number, what: string) {
+    return n + " " + what + (n === 1 ? "" : "s");
+  }
   function reset() {
     setHealth("");
     search("");
@@ -244,8 +264,9 @@ function App() {
                 <small>YOUR SERVER</small>
                 <h1>Game library</h1>
                 <span>
-                  {games.length} games · {systems.length} platforms ·{" "}
-                  {data.collections.length} collections
+                  {count(data.total, "game")} ·{" "}
+                  {count(systems.length, "platform")} ·{" "}
+                  {count(data.collections.length, "collection")}
                 </span>
               </div>
               <div>
@@ -254,7 +275,7 @@ function App() {
                   onClick={() =>
                     void run(async () => {
                       await api("scan", {});
-                      await refresh();
+                      refresh();
                     })
                   }
                 >
@@ -267,7 +288,55 @@ function App() {
                 <div role="status">{job?.message}</div>
               </div>
             </section>
-            {!games.length ? (
+            <details className="settings">
+              <summary>Library settings</summary>
+              <h2>Server connection</h2>
+              <p>
+                {data.endpoint
+                  ? "Configured HTTPS endpoint · " + data.endpoint
+                  : "Local access only. Set PUBLIC_URL after configuring a trusted HTTPS proxy."}
+              </p>
+              {data.total > 0 && (
+                <>
+                  <h2>Platform mappings</h2>
+                  <p>
+                    Map each imported platform to a display name. Shared names
+                    group platforms in filters. Game IDs and collections stay
+                    intact.
+                  </p>
+                  {Object.entries(data.mappings).map(([source, label]) => (
+                    <form
+                      key={source + ":" + label}
+                      className="bar"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const label = new FormData(e.currentTarget).get(
+                          "label",
+                        );
+                        void run(async () => {
+                          await api("platforms", { source, label });
+                          filter("");
+                          refresh();
+                        });
+                      }}
+                    >
+                      <label>
+                        {source}{" "}
+                        <input
+                          aria-label={"Display name for " + source}
+                          name="label"
+                          maxLength={80}
+                          defaultValue={label}
+                          required
+                        />
+                      </label>
+                      <button disabled={busy}>Save mapping</button>
+                    </form>
+                  ))}
+                </>
+              )}
+            </details>
+            {!data.total ? (
               <section className="empty">
                 <h2>Bring your games aboard</h2>
                 <p>
@@ -285,6 +354,7 @@ function App() {
                 <section className="bar">
                   <input
                     type="search"
+                    maxLength={255}
                     placeholder="Search games"
                     aria-label="Search games"
                     value={query}
@@ -319,11 +389,9 @@ function App() {
                   >
                     <option value="">All statuses</option>
                     <option value="present">Available</option>
-                    <option value="missing">
-                      Missing ({games.filter((g) => !g.copies).length})
-                    </option>
+                    <option value="missing">Missing ({data.missing})</option>
                     <option value="copies">
-                      Duplicates ({games.filter((g) => g.copies > 1).length})
+                      Duplicates ({data.duplicates})
                     </option>
                   </select>
                 </section>
@@ -341,7 +409,7 @@ function App() {
                         select([]);
                         reset();
                         open(result.id);
-                        await refresh();
+                        refresh();
                       });
                     }}
                   >
@@ -369,7 +437,7 @@ function App() {
                   <button onClick={reset}>Clear filters</button>
                 )}
                 <section className="grid">
-                  {visible.slice(index * 40, index * 40 + 40).map((g) => (
+                  {visible.map((g) => (
                     <button
                       className="card"
                       key={g.id}
@@ -423,3 +491,6 @@ function App() {
   );
 }
 createRoot(document.getElementById("root")!).render(<App />);
+
+if ("serviceWorker" in navigator)
+  void navigator.serviceWorker.register("/sw.js");

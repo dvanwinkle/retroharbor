@@ -241,3 +241,26 @@ h1 {
     flex-basis: 100%;
   }
 }
+.settings {
+  margin: 18px 0;
+  overflow-wrap: anywhere;
+}
+.settings summary {
+  cursor: pointer;
+  font-weight: 650;
+  color: var(--accent);
+  padding: 8px 0;
+}
+.settings h2 {
+  font-size: 1.15rem;
+  margin-top: 15px;
+}
+.settings input {
+  max-width: 100%;
+}
+.settings label {
+  min-width: 0;
+}
+[role="status"] {
+  overflow-wrap: anywhere;
+}

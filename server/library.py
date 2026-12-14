@@ -65,7 +65,12 @@ def scan(db: Engine, root: Path, mapping: dict[str, str], stop: Event) -> None:
                     raise OSError
                 stamp = f"{info.st_dev}/{info.st_ino}/{info.st_size}/{info.st_mtime_ns}/{info.st_ctime_ns}"
                 if suffix in DESCRIPTORS:
-                    links[path] = references(path, f.read(131073))
+                    try:
+                        links[path] = references(path, f.read(131073))
+                    except InvalidDisc as e:
+                        raise InvalidDisc(
+                            f"{path}: use UTF-8 and relative, non-nested playlist paths. Check descriptor size and format."
+                        ) from e
                     f.seek(0)
                 old = cache.get(str(path))
                 if old and old.stamp == stamp:
@@ -86,11 +91,23 @@ def scan(db: Engine, root: Path, mapping: dict[str, str], stop: Event) -> None:
             system = path.parts[0] if len(path.parts) > 1 else "Other"
             platform = mapping.get(system, system.upper())
             items[path] = (platform, info.st_size, stamp, sha)
+    for descriptor, refs in links.items():
+        for ref in refs:
+            if ref not in items:
+                raise InvalidDisc(
+                    f"{descriptor}: restore missing or unsupported file {ref} and rescan."
+                )
     roots = identities({p: item[3] for p, item in items.items()}, links)
     if not roots and cache:
         raise OSError
     with db.begin() as c:
         c.exec_driver_sql("update files set present=0")
+        c.exec_driver_sql("delete from components")
+        for parent, children in links.items():
+            for child in set(children):
+                c.exec_driver_sql(
+                    "insert into components values(?,?)", (str(parent), str(child))
+                )
         for path, (platform, size, stamp, sha) in sorted(items.items()):
             key = None
             if path in roots:
@@ -131,17 +148,22 @@ def worker(db: Engine, root: Path, mapping: dict[str, str], stop: Event) -> None
             if stop.is_set():
                 return
             mark_failed(db)
-        except InvalidDisc:
-            with db.begin() as c:
-                c.exec_driver_sql(
-                    "update jobs set state='failed',message='Check CUE and M3U files for missing tracks, unsafe paths or unsupported formats.' where state='running'"
-                )
+        except InvalidDisc as exc:
+            mark_failed(db, str(exc) or "Check CUE and M3U references.")
+        except OSError as exc:
+            name = Path(exc.filename).name if exc.filename else "Library"
+            mark_failed(
+                db, f"{name}: check mount, permissions and file stability, then retry."
+            )
         except Exception:
             mark_failed(db)
 
 
-def mark_failed(db: Engine) -> None:
+def mark_failed(
+    db: Engine, message: str = "Scan failed. Check storage and rescan."
+) -> None:
     with db.begin() as c:
         c.exec_driver_sql(
-            "update jobs set state='failed', message='Scan failed. Check mount, permissions and changing files, then retry.' where state='running'"
+            "update jobs set state='failed',message=? where state='running'",
+            (message.encode("utf8", "replace").decode()[:800],),
         )

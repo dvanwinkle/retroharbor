@@ -2,7 +2,7 @@
 
 Pick a milestone issue and describe the user outcome, migration impact and failure cases in your PR. Submit only work you can contribute under AGPL-3.0-only. No CLA. Use generated fixtures and scrub logs and screenshots.
 
-Use Python 3.14 and Node 24. From the repository root run
+Use Python 3.14 and Node 26. From the repository root run
 
 ```sh
 python3 -m venv .venv

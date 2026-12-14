@@ -86,7 +86,7 @@ def test_library(folder):
         assert rom.read_bytes() == b"synthetic"
     with sqlite3.connect(folder.parents[1] / "data/app.db") as db:
         assert db.execute("select version_num from alembic_version").fetchone() == (
-            "001",
+            "002",
         )
         db.execute("insert into jobs(state,attempts) values('running',1)")
     with client() as c:
@@ -204,3 +204,31 @@ def test_validation_redacts_password(folder):
             "/api/v1/auth/setup", json={"name": "test", "password": "short"}
         )
         assert response.status_code == 422 and "short" not in response.text
+
+
+def test_paging_and_mapping(folder):
+    for i in range(45):
+        (folder / f"Game {i:02d}.gb").write_text(str(i))
+    with client() as c:
+        c.post("/api/v1/auth/setup", json=AUTH)
+        c.post("/api/v1/scan")
+        games = view(c)["games"]
+        assert len(games) == 45
+        assert len(c.get("/api/v1/library?page=1").json()["games"]) == 5
+        assert c.post(
+            "/api/v1/platforms", json={"source": "Game Boy", "label": "Pocket"}
+        ).is_success
+        page = c.get("/api/v1/library?page=0&q=game%200&platform=Pocket").json()
+        assert (
+            page["total"] == 45
+            and page["matched"] == 10
+            and page["games"][0]["id"] == games[0]["id"]
+        )
+        (folder / "Set.m3u").write_text("Lost.chd")
+        c.post("/api/v1/scan")
+        result = view(c)
+        assert (
+            "Set.m3u" in result["job"]["message"]
+            and "Lost.chd" in result["job"]["message"]
+        )
+        assert result["total"] == 45

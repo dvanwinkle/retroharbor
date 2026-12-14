@@ -24,6 +24,16 @@ test("create admin, import, search, collect and sign back in", async ({
   await page.getByText("Scan library").click();
   await expect(page.getByText("10 files indexed")).toBeVisible();
   await check();
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.ready;
+  });
+  await page.getByText("Library settings").click();
+  await page.getByLabel("Display name for GB", { exact: true }).fill("Pocket");
+  await page.getByText("Save mapping").first().click();
+  await expect(page.getByLabel("Platform", { exact: true })).toContainText(
+    "Pocket",
+  );
+  await page.getByText("Library settings").click();
   await page.screenshot({ path: "test-results/library.png" });
   await page.setViewportSize({ width: 375, height: 812 });
   await check();
@@ -44,4 +54,9 @@ test("create admin, import, search, collect and sign back in", async ({
     .selectOption({ label: "Weekend" });
   await expect(page.locator(".card")).toHaveCount(1);
   await expect(page.locator(".card")).toContainText("Moon Bay");
+  await page.reload();
+  await page.context().setOffline(true);
+  await page.goto("http://127.0.0.1:8000");
+  await expect(page.getByText("Server unavailable")).toBeVisible();
+  await page.context().setOffline(false);
 });

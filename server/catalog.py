@@ -1,0 +1,101 @@
+"""Read a consistent catalog page including unfiltered dashboard totals."""
+
+from typing import Any, Literal
+
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import Engine
+
+
+class Rename(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    source: str = Field(min_length=1, max_length=255)
+    label: str = Field(min_length=1, max_length=80)
+
+
+VIEW = """WITH inventory AS (
+ SELECT g.id,g.title,coalesce(p.label,g.platform) platform,
+ (SELECT count(*) FROM files WHERE game=g.id AND present=1) copies
+ FROM games g LEFT JOIN platform_names p ON p.source=g.platform
+) """
+
+
+def register(router: APIRouter, db: Engine, public: str) -> None:
+    @router.post("/platforms")
+    def rename(form: Rename) -> dict[str, str]:
+        with db.begin() as c:
+            if not c.exec_driver_sql(
+                "select 1 from games where platform=?", (form.source,)
+            ).first():
+                raise HTTPException(404, "Scan this platform first.")
+            c.exec_driver_sql(
+                "insert or replace into platform_names values(?,?)",
+                (form.source, form.label),
+            )
+            c.exec_driver_sql("insert into audit(event) values('platform mapped')")
+        return {"label": form.label}
+
+    @router.get("/library")
+    def library(
+        page: int | None = Query(None, ge=0, le=10000000),
+        q: str = Query("", max_length=255),
+        platform: str = "",
+        shelf: int = 0,
+        health: Literal["", "present", "missing", "copies"] = "",
+    ) -> dict[str, Any]:
+        with db.connect() as c:
+            c.exec_driver_sql("begin")
+            job = c.exec_driver_sql(
+                "select * from jobs order by id desc limit 1"
+            ).first()
+            mappings: dict[str, str] = dict(
+                c.exec_driver_sql(
+                    "select distinct platform,coalesce(label,platform) from games left join platform_names on platform=source order by platform"
+                ).all()
+            )
+            groups = [
+                dict(r._mapping, games=[])
+                for r in c.exec_driver_sql("select * from collections order by name")
+            ]
+            if page is None:
+                lookup = {g["id"]: g["games"] for g in groups}
+                for row in c.exec_driver_sql("select * from members"):
+                    lookup[row.collection].append(row.game)
+            totals = c.exec_driver_sql(
+                VIEW
+                + "select count(*) total,count(*) filter(where copies=0) missing,count(*) filter(where copies>1) duplicates from inventory"
+            ).one()
+            conditions = ["instr(lower(title),lower(?))"]
+            args: list[Any] = [q]
+            if platform:
+                conditions.append("platform=?")
+                args.append(platform)
+            if shelf:
+                conditions.append("id in (select game from members where collection=?)")
+                args.append(shelf)
+            if health:
+                conditions.append(
+                    {
+                        "present": "copies>0",
+                        "missing": "copies=0",
+                        "copies": "copies>1",
+                    }[health]
+                )
+            where = " from inventory where " + " and ".join(conditions)
+            matched = c.exec_driver_sql(
+                VIEW + "select count(*)" + where, tuple(args)
+            ).scalar_one()
+            sql = VIEW + "select *" + where + " order by title collate nocase,id"
+            if page is not None:
+                sql += " limit 40 offset ?"
+                args.append(page * 40)
+            games = [dict(r._mapping) for r in c.exec_driver_sql(sql, tuple(args))]
+            return dict(
+                totals._mapping,
+                games=games,
+                matched=matched,
+                mappings=mappings,
+                collections=groups,
+                job=dict(job._mapping) if job else None,
+                endpoint=public,
+            )

@@ -21,14 +21,33 @@ Stop with `docker compose -f deploy/compose.yaml down`. Keep the state volume. B
 
 ## Scope and safety
 
-Scans recurse, skip links and hash supported files with SHA-256. Unchanged files reuse a stat-based cache. Identical bytes on the same platform share a card. Changed content or a changed platform name creates a new identity. Missing games retain memberships. An empty scan after a populated import fails closed. Archives are opaque. See [formats](server/library.py). UTF-8 M3U playlists and CUE sheets can group discs and tracks. Use relative paths without parent segments, at most 128 entries and 128 KiB per descriptor. Missing tracks or invalid descriptors abort the scan and preserve the prior snapshot. Standalone BIN, IMG, WAV and FLAC files are indexed as potential tracks only. Canonical metadata, server-side pagination and editing existing collections are pending. The current grid uses generated art.
+Scans recurse, skip links and hash supported files with SHA-256. Unchanged files reuse a stat-based cache. Identical bytes on the same platform share a card. Changed content or a changed platform name creates a new identity. Missing games retain memberships. An empty scan after a populated import fails closed. Archives are opaque. See [formats](server/library.py). UTF-8 M3U playlists and CUE sheets can group discs and tracks. Use relative paths without parent segments, at most 128 entries and 128 KiB per descriptor. Missing tracks or invalid descriptors abort the scan and preserve the prior snapshot. Standalone BIN, IMG, WAV and FLAC files are indexed as potential tracks only. Canonical metadata and editing existing collections are pending. The current grid uses generated art.
 
 Use a single process. No telemetry, external database or metadata account is required. Keep setup on a trusted loopback host. Any local user with access before setup could claim the administrator account. No password reset is available yet.
 
 ### Reverse proxy preview
 
-After local setup, set **PUBLIC_URL** to a single HTTPS origin such as `https://games.example.org` and recreate the container. Terminate TLS with a valid certificate on a trusted same-host proxy. Preserve the original Host header including any nonstandard port, forward all paths to the loopback listener, enforce HTTPS and limit request sizes. Block direct external access to port 8000. The configured origin replaces local browser origins and enables Secure cookies. Sign in again over HTTPS. Browser calls use same-origin cookies and an X-Requested-With header. External TLS and tunnel behavior still need end-to-end validation. Keep this preview private.
+After local setup, set **PUBLIC_URL** to a single HTTPS origin such as `https://games.example.org` and recreate the container. Terminate TLS with a valid certificate on a trusted same-host proxy. Preserve the original Host header including any nonstandard port, forward all paths to the loopback listener, enforce HTTPS and limit request sizes. Block direct external access to port 8000. The configured origin replaces local browser origins and enables Secure cookies. Sign in again over HTTPS. Browser calls use same-origin cookies and an X-Requested-With header. An isolated Caddy TLS proxy test covers sign-in and origin checks. Public DNS and tunnels still require site-specific validation. Keep this preview private.
 
 ## Development
 
 See [contributing](CONTRIBUTING.md), [decisions](docs/DECISIONS.md), [security](SECURITY.md) and the [original brief](docs/PRODUCT_BRIEF.md). The original working title was RetroNest. Verified version tags beginning with v trigger GHCR builds for AMD64 and ARM64 and a GitHub prerelease. No stable release yet. Licensed under [AGPL-3.0-only](LICENSE).
+
+### Library and remote setup
+
+Open **Library settings** after scanning to map platform labels. This changes grouping in filters without changing game identities. Collection membership survives edits. Scan failures name the offending descriptor and missing reference where available. The web UI requests 40 games per page. Install from a compatible browser on localhost or HTTPS. Only the reconnect page is stored offline. Account responses and library data stay out of the service worker cache.
+
+For a same-host Caddy proxy, point a domain you control at the proxy, arrange HTTPS reachability, and use a site block like this with your own domain.
+
+```caddyfile
+games.example.org {
+    request_body {
+        max_size 1MB
+    }
+    reverse_proxy 127.0.0.1:8000
+}
+```
+
+Finish initial setup locally, then run `PUBLIC_URL=https://games.example.org docker compose -f deploy/compose.yaml up -d` using the same domain and library settings. Visit that origin, verify the certificate and sign in again. Check the endpoint under Library settings. A 403 usually indicates a Host or Origin mismatch. If behind CGNAT, use a trusted HTTPS tunnel or reachable reverse proxy. Respect provider transfer limits. Keep the backend loopback-only.
+
+To reproduce verification, build with `docker build -t retroharbor:test .` and run `sh scripts/proxy.sh retroharbor:test`. The test uses temporary internal Docker networks, a private Caddy CA and disposable state. It never modifies system trust or exposes a public listener.
