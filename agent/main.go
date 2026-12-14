@@ -169,7 +169,15 @@ func main() {
 	simulate := flag.String("simulate-play", "", "offline simulator game ID")
 	seconds := flag.Int("seconds", 1, "simulated play duration")
 	diagnose := flag.Bool("probe", false, "read-only KNULLI compatibility report")
+	checkState := flag.Bool("check-state", false, "check an existing state directory without pairing or writing")
 	flag.Parse()
+	if *checkState {
+		if err := checkStateDirectory(*state); err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println("State directory owner and permissions passed. Persistence and network sharing remain unverified.")
+		return
+	}
 	if *diagnose {
 		if err := json.NewEncoder(os.Stdout).Encode(probe(knulli{})); err != nil {
 			log.Fatal("cannot write report")
@@ -182,8 +190,8 @@ func main() {
 	if err := os.MkdirAll(*state, 0700); err != nil {
 		log.Fatal(err)
 	}
-	if info, err := os.Lstat(*state); err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
-		log.Fatal("state must be a private directory")
+	if err := checkStateDirectory(*state); err != nil {
+		log.Fatal(err)
 	}
 	lock, err := os.Open(*state)
 	if err != nil {
