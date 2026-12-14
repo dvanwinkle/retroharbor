@@ -1,0 +1,31 @@
+# Release CI replaces __IMAGE__ with the immutable GHCR image digest.
+version: "3.8"
+services:
+  retroharbor:
+    image: ghcr.io/dvanwinkle/retroharbor@sha256:42f75a7371d43c99fe08dfc2235151350336e21a92fd74e156a6172c4e6dc15e
+    environment:
+      PUBLIC_URL: "${RETROHARBOR_INTERNAL_URL:-}"
+      PLATFORMS: "${PLATFORMS:-}"
+    volumes:
+      - state:/data
+      - "${RETROHARBOR_LIBRARY_SOURCE:-preview-library}:/library:ro"
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - "node.hostname == ${RETROHARBOR_NODE:?Set the Swarm node hostname}"
+      update_config:
+        order: stop-first
+        monitor: 60s
+        failure_action: rollback
+      rollback_config:
+        order: stop-first
+        monitor: 60s
+      restart_policy:
+        condition: on-failure
+        delay: 5s
+    # No published port. Attach a verified private proxy route separately
+    # only after claiming the administrator account from a trusted session.
+volumes:
+  state:
+  preview-library:
