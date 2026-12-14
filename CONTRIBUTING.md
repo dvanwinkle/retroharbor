@@ -1,0 +1,18 @@
+# Contributing
+
+Pick a milestone issue and describe the user outcome, migration impact and failure cases in your PR. Submit only work you can contribute under AGPL-3.0-only. No CLA. Use generated fixtures and scrub logs and screenshots.
+
+Use Python 3.14 and Node 24. From the repository root run
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements-dev.txt
+cd web
+npm ci
+npx playwright install chromium
+cd ..
+sh scripts/check.sh
+```
+
+For local development build with npm run build in web, then run python -m uvicorn server.main:app from the root. Use a disposable library/ directory. See README for runtime settings.

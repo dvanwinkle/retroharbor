@@ -1,0 +1,19 @@
+# Founding decisions
+
+## 001 · Name, scope and license
+
+[RetroNest Core](https://github.com/emira4i/RetroNest-Core) already uses the proposed name in emulation. CartRoost combines cartridges with a home for devices. Initial repository and web searches found no obvious competing game project under that spelling. This is preliminary screening only. [RomM](https://github.com/rommapp/romm) overlaps on library management. Our focus is family operation across handhelds, durable saves and remote device reconciliation. Start independently with synthetic data.
+
+Choose [AGPL-3.0-only](https://www.gnu.org/licenses/agpl-3.0.html) so operators of modified network versions must offer corresponding source to remote users. [Apache 2.0](https://choosealicense.com/licenses/apache-2.0/) includes explicit patent provisions and permits proprietary derivatives. [MIT](https://choosealicense.com/licenses/mit/) minimizes reuse friction but also permits closed hosted modifications. Favor reciprocal improvements. Contributions use the project license without a CLA. Review third-party terms before integrating providers or redistributing binaries.
+
+## 002 · Single writer
+
+One FastAPI process serves the React build and runs one durable scan queue. Use SQLAlchemy Core with explicit SQLite statements, WAL and Alembic. One active scan per database, with a process lock and bounded restart recovery. Read files outside write transactions and publish complete snapshots atomically. Scope the first UI to a single administrator and a configured mount. A small typed fetch wrapper and refresh during scans suffice for this view. Revisit a query cache as independent screens arrive.
+
+## 003 · Connection and threat model
+
+An untrusted network can redirect endpoints, interrupt transfers or replay commands. Use an operator-configured HTTPS origin for browsers, with TLS termination at a trusted proxy. Deny foreign origins and hosts, require a custom header on mutations and issue expiring opaque cookies. Protect first setup locally. A compromised host can read the database. Restrict host access and protect backups. Treat library inputs as untrusted and never extract archives during indexing.
+
+For M2 prefer per-device keys over reusable bearer credentials for durable identity. Keys complicate provisioning but avoid keeping replayable long-lived tokens on the server. Evaluate standard mTLS support through proxies before committing. Pair via short-lived single-use codes with administrator approval. Pin logical identity across explicitly trusted endpoints, rotate and revoke per device, scope short-lived file grants to manifests. Never trust discovery or follow arbitrary redirects. Require unique command IDs, verified hashes, atomic staging and durable acknowledgements.
+
+Prefer local HTTPS then reachable public HTTPS on 443. Retry with jitter and periodically retest trusted paths. No inbound device service. CGNAT requires a reachable server, tunnel or later outbound relay. Captive portals and transfer limits can block sync. Separate control, save and bulk queues. Persist policies, pending work, offsets and inventory offline. Never infer enforcement from delivery. Test outages, hostile endpoints and clock drift in simulation before hardware validation.

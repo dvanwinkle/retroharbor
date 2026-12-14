@@ -1,0 +1,12 @@
+.venv/
+.env*
+*.db*
+__pycache__/
+.*_cache/
+node_modules/
+dist/
+test-results/
+playwright-report/
+data/
+library/
+.DS_Store
