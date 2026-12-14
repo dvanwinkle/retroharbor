@@ -1,0 +1,289 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"syscall"
+)
+
+type artifact struct {
+	ID, Path, SHA, Game string
+	Size                int64
+}
+type manifest struct {
+	Revision int64
+	Files    []artifact
+}
+type bundle struct {
+	Target string
+	Stage  string
+	Files  map[string]artifact
+}
+type inventory map[string]bundle
+
+var idRE = regexp.MustCompile("^[a-f0-9]{32}$")
+var shaRE = regexp.MustCompile("^[a-f0-9]{64}$")
+var conflict = errors.New("unmanaged or modified content, inspect device storage")
+
+func groups(m manifest) (inventory, error) {
+	result := inventory{}
+	for _, f := range m.Files {
+		if !idRE.MatchString(f.ID) || !shaRE.MatchString(f.Game) || !shaRE.MatchString(f.SHA) || !fs.ValidPath(f.Path) || strings.ContainsAny(f.Path, "\\:\x00") || f.Size < 0 || f.Size > 1<<44 {
+			return nil, errors.New("invalid manifest")
+		}
+		system, rel, ok := strings.Cut(f.Path, "/")
+		if !ok {
+			system = "other"
+			rel = f.Path
+		}
+		if strings.HasPrefix(system, ".") || rel == "." {
+			return nil, conflict
+		}
+		b, exists := result[f.Game]
+		if !exists {
+			b = bundle{path.Join(system, "RetroHarbor-"+f.Game), path.Join(system, ".partial-"+randomKey()), map[string]artifact{}}
+		}
+		if path.Dir(b.Target) != system {
+			return nil, conflict
+		}
+		if _, ok = b.Files[rel]; ok {
+			return nil, conflict
+		}
+		b.Files[rel] = f
+		result[f.Game] = b
+	}
+	return result, nil
+}
+func directories(root *os.Root, dir string) error {
+	current := ""
+	for _, part := range strings.Split(dir, "/") {
+		current = path.Join(current, part)
+		if err := root.Mkdir(current, 0755); err != nil && !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+		info, err := root.Lstat(current)
+		if err != nil || !info.IsDir() {
+			return conflict
+		}
+	}
+	return nil
+}
+func verified(file *os.File, want artifact) bool {
+	if _, err := file.Seek(0, 0); err != nil {
+		return false
+	}
+	h := sha256.New()
+	n, err := io.Copy(h, file)
+	return err == nil && n == want.Size && hex.EncodeToString(h.Sum(nil)) == want.SHA
+}
+func (a *agent) fetch(dest string, f artifact) error {
+	if err := directories(a.roms, path.Dir(dest)); err != nil {
+		return err
+	}
+	file, err := a.roms.OpenFile(dest, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0644)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Sys().(*syscall.Stat_t).Nlink != 1 {
+		return conflict
+	}
+	offset := info.Size()
+	if offset > f.Size {
+		return conflict
+	}
+	if offset < f.Size {
+		var disk syscall.Statfs_t
+		if err = syscall.Fstatfs(int(file.Fd()), &disk); err != nil {
+			return err
+		}
+		if uint64(disk.Bavail)*uint64(disk.Bsize) < uint64(f.Size-offset)+(1<<20) {
+			return errors.New("insufficient space")
+		}
+		res, err := a.request("files/"+f.ID, nil, offset)
+		if err != nil {
+			return err
+		}
+		defer res.Body.Close()
+		if res.ContentLength != f.Size-offset || res.Header.Get("ETag") != "\""+f.SHA+"\"" || offset > 0 && (res.StatusCode != 206 || res.Header.Get("Content-Range") != fmt.Sprintf("bytes %d-%d/%d", offset, f.Size-1, f.Size)) {
+			return errors.New("invalid range response")
+		}
+		if _, err = file.Seek(offset, 0); err != nil {
+			return err
+		}
+		if _, err = io.CopyN(file, res.Body, f.Size-offset); err != nil {
+			return err
+		}
+		if err = file.Sync(); err != nil {
+			return err
+		}
+	}
+	if !verified(file, f) {
+		if err = file.Truncate(0); err != nil {
+			return err
+		}
+		return errors.New("checksum mismatch")
+	}
+	return nil
+}
+
+// Verify the entire directory before moving it, including unknown entries.
+func (a *agent) check(dir string, b bundle) error {
+	info, err := a.roms.Lstat(dir)
+	if err != nil || !info.IsDir() {
+		return conflict
+	}
+	root, err := a.roms.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	count := 0
+	err = fs.WalkDir(root.FS(), ".", func(name string, d fs.DirEntry, e error) error {
+		if e != nil {
+			return e
+		}
+		if d.IsDir() {
+			if name == "." {
+				return nil
+			}
+			for rel := range b.Files {
+				if strings.HasPrefix(rel, name+"/") {
+					return nil
+				}
+			}
+			return conflict
+		}
+		want, ok := b.Files[name]
+		if !ok || !d.Type().IsRegular() {
+			return conflict
+		}
+		stream, e := root.Open(name)
+		if e != nil {
+			return e
+		}
+		defer stream.Close()
+		if !verified(stream, want) {
+			return conflict
+		}
+		count++
+		return nil
+	})
+	if err != nil || count != len(b.Files) {
+		return conflict
+	}
+	return nil
+}
+func (a *agent) apply(m manifest) error {
+	if err := a.adapter.idle(); err != nil {
+		return err
+	}
+	desired, err := groups(m)
+	if err != nil {
+		return err
+	}
+	db := filepath.Join(a.state, "inventory.json")
+	managed := inventory{}
+	data, err := os.ReadFile(db)
+	if err == nil {
+		if err = json.Unmarshal(data, &managed); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	for key, b := range desired {
+		if err = directories(a.roms, path.Dir(b.Target)); err != nil {
+			return err
+		}
+		old, known := managed[key]
+		if known {
+			if old.Target != b.Target || len(old.Files) != len(b.Files) {
+				return conflict
+			}
+			for rel, f := range b.Files {
+				if old.Files[rel].SHA != f.SHA {
+					return conflict
+				}
+			}
+			b.Stage = old.Stage
+		}
+		if _, err = a.roms.Lstat(b.Target); err == nil {
+			if !known {
+				return conflict
+			}
+			if err = a.check(b.Target, b); err != nil {
+				return err
+			}
+			continue
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if !known {
+			if err = a.roms.Mkdir(b.Stage, 0700); err != nil {
+				return err
+			}
+			managed[key] = b
+			if err = save(db, managed); err != nil {
+				return err
+			}
+		}
+		for rel, f := range b.Files {
+			if err = a.fetch(path.Join(b.Stage, rel), f); err != nil {
+				return err
+			}
+		}
+		if err = a.check(b.Stage, b); err != nil {
+			return err
+		}
+		if err = a.adapter.idle(); err != nil {
+			return err
+		}
+		if _, err = a.roms.Lstat(b.Target); !errors.Is(err, fs.ErrNotExist) {
+			return conflict
+		}
+		if err = a.roms.Rename(b.Stage, b.Target); err != nil {
+			return err
+		}
+	}
+	for key, b := range managed {
+		if _, keep := desired[key]; keep {
+			continue
+		}
+		if err = directories(a.roms, path.Dir(b.Target)); err != nil {
+			return err
+		}
+		if _, err = a.roms.Lstat(b.Target); err == nil {
+			if err = a.check(b.Target, b); err != nil {
+				return err
+			}
+			if err = a.adapter.idle(); err != nil {
+				return err
+			}
+			if err = a.roms.Rename(b.Target, path.Join(path.Dir(b.Target), ".removed-"+randomKey())); err != nil {
+				return err
+			}
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		delete(managed, key)
+		if err = save(db, managed); err != nil {
+			return err
+		}
+	}
+	if err = a.adapter.idle(); err != nil {
+		return err
+	}
+	return a.adapter.reload()
+}

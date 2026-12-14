@@ -1,0 +1,245 @@
+package main
+
+import (
+	"bufio"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	random "math/rand/v2"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+)
+
+type identity struct{ Token, Next, Pin, ID string }
+type heartbeat struct {
+	ID, State         string
+	Revision, Applied int64
+}
+type agent struct {
+	*connection
+	state    string
+	roms     *os.Root
+	identity identity
+	adapter  frontend
+}
+
+func randomKey() string { var b [32]byte; cryptoRead(b[:]); return hex.EncodeToString(b[:]) }
+func cryptoRead(b []byte) {
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+}
+func save(path string, value any) error {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	file, err := os.CreateTemp(filepath.Dir(path), ".pending-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	if _, err = file.Write(raw); err == nil {
+		err = file.Sync()
+	}
+	cerr := file.Close()
+	if err != nil {
+		return err
+	}
+	if cerr != nil {
+		return cerr
+	}
+	return os.Rename(file.Name(), path)
+}
+func (a *agent) persist() error { return save(filepath.Join(a.state, "identity.json"), a.identity) }
+func (a *agent) ping() (heartbeat, error) {
+	var disk syscall.Statfs_t
+	if err := syscall.Statfs(a.roms.Name(), &disk); err != nil {
+		return heartbeat{}, err
+	}
+	var h heartbeat
+	err := a.call("heartbeat", map[string]any{"version": "0.1-dev", "free": uint64(disk.Bavail) * uint64(disk.Bsize)}, &h)
+	if err == nil && a.identity.ID != "" && h.ID != a.identity.ID {
+		err = errors.New("wrong device identity")
+	}
+	return h, err
+}
+func (a *agent) rotate() error {
+	if a.identity.Next == "" {
+		a.identity.Next = randomKey()
+		if err := a.persist(); err != nil {
+			return err
+		}
+	}
+	a.token = a.identity.Next
+	if _, err := a.ping(); err != nil {
+		a.token = a.identity.Token
+		if !errors.Is(err, statusError(401)) {
+			return err
+		}
+		if err = a.call("rotate", map[string]string{"token": a.identity.Next}, &struct{}{}); err != nil {
+			return err
+		}
+	}
+	a.identity.Token = a.identity.Next
+	a.token = a.identity.Next
+	a.identity.Next = ""
+	return a.persist()
+}
+func (a *agent) tick() error {
+	if a.identity.Next != "" {
+		if err := a.rotate(); err != nil {
+			return err
+		}
+	}
+	h, err := a.ping()
+	if err != nil {
+		return err
+	}
+	if a.identity.ID == "" {
+		a.identity.ID = h.ID
+		if err = a.persist(); err != nil {
+			return err
+		}
+	}
+	if h.State != "approved" {
+		log.Print("Awaiting approval for ", h.ID)
+		return nil
+	}
+	if h.Revision == 0 || h.Revision == h.Applied {
+		return nil
+	}
+	var m manifest
+	if err = a.call("manifest", nil, &m); err != nil {
+		return err
+	}
+	report := func(status string) error {
+		return a.call("report", map[string]any{"revision": m.Revision, "status": status}, &struct{}{})
+	}
+	if err = report("downloading"); err != nil {
+		return err
+	}
+	if err = a.apply(m); err != nil {
+		if errors.Is(err, errBusy) {
+			return report("deferred")
+		}
+		_ = report("failed")
+		return err
+	}
+	return report("applied")
+}
+func main() {
+	origins := flag.String("servers", "", "comma-separated trusted HTTPS origins")
+	pin := flag.String("pin", "", "trusted TLS public key digest")
+	state := flag.String("state", "", "private persistent state directory")
+	roms := flag.String("roms", "", "ROM destination")
+	name := flag.String("pair", "", "device name, read single-use code from stdin")
+	rotate := flag.Bool("rotate", false, "rotate device token")
+	once := flag.Bool("once", false, "one reconciliation")
+	mode := flag.String("adapter", "sim", "sim or knulli")
+	flag.Parse()
+	if *state == "" || *roms == "" {
+		log.Fatal("set -state and -roms")
+	}
+	if err := os.MkdirAll(*state, 0700); err != nil {
+		log.Fatal(err)
+	}
+	if info, err := os.Lstat(*state); err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+		log.Fatal("state must be a private directory")
+	}
+	lock, err := os.Open(*state)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer lock.Close()
+	if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		log.Fatal("state already in use")
+	}
+	root, err := os.OpenRoot(*roms)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer root.Close()
+	a := agent{state: *state, roms: root, adapter: simulator{*state}}
+	if *mode == "knulli" {
+		a.adapter = knulli{}
+	} else if *mode != "sim" {
+		log.Fatal("unsupported adapter")
+	}
+	data, err := os.ReadFile(filepath.Join(*state, "identity.json"))
+	if err == nil {
+		if json.Unmarshal(data, &a.identity) != nil || a.identity.Token == "" {
+			log.Fatal("invalid identity")
+		}
+		if *pin != "" && *pin != a.identity.Pin {
+			log.Fatal("unexpected server key change")
+		}
+		*pin = a.identity.Pin
+	} else if !errors.Is(err, os.ErrNotExist) {
+		log.Fatal(err)
+	}
+	a.connection, err = connect(strings.Split(*origins, ","), *pin, nil)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if *name != "" {
+		if a.identity.ID != "" {
+			log.Fatal("already enrolled")
+		}
+		if a.identity.Token == "" {
+			a.identity = identity{Token: randomKey(), Pin: *pin}
+			if err = a.persist(); err != nil {
+				log.Fatal(err)
+			}
+		}
+		fmt.Fprintln(os.Stderr, "Enter pairing code:")
+		reader := bufio.NewScanner(os.Stdin)
+		if !reader.Scan() {
+			log.Fatal("missing code")
+		}
+		var enrolled struct{ ID string }
+		err = a.call("enroll", map[string]string{"code": reader.Text(), "token": a.identity.Token, "name": *name}, &enrolled)
+		if err != nil {
+			log.Fatal(err)
+		}
+		a.identity.ID = enrolled.ID
+		if err = a.persist(); err != nil {
+			log.Fatal(err)
+		}
+		log.Print("Approve device ", enrolled.ID)
+	}
+	a.token = a.identity.Token
+	if a.token == "" {
+		log.Fatal("pair first")
+	}
+	if *rotate {
+		if err = a.rotate(); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	delay := 5
+	for {
+		err = a.tick()
+		if err != nil {
+			log.Print(err)
+			delay = min(delay*2, 300)
+		} else {
+			delay = 15
+		}
+		if *once {
+			if err != nil {
+				os.Exit(1)
+			}
+			return
+		}
+		time.Sleep(time.Duration(delay+random.IntN(5)) * time.Second)
+	}
+}

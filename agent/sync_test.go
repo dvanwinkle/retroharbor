@@ -1,0 +1,130 @@
+package main
+
+import (
+	"crypto/sha256"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+)
+
+func testAgent(t *testing.T, handler http.HandlerFunc) (*agent, *httptest.Server) {
+	t.Helper()
+	s := httptest.NewTLSServer(handler)
+	t.Cleanup(s.Close)
+	roots := x509.NewCertPool()
+	roots.AddCert(s.Certificate())
+	pin := fmt.Sprintf("%x", sha256.Sum256(s.Certificate().RawSubjectPublicKeyInfo))
+	c, err := connect([]string{"https://127.0.0.1:1", s.URL}, pin, roots)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.token = randomKey()
+	state := t.TempDir()
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { root.Close() })
+	return &agent{connection: c, state: state, roms: root, adapter: simulator{state}}, s
+}
+func sample() artifact {
+	return artifact{randomKey()[:32], "gb/Moon.gb", fmt.Sprintf("%x", sha256.Sum256([]byte("abcdef"))), randomKey(), 6}
+}
+func TestInterrupted(t *testing.T) {
+	f := sample()
+	var calls atomic.Int32
+	a, _ := testAgent(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", "\""+f.SHA+"\"")
+		if calls.Add(1) == 1 {
+			w.Header().Set("Content-Length", "6")
+			fmt.Fprint(w, "abc")
+			return
+		}
+		if r.Header.Get("Range") != "bytes=3-" {
+			t.Error("missing range")
+		}
+		w.Header().Set("Content-Length", "3")
+		w.Header().Set("Content-Range", "bytes 3-5/6")
+		w.WriteHeader(206)
+		fmt.Fprint(w, "def")
+	})
+	m := manifest{1, []artifact{f}}
+	target := "gb/RetroHarbor-" + f.Game
+	busy := filepath.Join(a.state, "running")
+	if err := os.WriteFile(busy, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(a.apply(m), errBusy) || calls.Load() != 0 {
+		t.Fatal("must defer")
+	}
+	os.Remove(busy)
+	if a.apply(m) == nil {
+		t.Fatal("short read accepted")
+	}
+	if _, err := a.roms.Stat(target); !os.IsNotExist(err) {
+		t.Fatal("published partial")
+	}
+	if err := a.apply(m); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.apply(m); err != nil || calls.Load() != 2 {
+		t.Fatal("duplicate transfer", err)
+	}
+	file := target + "/user.gb"
+	if err := a.roms.WriteFile(file, []byte("private"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if a.apply(manifest{Revision: 2}) == nil {
+		t.Fatal("moved unmanaged files")
+	}
+	if b, _ := a.roms.ReadFile(file); string(b) != "private" {
+		t.Fatal("lost user content")
+	}
+	a.roms.Remove(file)
+	if err := a.apply(manifest{Revision: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.roms.Stat(target); !os.IsNotExist(err) {
+		t.Fatal("managed copy still active")
+	}
+}
+func TestTrustAndIntegrity(t *testing.T) {
+	f := sample()
+	var requests atomic.Int32
+	a, s := testAgent(t, func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if strings.HasSuffix(r.URL.Path, "redirect") {
+			http.Redirect(w, r, "/unexpected", 302)
+			return
+		}
+		w.Header().Set("ETag", "\""+f.SHA+"\"")
+		fmt.Fprint(w, "broken")
+	})
+	if _, err := a.request("redirect", nil, 0); err == nil || requests.Load() != 1 {
+		t.Fatal("redirect followed")
+	}
+	if a.apply(manifest{1, []artifact{f}}) == nil {
+		t.Fatal("checksum mismatch accepted")
+	}
+	bad, _ := connect([]string{s.URL}, randomKey(), a.client.Transport.(*http.Transport).TLSClientConfig.RootCAs)
+	bad.token = randomKey()
+	if _, err := bad.request("manifest", nil, 0); err == nil || requests.Load() != 2 {
+		t.Fatal("credentials leaked")
+	}
+	if _, err := connect([]string{"http://example.org"}, randomKey(), nil); err == nil {
+		t.Fatal("HTTP accepted")
+	}
+	for _, p := range []string{"../bad", "/bad", "gb/../bad", "gb/x\\y"} {
+		f.Path = p
+		if _, err := groups(manifest{1, []artifact{f}}); err == nil {
+			t.Fatal("unsafe path accepted")
+		}
+	}
+}

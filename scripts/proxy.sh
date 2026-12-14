@@ -13,8 +13,9 @@ trap cleanup EXIT
 docker network create --internal "$name-back" >/dev/null
 docker network create --internal "$name-front" >/dev/null
 docker volume create "$name-state" >/dev/null
+python3 scripts/demo.py "$tmp/library"
 server(){
-  docker run -d --name "$name-api" --network "$name-back" --network-alias api -v "$name-state:/data" -e PUBLIC_URL="$2" "$1" >/dev/null
+  docker run -d --name "$name-api" --network "$name-back" --network-alias api -v "$name-state:/data" -v "$tmp/library:/library:ro" -e PUBLIC_URL="$2" "$1" >/dev/null
   for i in $(seq 1 30); do
     if docker exec "$name-api" python -c 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8000/health")' 2>/dev/null; then return; fi
     sleep .5
@@ -36,7 +37,13 @@ for i in $(seq 1 30); do
   sleep .5
 done
 chmod 644 "$tmp/root.crt"
-docker run --rm -i --network "$name-front" -v "$tmp/root.crt:/root.crt:ro" "$1" python - <<'PY'
+docker cp "$name-edge:/data/caddy/certificates/local/games.test/games.test.crt" "$tmp/edge.crt"
+pin=$(openssl x509 -in "$tmp/edge.crt" -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 | awk '{print $NF}')
+arch=$(docker info --format '{{.Architecture}}')
+case "$arch" in x86_64) arch=amd64;; aarch64) arch=arm64;; esac
+(cd agent && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -o "$tmp/agent" .)
+chmod 755 "$tmp/agent"
+docker run --rm -i -e PIN="$pin" -e SSL_CERT_FILE=/root.crt -v "$tmp/agent:/agent:ro" --network "$name-front" -v "$tmp/root.crt:/root.crt:ro" "$1" python - <<'PY'
 import json,ssl,urllib.request as u,urllib.error as err,http.cookiejar
 url="https://games.test/api/v1/"
 jar=http.cookiejar.CookieJar()
@@ -50,4 +57,41 @@ try: client.open(u.Request(url+"scan",b"{}",dict(headers,Origin="https://other.t
 except err.HTTPError as e: assert e.code==403
 else: raise AssertionError("unexpected foreign origin")
 print("TLS proxy login, Secure cookie and origin enforcement passed")
+import os,subprocess,pathlib,time
+def call(route, body=None):
+ return json.load(client.open(u.Request(url+route,None if body is None else json.dumps(body).encode(),headers),timeout=10))
+call("scan",{})
+for _ in range(50):
+ library=call("library?page=0")
+ if library["games"]:break
+ time.sleep(.2)
+collection=call("collections",dict(name="Travel",games=[library["games"][0]["id"]]))
+roms=pathlib.Path("/tmp/roms")
+roms.mkdir()
+args=["/agent","-servers","https://games.test","-state","/tmp/state","-roms",str(roms),"-once"]
+def run(*flags,code="",success=True):
+ result=subprocess.run([*args,*flags],input=code,text=True,timeout=20)
+ assert (result.returncode==0)==success
+run("-pin",os.environ["PIN"],"-pair","Pocket",code=call("pairing",{})["code"])
+device=call("devices")[0]
+assert device["state"]=="pending"
+path="devices/"+device["id"]+"/"
+call(path+"access/approve",{})
+run("-rotate")
+call(path+"assign",{"collection":collection["id"]})
+busy=pathlib.Path("/tmp/state/running")
+busy.touch()
+run()
+assert call("devices")[0]["report"]=="deferred"
+busy.unlink()
+run()
+assert call("devices")[0]["applied"]==1
+installed=next(roms.glob("*/RetroHarbor-*/*"))
+assert installed.read_text().startswith("Synthetic test data")
+call(path+"assign",{"collection":None})
+run()
+assert not installed.exists() and call("devices")[0]["applied"]==2
+call(path+"access/revoke",{})
+run(success=False)
+print("Isolated Go agent, enrollment, rotation, deferred deployment, removal and revocation passed")
 PY

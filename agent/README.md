@@ -1,3 +1,31 @@
-# Device agent
+# RetroHarbor device preview
 
-M2 starts with the Go simulator in issue #5. No hardware is supported yet.
+Start on disposable storage. Requires a reachable HTTPS proxy with a dedicated key, trusted CA bundle, working clock, storage with Unix permissions and directory renames. No inbound device ports. Use Go 1.25 or newer.
+
+```sh
+go test ./...
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o /tmp/retroharbor-agent .
+```
+
+Build with amd64 for Linux x86-64. For a native simulator use `go build -o /tmp/retroharbor-agent .`. On the trusted proxy machine calculate the leaf certificate public key digest from a trusted local certificate file. Transfer this value out of band.
+
+```sh
+openssl x509 -in leaf.pem -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256
+```
+
+1. Open Devices on the HTTPS site and generate a code. A new code cancels the prior code and expires after five minutes.
+2. Prepare a private state directory (mode 0700) and separate disposable ROM directory. Use the hex digest for PIN. Run the command below and enter the code on standard input.
+3. Compare the full identifier printed by the device with the pending device in the browser before approving. Assign a collection. Reassign to publish later library changes.
+4. Start subsequent runs without the pair and pin flags. The stored identity survives network changes. Use `-once` for one pass, `-rotate` to replace a token, or Revoke access to permanently block new requests. If setup was interrupted after code redemption, try starting without the pair flag before requesting another code.
+
+```sh
+/tmp/retroharbor-agent -state ./private -roms ./roms -servers https://games.example.org -pin "$PIN" -pair Pocket
+```
+
+To simulate a running game, create a file called running in the state directory. Deployment defers until it is absent. Installed sets appear in platform-specific RetroHarbor directories. Removal moves only full verified directories to hidden .removed-* siblings. Unknown files stop the operation. Archived and abandoned partial directories consume storage. Never share a managed directory between agents.
+
+## KNULLI experimental adapter
+
+Copy the ARM64 binary to a private executable location on persistent storage. First validate the OS release, mount options, CA bundle, permission bits, case sensitivity and free space. Use `-adapter knulli` only with a test copy of the ROM tree. It expects local EmulationStation on loopback port 1234, GET /runningGame returning HTTP 201 with msg NO GAME RUNNING when idle, and GET /reloadgames returning 200. Other status responses defer or fail the operation. These assumptions come from [upstream Batocera code](https://github.com/batocera-linux/batocera-emulationstation/blob/master/es-app/src/services/HttpServerThread.cpp). They have not been validated on H700. No startup service is installed. Do not enable unattended installation on a real library yet.
+
+Hardware checklist for #7: verify architecture and persistence across boot, run while playing and confirm no installation, test an idle multi-disc install and frontend reload, verify favorite/history retention, interrupt a transfer, revoke and confirm denial, then archive managed games while checking unrelated checksums. Record the exact firmware build and redacted results.

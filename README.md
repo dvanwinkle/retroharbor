@@ -1,6 +1,6 @@
 # RetroHarbor
 
-A self-hosted game library for collectors and families. **Early developer preview.** Browse local games and build collections from a phone-sized or desktop browser. Handheld sync, saves and family controls are on the [roadmap](https://github.com/dvanwinkle/retroharbor/milestones).
+A self-hosted game library for collectors and families. **Early developer preview.** Browse local games and build collections from a phone-sized or desktop browser. Experimental [device sync](agent/README.md) is available. Physical verification, saves and family controls are on the [roadmap](https://github.com/dvanwinkle/retroharbor/milestones).
 
 ![Library with synthetic games and locally generated fallback covers](docs/library.png)
 
@@ -50,4 +50,4 @@ games.example.org {
 
 Finish initial setup locally, then run `PUBLIC_URL=https://games.example.org docker compose -f deploy/compose.yaml up -d` using the same domain and library settings. Visit that origin, verify the certificate and sign in again. Check the endpoint under Library settings. A 403 usually indicates a Host or Origin mismatch. If behind CGNAT, use a trusted HTTPS tunnel or reachable reverse proxy. Respect provider transfer limits. Keep the backend loopback-only.
 
-To reproduce verification, build with `docker build -t retroharbor:test .` and run `sh scripts/proxy.sh retroharbor:test`. The test uses temporary internal Docker networks, a private Caddy CA and disposable state. It never modifies system trust or exposes a public listener.
+To reproduce verification, build with `docker build -t retroharbor:test .` and run `sh scripts/proxy.sh retroharbor:test`. The test requires Go and OpenSSL and uses temporary internal Docker networks, a private Caddy CA and disposable state. It never modifies system trust or exposes a public listener.
