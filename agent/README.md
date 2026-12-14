@@ -37,3 +37,9 @@ Pass `-saves /path/to/saves` to enable one-way backup for saves directly under a
 When idle, the agent snapshots stable nonempty regular files up to 16 MiB and journals them locally until it receives a matching hash receipt. Preserve the state directory across outages. Pending files require the game to remain assigned or be reassigned. Backups stay in the server state volume indefinitely. Monitor available space and back up that volume separately.
 
 For replacement, pair and approve the new device, assign the same collection and enable saves. In Save backups, select the old version and the new device, then confirm Restore a copy. Look under RetroHarbor-Restores/<game-id>/<request-id>/ in the save tree. Copied means the device verified the recovered file. It does not activate it. Check emulator compatibility and preserve a copy of the current file before manually importing. No automatic overwrite or bidirectional synchronization.
+
+## Optional transfers
+
+* Use `-game-rate 1048576` to cap game writes to approximately one MiB per second or `-pause-games` to keep control and saves active without applying game changes. An interrupted download resumes on the next pass. The agent continues heartbeat and backup attempts during long transfers.
+* Set `-media` to an existing private directory for immutable JSON and PNG copies under the game ID and checksum. This simulator adapter preserves local edits and leaves EmulationStation metadata untouched. Native KNULLI artwork import still requires hardware verification.
+* For firmware, provide an existing `-bios` directory and a separate trusted local `-allowlist` JSON file with compatible platform/filename to SHA-256 entries. Only exact matches are eligible. Unsupported entries are skipped. Existing conflicting files stop installation. Hard links must be supported. No firmware or trust list ships with the project.

@@ -55,7 +55,7 @@ func TestInterrupted(t *testing.T) {
 		w.WriteHeader(206)
 		fmt.Fprint(w, "def")
 	})
-	m := manifest{1, []artifact{f}}
+	m := manifest{Revision: 1, Files: []artifact{f}}
 	target := "gb/RetroHarbor-" + f.Game
 	busy := filepath.Join(a.state, "running")
 	if err := os.WriteFile(busy, nil, 0600); err != nil {
@@ -110,7 +110,7 @@ func TestTrustAndIntegrity(t *testing.T) {
 	if _, err := a.request("redirect", nil, 0); err == nil || requests.Load() != 1 {
 		t.Fatal("redirect followed")
 	}
-	if a.apply(manifest{1, []artifact{f}}) == nil {
+	if a.apply(manifest{Revision: 1, Files: []artifact{f}}) == nil {
 		t.Fatal("checksum mismatch accepted")
 	}
 	bad, _ := connect([]string{s.URL}, randomKey(), a.client.Transport.(*http.Transport).TLSClientConfig.RootCAs)
@@ -123,7 +123,7 @@ func TestTrustAndIntegrity(t *testing.T) {
 	}
 	for _, p := range []string{"../bad", "/bad", "gb/../bad", "gb/x\\y"} {
 		f.Path = p
-		if _, err := groups(manifest{1, []artifact{f}}); err == nil {
+		if _, err := groups(manifest{Revision: 1, Files: []artifact{f}}); err == nil {
 			t.Fatal("unsafe path accepted")
 		}
 	}

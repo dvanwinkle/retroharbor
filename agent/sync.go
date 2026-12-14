@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strings"
 	"syscall"
+	"time"
 )
 
 type artifact struct {
@@ -21,6 +22,7 @@ type artifact struct {
 	Size                int64
 }
 type manifest struct {
+	Assets   []extra
 	Revision int64
 	Files    []artifact
 }
@@ -122,7 +124,7 @@ func (a *agent) fetch(dest string, f artifact) error {
 		if _, err = file.Seek(offset, 0); err != nil {
 			return err
 		}
-		if _, err = io.CopyN(file, res.Body, f.Size-offset); err != nil {
+		if _, err = io.CopyN(&limitedWriter{out: file, rate: a.rate, start: time.Now()}, res.Body, f.Size-offset); err != nil {
 			return err
 		}
 		if err = file.Sync(); err != nil {
@@ -283,6 +285,9 @@ func (a *agent) apply(m manifest) error {
 		}
 	}
 	if err = a.adapter.idle(); err != nil {
+		return err
+	}
+	if err = a.extras(m.Assets); err != nil {
 		return err
 	}
 	return a.adapter.reload()

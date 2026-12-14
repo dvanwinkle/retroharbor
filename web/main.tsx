@@ -3,9 +3,18 @@ import { Devices } from "./Devices";
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 
-type Game = { id: string; title: string; platform: string; copies: number };
+type Game = {
+  cover: number;
+  genre?: string;
+  description?: string;
+  id: string;
+  title: string;
+  platform: string;
+  copies: number;
+};
 type Shelf = { id: number; name: string; games: string[] };
 type Library = {
+  firmware: { platform: string; name: string; state: string }[];
   total: number;
   matched: number;
   missing: number;
@@ -298,6 +307,18 @@ function App() {
             />
             <details className="settings">
               <summary>Library settings</summary>
+              {data.firmware.length > 0 && (
+                <>
+                  <h2>Firmware checks</h2>
+                  <ul>
+                    {data.firmware.map((f) => (
+                      <li key={f.platform + "/" + f.name}>
+                        {f.platform} · {f.name} · {f.state}
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
               <h2>Server connection</h2>
               <p>
                 {data.endpoint
@@ -458,8 +479,21 @@ function App() {
                         )
                       }
                     >
-                      <Cover id={g.id} />
+                      {g.cover ? (
+                        <img
+                          className="art"
+                          loading="lazy"
+                          alt=""
+                          src={"/api/v1/covers/" + g.id}
+                        />
+                      ) : (
+                        <Cover id={g.id} />
+                      )}
                       <b>{g.title}</b>
+                      {g.genre && <small>{g.genre}</small>}
+                      {g.description && (
+                        <small>{g.description.slice(0, 160)}</small>
+                      )}
                       <small>
                         {g.platform}
                         {!g.copies

@@ -51,3 +51,9 @@ games.example.org {
 Finish initial setup locally, then run `PUBLIC_URL=https://games.example.org docker compose -f deploy/compose.yaml up -d` using the same domain and library settings. Visit that origin, verify the certificate and sign in again. Check the endpoint under Library settings. A 403 usually indicates a Host or Origin mismatch. If behind CGNAT, use a trusted HTTPS tunnel or reachable reverse proxy. Respect provider transfer limits. Keep the backend loopback-only.
 
 To reproduce verification, build with `docker build -t retroharbor:test .` and run `sh scripts/proxy.sh retroharbor:test`. The test requires Go and OpenSSL and uses temporary internal Docker networks, a private Caddy CA and disposable state. It never modifies system trust or exposes a public listener.
+
+### Optional local metadata and firmware
+
+Beside a game such as Moon.gb, place Moon.gb.json with a title and optional description, year, developer, publisher, genre and player count (players). A neighboring Moon.gb.png supplies a cover. Use UTF-8 JSON up to 64 KiB and PNG up to 2 MiB with dimensions at most 2048 on each axis. Rescan to import. The latest imported metadata stays available if the sidecar disappears. Keep a backup of edited sidecars. Reassign a collection to send changes.
+
+Firmware validation is opt-in. Put independently verified SHA-256 values in a JSON object at .retroharbor/checksums.json inside the library. Keys use the original platform folder and filename, such as gba/demo.bin. Place your authorized files under .retroharbor/bios with the same relative names. Supported extensions are bin, rom and bios. The maximum is 32 MiB per file. Library settings shows missing, conflicting, unreadable and verified entries. A match establishes agreement with your checksum list. Check the actual device and emulator requirements separately.

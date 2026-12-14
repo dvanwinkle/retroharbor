@@ -14,6 +14,12 @@ docker network create --internal "$name-back" >/dev/null
 docker network create --internal "$name-front" >/dev/null
 docker volume create "$name-state" >/dev/null
 python3 scripts/demo.py "$tmp/library"
+mkdir -p "$tmp/library/.retroharbor/bios/gba"
+printf 'synthetic-firmware' > "$tmp/library/.retroharbor/bios/gba/demo.bin"
+sha=$(openssl dgst -sha256 "$tmp/library/.retroharbor/bios/gba/demo.bin" | awk '{print $NF}')
+printf '{"gba/demo.bin":"%s"}' "$sha" > "$tmp/library/.retroharbor/checksums.json"
+printf '{"title":"A Coral Run","genre":"Simulation"}' > "$tmp/library/gba/Coral Run.gba.json"
+cp web/public/icon192.png "$tmp/library/gba/Coral Run.gba.png"
 server(){
   docker run -d --name "$name-api" --network "$name-back" --network-alias api -v "$name-state:/data" -v "$tmp/library:/library:ro" -e PUBLIC_URL="$2" "$1" >/dev/null
   for i in $(seq 1 30); do
@@ -68,9 +74,18 @@ for _ in range(50):
 collection=call("collections",dict(name="Travel",games=[library["games"][0]["id"]]))
 roms=pathlib.Path("/tmp/roms")
 roms.mkdir()
+import hashlib
+assert library["firmware"][0]["state"]=="verified"
+assert library["games"][0]["title"]=="A Coral Run"
+media=pathlib.Path("/tmp/media")
+bios=pathlib.Path("/tmp/bios")
+media.mkdir()
+bios.mkdir()
+allow=pathlib.Path("/tmp/trust.json")
+allow.write_text(json.dumps({"gba/demo.bin":hashlib.sha256(b"synthetic-firmware").hexdigest()}))
 saves=pathlib.Path("/tmp/saves")
 saves.mkdir()
-args=["/agent","-saves",str(saves),"-servers","https://games.test","-state","/tmp/state","-roms",str(roms),"-once"]
+args=["/agent","-media",str(media),"-bios",str(bios),"-allowlist",str(allow),"-saves",str(saves),"-servers","https://games.test","-state","/tmp/state","-roms",str(roms),"-once"]
 def run(*flags,code="",success=True):
  result=subprocess.run([*args,*flags],input=code,text=True,timeout=20)
  assert (result.returncode==0)==success
@@ -86,7 +101,17 @@ busy.touch()
 run()
 assert call("devices")[0]["report"]=="deferred"
 busy.unlink()
-run()
+run("-pause-games")
+assert not list(roms.glob("*/RetroHarbor-*"))
+(bios/"demo.bin").write_bytes(b"existing")
+run(success=False)
+assert (bios/"demo.bin").read_bytes()==b"existing"
+(bios/"demo.bin").rename(bios/"user-original")
+run("-game-rate","65536")
+assert (bios/"demo.bin").read_bytes()==b"synthetic-firmware"
+assert next(media.rglob("game.png")).read_bytes().startswith(b"\x89PNG")
+assert json.loads(next(media.rglob("game.json")).read_bytes())["title"]=="A Coral Run"
+print("Metadata, artwork, pause and verified firmware preservation passed")
 assert call("devices")[0]["applied"]==1
 installed=next(roms.glob("*/RetroHarbor-*/*"))
 assert installed.read_text().startswith("Synthetic test data")

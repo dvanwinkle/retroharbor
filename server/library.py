@@ -6,6 +6,7 @@ from threading import Event
 
 from sqlalchemy import Connection, Engine
 
+from . import assets
 from .discs import DESCRIPTORS, TRACKS, InvalidDisc, identities, references
 
 FORMATS = set(
@@ -43,6 +44,7 @@ def scan(db: Engine, root: Path, mapping: dict[str, str], stop: Event) -> None:
     items = {}
     links = {}
     for folder, _dirs, names, fd in os.fwalk(root, follow_symlinks=False, onerror=fail):
+        _dirs[:] = [d for d in _dirs if not d.startswith(".")]
         for name in names:
             if stop.is_set():
                 raise InterruptedError
@@ -98,9 +100,14 @@ def scan(db: Engine, root: Path, mapping: dict[str, str], stop: Event) -> None:
                     f"{descriptor}: restore missing or unsupported file {ref} and rescan."
                 )
     roots = identities({p: item[3] for p, item in items.items()}, links)
+    bios = assets.firmware(root)
+    provider: assets.Provider = assets.Local(root)
     if not roots and cache:
         raise OSError
     with db.begin() as c:
+        c.exec_driver_sql("delete from firmware")
+        for entry in bios:
+            c.exec_driver_sql("insert into firmware values(?,?,?,?)", entry)
         c.exec_driver_sql("update files set present=0")
         c.exec_driver_sql("delete from components")
         for parent, children in links.items():
@@ -118,6 +125,17 @@ def scan(db: Engine, root: Path, mapping: dict[str, str], stop: Event) -> None:
                     "insert or ignore into games values (?,?,?)",
                     (key, path.stem, platform),
                 )
+                for kind, body in provider.load(path).items():
+                    c.exec_driver_sql(
+                        "insert or replace into media values(?,?,?,?,?)",
+                        (
+                            key,
+                            kind,
+                            "game." + kind,
+                            hashlib.sha256(body).hexdigest(),
+                            body,
+                        ),
+                    )
             c.exec_driver_sql(
                 "insert or replace into files values (?,?,?,?,?,1)",
                 (str(path), key, size, stamp, sha),

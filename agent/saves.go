@@ -225,28 +225,5 @@ func (a *agent) copyVersion(job snapshot) error {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	tmp := path.Join(dir, ".incoming-"+randomKey())
-	f, err := a.saves.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return err
-	}
-	defer a.saves.Remove(tmp)
-	if _, err = f.Write(data); err == nil {
-		err = f.Sync()
-	}
-	closeErr := f.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	if err = a.saves.Link(tmp, dest); err != nil {
-		return err
-	}
-	saved, err := a.saves.ReadFile(dest)
-	if err != nil || checksum(saved) != job.SHA {
-		return errors.New("restore disk verification failed")
-	}
-	return nil
+	return publishCopy(a.saves, dest, data, job.SHA)
 }

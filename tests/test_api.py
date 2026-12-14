@@ -86,7 +86,7 @@ def test_library(folder):
         assert rom.read_bytes() == b"synthetic"
     with sqlite3.connect(folder.parents[1] / "data/app.db") as db:
         assert db.execute("select version_num from alembic_version").fetchone() == (
-            "004",
+            "005",
         )
         db.execute("insert into jobs(state,attempts) values('running',1)")
     with client() as c:
@@ -340,3 +340,29 @@ def test_device_lifecycle(folder, monkeypatch):
         assert c.post(device + "access/revoke").is_success
         assert c.get(agent + "manifest", headers=auth).status_code == 401
         assert c.post(device + "access/approve").status_code == 409
+
+
+def test_sidecars_and_firmware(folder):
+    import json
+
+    rom = folder / "File.gb"
+    rom.write_bytes(b"synthetic")
+    sidecar = folder / "File.gb.json"
+    sidecar.write_text('{"title":"My title","genre":"Puzzle"}')
+    bios = folder.parent / ".retroharbor" / "bios" / "gb"
+    bios.mkdir(parents=True)
+    (bios / "a.bin").write_bytes(b"unexpected")
+    (bios.parents[1] / "checksums.json").write_text(
+        json.dumps({"gb/a.bin": "0" * 64, "gb/b.bin": "1" * 64})
+    )
+    with client() as c:
+        c.post("/api/v1/auth/setup", json=AUTH)
+        c.post("/api/v1/scan")
+        result = view(c)
+        assert [v["state"] for v in result["firmware"]] == ["conflict", "missing"]
+        assert result["total"] == 1 and result["games"][0]["title"] == "My title"
+        sidecar.write_text("invalid")
+        c.post("/api/v1/scan")
+        failed = view(c)
+        assert failed["job"]["state"] == "failed"
+        assert failed["games"] == result["games"]

@@ -14,9 +14,12 @@ class Rename(BaseModel):
 
 
 VIEW = """WITH inventory AS (
- SELECT g.id,g.title,coalesce(p.label,g.platform) platform,
+ SELECT g.id,coalesce(json_extract(cast(m.body as text),'$.title'),g.title) title,
+ json_extract(cast(m.body as text),'$.description') description,
+ json_extract(cast(m.body as text),'$.genre') genre,
+ exists(select 1 from media where game=g.id and kind='png') cover,coalesce(p.label,g.platform) platform,
  (SELECT count(*) FROM files WHERE game=g.id AND present=1) copies
- FROM games g LEFT JOIN platform_names p ON p.source=g.platform
+ FROM games g left join media m on m.game=g.id and m.kind='json' LEFT JOIN platform_names p ON p.source=g.platform
 ) """
 
 
@@ -98,4 +101,10 @@ def register(router: APIRouter, db: Engine, public: str) -> None:
                 collections=groups,
                 job=dict(job._mapping) if job else None,
                 endpoint=public,
+                firmware=[
+                    dict(r._mapping)
+                    for r in c.exec_driver_sql(
+                        "select platform,name,state from firmware order by platform,name"
+                    )
+                ],
             )

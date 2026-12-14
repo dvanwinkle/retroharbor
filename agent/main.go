@@ -23,6 +23,10 @@ type heartbeat struct {
 	Revision, Applied int64
 }
 type agent struct {
+	media, bios *os.Root
+	allow       map[string]string
+	rate        int64
+	pause       bool
 	*connection
 	state    string
 	roms     *os.Root
@@ -119,6 +123,9 @@ func (a *agent) tick() error {
 			return err
 		}
 	}
+	if a.pause {
+		return nil
+	}
 	if h.Revision == 0 || h.Revision == h.Applied {
 		return nil
 	}
@@ -132,7 +139,7 @@ func (a *agent) tick() error {
 	if err = report("downloading"); err != nil {
 		return err
 	}
-	if err = a.apply(m); err != nil {
+	if err = a.reconcile(m); err != nil {
 		if errors.Is(err, errBusy) {
 			return report("deferred")
 		}
@@ -150,6 +157,11 @@ func main() {
 	rotate := flag.Bool("rotate", false, "rotate device token")
 	once := flag.Bool("once", false, "one reconciliation")
 	savePath := flag.String("saves", "", "optional mirrored save directory")
+	media := flag.String("media", "", "optional immutable metadata and artwork directory")
+	bios := flag.String("bios", "", "optional firmware directory")
+	approved := flag.String("allowlist", "", "local platform/filename to SHA-256 JSON file")
+	rate := flag.Int64("game-rate", 0, "game bytes per second, zero means unlimited")
+	pause := flag.Bool("pause-games", false, "continue saves and heartbeats only")
 	mode := flag.String("adapter", "sim", "sim or knulli")
 	flag.Parse()
 	if *state == "" || *roms == "" {
@@ -175,6 +187,29 @@ func main() {
 	}
 	defer root.Close()
 	a := agent{state: *state, roms: root, adapter: simulator{*state}}
+	a.rate = *rate
+	a.pause = *pause
+	if *rate < 0 || (*rate > 0 && *rate < 1024) {
+		log.Fatal("rate must be zero or at least 1024")
+	}
+	if *media != "" {
+		a.media, err = os.OpenRoot(*media)
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer a.media.Close()
+	}
+	if *bios != "" {
+		raw, readErr := os.ReadFile(*approved)
+		if readErr != nil || json.Unmarshal(raw, &a.allow) != nil {
+			log.Fatal("provide trusted local firmware allowlist")
+		}
+		a.bios, err = os.OpenRoot(*bios)
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer a.bios.Close()
+	}
 	if *savePath != "" {
 		a.saves, err = os.OpenRoot(*savePath)
 		if err != nil {
@@ -261,4 +296,33 @@ func main() {
 		}
 		time.Sleep(time.Duration(delay+random.IntN(5)) * time.Second)
 	}
+}
+
+func (a *agent) reconcile(m manifest) error {
+	done := make(chan struct{})
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		ticker := time.NewTicker(20 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				if _, err := a.ping(); err != nil {
+					log.Print(err)
+				}
+				if a.saves != nil && a.adapter.idle() == nil {
+					if err := a.backup(); err != nil {
+						log.Print(err)
+					}
+				}
+			}
+		}
+	}()
+	err := a.apply(m)
+	close(done)
+	<-finished
+	return err
 }

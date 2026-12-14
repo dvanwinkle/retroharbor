@@ -232,6 +232,7 @@ def register(
             if rev is None:
                 raise HTTPException(409, "Approve this device first")
             c.exec_driver_sql("delete from desired where device=?", (key,))
+            c.exec_driver_sql("delete from extras where device=?", (key,))
             if form.collection is not None:
                 games = (
                     c.exec_driver_sql(
@@ -255,6 +256,9 @@ def register(
                         raise HTTPException(
                             409, "A game is missing. Rescan before assigning."
                         )
+                    from .assets import include
+
+                    include(c, key, game, rows[0].path.split("/")[0])
                     for row in rows:
                         c.exec_driver_sql(
                             "insert into desired values(?,?,?,?,?,?)",
@@ -291,7 +295,18 @@ def register(
                 )
             ]
             return JSONResponse(
-                {"revision": d.revision, "files": files}, headers={"ETag": tag}
+                {
+                    "revision": d.revision,
+                    "files": files,
+                    "assets": [
+                        dict(r._mapping)
+                        for r in c.exec_driver_sql(
+                            "select id,kind,game,name,sha from extras where device=?",
+                            (d.id,),
+                        )
+                    ],
+                },
+                headers={"ETag": tag},
             )
 
     @api.get("/agent/files/{file}")
