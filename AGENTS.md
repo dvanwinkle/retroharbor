@@ -1,4 +1,4 @@
-# CartRoost engineering contract
+# RetroHarbor engineering contract
 
 Read docs/PRODUCT_BRIEF.md for scope and milestone acceptance. RetroNest was the original name. Keep the supplied brief intact. Update decisions, README, tests and GitHub issues alongside behavior. Ship small working increments on main. Never claim untested hardware, connectivity or child protections.
 

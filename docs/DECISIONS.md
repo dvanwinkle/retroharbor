@@ -2,7 +2,7 @@
 
 ## 001 · Name, scope and license
 
-[RetroNest Core](https://github.com/emira4i/RetroNest-Core) already uses the proposed name in emulation. CartRoost combines cartridges with a home for devices. Initial repository and web searches found no obvious competing game project under that spelling. This is preliminary screening only. [RomM](https://github.com/rommapp/romm) overlaps on library management. Our focus is family operation across handhelds, durable saves and remote device reconciliation. Start independently with synthetic data.
+[RetroNest Core](https://github.com/emira4i/RetroNest-Core) already uses the proposed name in emulation. RetroHarbor suggests a home port for handhelds. An unrelated festival branding concept uses the same name. Initial repository and web searches found no obvious competing game project under that spelling. This is preliminary screening only. [RomM](https://github.com/rommapp/romm) overlaps on library management. Our focus is family operation across handhelds, durable saves and remote device reconciliation. Start independently with synthetic data.
 
 Choose [AGPL-3.0-only](https://www.gnu.org/licenses/agpl-3.0.html) so operators of modified network versions must offer corresponding source to remote users. [Apache 2.0](https://choosealicense.com/licenses/apache-2.0/) includes explicit patent provisions and permits proprietary derivatives. [MIT](https://choosealicense.com/licenses/mit/) minimizes reuse friction but also permits closed hosted modifications. Favor reciprocal improvements. Contributions use the project license without a CLA. Review third-party terms before integrating providers or redistributing binaries.
 
