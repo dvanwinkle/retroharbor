@@ -1,3 +1,4 @@
+import { Saves } from "./Saves";
 import { Devices } from "./Devices";
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -289,6 +290,7 @@ function App() {
                 <div role="status">{job?.message}</div>
               </div>
             </section>
+            <Saves api={api} />
             <Devices
               api={api}
               collections={data.collections}

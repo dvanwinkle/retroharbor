@@ -86,7 +86,7 @@ def test_library(folder):
         assert rom.read_bytes() == b"synthetic"
     with sqlite3.connect(folder.parents[1] / "data/app.db") as db:
         assert db.execute("select version_num from alembic_version").fetchone() == (
-            "003",
+            "004",
         )
         db.execute("insert into jobs(state,attempts) values('running',1)")
     with client() as c:
@@ -308,6 +308,17 @@ def test_device_lifecycle(folder, monkeypatch):
                 json={"revision": 1, "status": "applied"},
             ).is_success
         assert c.get("/api/v1/devices").json()[0]["applied"] == 1
+        import hashlib
+
+        upload = agent + "saves/" + game + "/" + secrets.token_hex() + "?name=Moon.sav"
+        headers = {**auth, "x-content-sha256": hashlib.sha256(b"good").hexdigest()}
+        assert c.post(upload, headers=headers, content=b"go").status_code == 422
+        assert not c.get("/api/v1/saves").json()["versions"]
+        for _ in range(2):
+            assert c.post(upload, headers=headers, content=b"good").is_success
+        assert len(c.get("/api/v1/saves").json()["versions"]) == 1
+        assert c.post(upload, headers=headers, content=b"bad").status_code == 422
+        assert c.get("/api/v1/saves").json()["versions"][0]["size"] == 4
         rom.unlink()
         rom.symlink_to(folder.parents[1] / "data/app.db")
         assert c.get(target, headers=auth).status_code == 409

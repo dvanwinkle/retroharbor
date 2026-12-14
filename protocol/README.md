@@ -10,3 +10,7 @@ All paths are below /api/v1/agent. Send JSON without browser cookies or Origin. 
 * POST heartbeat accepts version and free bytes, returning id, state, revision and applied. The browser considers a device offline after 90 seconds.
 * GET manifest supports If-None-Match and returns revision and files. Each file carries an opaque id, relative path, game, size and SHA-256. GET files/{id} requires current assignment and supports a single byte range with explicit start. Reassignment invalidates prior file IDs. Hash verification is mandatory.
 * POST report takes revision and status (downloading, deferred, failed or applied). Only the current revision can transition. Duplicate acknowledgements are harmless. The simulator reports applied after verified installation and frontend refresh. Commands never contain shell code.
+
+### Versioned saves
+
+POST saves/{game}/{request}?name=... sends up to 16 MiB of raw content with X-Content-SHA256 and a persistent random request ID. Retries must use the same bytes and ID. The server verifies authorization and digest before committing. GET restores lists explicitly queued copies for that device, GET restores/{id} returns verified bytes and POST restores/{id}/ack records a confirmed copy. Repeated acknowledgements are safe. Original bytes stay immutable under the initial single administrator account.

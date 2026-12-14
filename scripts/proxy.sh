@@ -68,7 +68,9 @@ for _ in range(50):
 collection=call("collections",dict(name="Travel",games=[library["games"][0]["id"]]))
 roms=pathlib.Path("/tmp/roms")
 roms.mkdir()
-args=["/agent","-servers","https://games.test","-state","/tmp/state","-roms",str(roms),"-once"]
+saves=pathlib.Path("/tmp/saves")
+saves.mkdir()
+args=["/agent","-saves",str(saves),"-servers","https://games.test","-state","/tmp/state","-roms",str(roms),"-once"]
 def run(*flags,code="",success=True):
  result=subprocess.run([*args,*flags],input=code,text=True,timeout=20)
  assert (result.returncode==0)==success
@@ -88,9 +90,42 @@ run()
 assert call("devices")[0]["applied"]==1
 installed=next(roms.glob("*/RetroHarbor-*/*"))
 assert installed.read_text().startswith("Synthetic test data")
+active=saves/installed.parent.relative_to(roms)/"Moon.sav"
+active.parent.mkdir(parents=True)
+for value in [b"first",b"second"]:
+ active.write_bytes(value)
+ os.utime(active,(time.time()-10,time.time()-10))
+ if value==b"first":
+  run("-servers","https://games.test:1",success=False)
+  assert list(pathlib.Path("/tmp/state").glob("*.pending"))
+  assert not call("saves")["versions"]
+ else:
+  run()
+run()
+versions=call("saves")["versions"]
+assert len(versions)==2
+call("saves/"+versions[-1]["id"]+"/restore/"+device["id"],{})
+run()
+assert active.read_bytes()==b"second"
+assert next((saves/"RetroHarbor-Restores").rglob("Moon.sav")).read_bytes()==b"first"
+assert call("saves")["restores"][0]["state"]=="copied"
+print("Immutable save versions and verified non-overwriting restore passed")
+original=args
+for directory in ["/tmp/newroms","/tmp/newsaves"]:os.mkdir(directory)
+args=["/agent","-saves","/tmp/newsaves","-servers","https://games.test","-state","/tmp/replacement","-roms","/tmp/newroms","-once"]
+run("-pin",os.environ["PIN"],"-pair","Replacement",code=call("pairing",{})["code"])
+replacement=next(d for d in call("devices") if d["name"]=="Replacement")
+newpath="devices/"+replacement["id"]+"/"
+call(newpath+"access/approve",{})
+call(newpath+"assign",{"collection":collection["id"]})
+call("saves/"+versions[0]["id"]+"/restore/"+replacement["id"],{})
+run()
+assert next(pathlib.Path("/tmp/newsaves/RetroHarbor-Restores").rglob("Moon.sav")).read_bytes()==b"second"
+print("Offline recovery and replacement device restore passed")
+args=original
 call(path+"assign",{"collection":None})
 run()
-assert not installed.exists() and call("devices")[0]["applied"]==2
+assert not installed.exists() and next(d for d in call("devices") if d["id"]==device["id"])["applied"]==2
 call(path+"access/revoke",{})
 run(success=False)
 print("Isolated Go agent, enrollment, rotation, deferred deployment, removal and revocation passed")

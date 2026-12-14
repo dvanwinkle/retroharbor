@@ -53,7 +53,11 @@ func (c *connection) request(path string, input any, offset int64) (*http.Respon
 	if input != nil {
 		method = "POST"
 		var err error
-		body, err = json.Marshal(input)
+		if raw, ok := input.([]byte); ok {
+			body = raw
+		} else {
+			body, err = json.Marshal(input)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -64,6 +68,10 @@ func (c *connection) request(path string, input any, offset int64) (*http.Respon
 			return nil, err
 		}
 		req.Header.Set("Content-Type", "application/json")
+		if raw, ok := input.([]byte); ok {
+			req.Header.Set("Content-Type", "application/octet-stream")
+			req.Header.Set("X-Content-SHA256", checksum(raw))
+		}
 		if c.token != "" && path != "enroll" {
 			req.Header.Set("Authorization", "Bearer "+c.token)
 		}

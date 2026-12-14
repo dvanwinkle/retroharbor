@@ -26,6 +26,7 @@ type agent struct {
 	*connection
 	state    string
 	roms     *os.Root
+	saves    *os.Root
 	identity identity
 	adapter  frontend
 }
@@ -113,6 +114,11 @@ func (a *agent) tick() error {
 		log.Print("Awaiting approval for ", h.ID)
 		return nil
 	}
+	if a.saves != nil {
+		if err = a.restore(); err != nil {
+			return err
+		}
+	}
 	if h.Revision == 0 || h.Revision == h.Applied {
 		return nil
 	}
@@ -143,6 +149,7 @@ func main() {
 	name := flag.String("pair", "", "device name, read single-use code from stdin")
 	rotate := flag.Bool("rotate", false, "rotate device token")
 	once := flag.Bool("once", false, "one reconciliation")
+	savePath := flag.String("saves", "", "optional mirrored save directory")
 	mode := flag.String("adapter", "sim", "sim or knulli")
 	flag.Parse()
 	if *state == "" || *roms == "" {
@@ -168,6 +175,13 @@ func main() {
 	}
 	defer root.Close()
 	a := agent{state: *state, roms: root, adapter: simulator{*state}}
+	if *savePath != "" {
+		a.saves, err = os.OpenRoot(*savePath)
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer a.saves.Close()
+	}
 	if *mode == "knulli" {
 		a.adapter = knulli{}
 	} else if *mode != "sim" {
@@ -227,7 +241,12 @@ func main() {
 	}
 	delay := 5
 	for {
+		var backupErr error
+		if a.saves != nil && a.adapter.idle() == nil {
+			backupErr = a.backup()
+		}
 		err = a.tick()
+		err = errors.Join(err, backupErr)
 		if err != nil {
 			log.Print(err)
 			delay = min(delay*2, 300)

@@ -1,6 +1,6 @@
 # RetroHarbor
 
-A self-hosted game library for collectors and families. **Early developer preview.** Browse local games and build collections from a phone-sized or desktop browser. Experimental [device sync](agent/README.md) is available. Physical verification, saves and family controls are on the [roadmap](https://github.com/dvanwinkle/retroharbor/milestones).
+A self-hosted game library for collectors and families. **Early developer preview.** Browse local games and build collections from a phone-sized or desktop browser. Experimental [device sync](agent/README.md) is available. Versioned backups and recovery copies are available for the simulator. Physical verification and family controls are on the [roadmap](https://github.com/dvanwinkle/retroharbor/milestones).
 
 ![Library with synthetic games and locally generated fallback covers](docs/library.png)
 
@@ -42,7 +42,7 @@ For a same-host Caddy proxy, point a domain you control at the proxy, arrange HT
 ```caddyfile
 games.example.org {
     request_body {
-        max_size 1MB
+        max_size 17MB
     }
     reverse_proxy 127.0.0.1:8000
 }
