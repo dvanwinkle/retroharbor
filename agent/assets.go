@@ -96,7 +96,7 @@ func publishCopy(root *os.Root, dest string, data []byte, sha string) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	if err = root.Link(temp, dest); err != nil {
+	if err = publishSibling(root, temp, dest); err != nil {
 		return err
 	}
 	raw, err := root.ReadFile(dest)

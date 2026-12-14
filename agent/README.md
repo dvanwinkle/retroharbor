@@ -1,6 +1,6 @@
 # RetroHarbor device preview
 
-Start on disposable storage. Requires a reachable HTTPS proxy with a dedicated key, trusted CA bundle, working clock, storage with Unix permissions and directory renames. No inbound device ports. Use Go 1.25 or newer.
+Start on disposable storage. Requires a reachable HTTPS proxy with a dedicated key, trusted CA bundle, working clock, storage with Unix permissions and directory renames. No inbound device ports. Use Go 1.26 or newer.
 
 ```sh
 go test ./...
@@ -26,13 +26,13 @@ To simulate a running game, create a file called running in the state directory.
 
 ## KNULLI experimental adapter
 
-Copy the ARM64 binary to a private executable location on persistent storage. First validate the OS release, mount options, CA bundle, permission bits, case sensitivity and free space. Use `-adapter knulli` only with a test copy of the ROM tree. It expects local EmulationStation on loopback port 1234, GET /runningGame returning HTTP 201 with msg NO GAME RUNNING when idle, and GET /reloadgames returning 200. Other status responses defer or fail the operation. These assumptions come from [upstream Batocera code](https://github.com/batocera-linux/batocera-emulationstation/blob/master/es-app/src/services/HttpServerThread.cpp). They have not been validated on H700. No startup service is installed. Do not enable unattended installation on a real library yet.
+Copy the ARM64 binary to a private executable location on persistent storage. First validate the OS release, mount options, CA bundle, permission bits, case sensitivity and free space. Use `-adapter knulli` only with a test copy of the ROM tree. It expects local EmulationStation on loopback port 1234, GET /runningGame returning HTTP 201 with msg NO GAME RUNNING when idle, and GET /reloadgames returning 200. Other status responses defer or fail the operation. These assumptions come from [upstream Batocera code](https://github.com/batocera-linux/batocera-emulationstation/blob/master/es-app/src/services/HttpServerThread.cpp). Idle and running status were checked on one H700. Reload remains unverified. No startup service is installed. Do not enable unattended installation on a real library yet.
 
 Hardware checklist for #7: verify architecture and persistence across boot, run while playing and confirm no installation, test an idle multi-disc install and frontend reload, verify favorite/history retention, interrupt a transfer, revoke and confirm denial, then archive managed games while checking unrelated checksums. Record the exact firmware build and redacted results.
 
 ## Save protection preview
 
-Pass `-saves /path/to/saves` to enable one-way backup for saves directly under a mirrored platform/RetroHarbor-<game-id> directory. Supported extensions are sav, srm, rtc, mcr and dsv. This is a simulator convention. Verify emulator naming and layout before relying on it. Requires a private state directory with enough room for queued snapshots and hard-link support at the restore destination.
+Pass `-saves /path/to/saves` to enable one-way backup for saves directly under a mirrored platform/RetroHarbor-<game-id> directory. Supported extensions are sav, srm, rtc, mcr and dsv. This is a simulator convention. Verify emulator naming and layout before relying on it. Requires a private state directory with enough room for queued snapshots and atomic no-replace rename support at the restore destination.
 
 When idle, the agent snapshots stable nonempty regular files up to 16 MiB and journals them locally until it receives a matching hash receipt. Preserve the state directory across outages. Pending files require the game to remain assigned or be reassigned. Backups stay in the server state volume indefinitely. Monitor available space and back up that volume separately.
 
@@ -42,7 +42,7 @@ For replacement, pair and approve the new device, assign the same player and col
 
 * Use `-game-rate 1048576` to cap game writes to approximately one MiB per second or `-pause-games` to keep control and saves active without applying game changes. An interrupted download resumes on the next pass. The agent continues heartbeat and backup attempts during long transfers.
 * Set `-media` to an existing private directory for immutable JSON and PNG copies under the game ID and checksum. This simulator adapter preserves local edits and leaves EmulationStation metadata untouched. Native KNULLI artwork import still requires hardware verification.
-* For firmware, provide an existing `-bios` directory and a separate trusted local `-allowlist` JSON file with compatible platform/filename to SHA-256 entries. Only exact matches are eligible. Unsupported entries are skipped. Existing conflicting files stop installation. Hard links must be supported. No firmware or trust list ships with the project.
+* For firmware, provide an existing `-bios` directory and a separate trusted local `-allowlist` JSON file with compatible platform/filename to SHA-256 entries. Only exact matches are eligible. Unsupported entries are skipped. Existing conflicting files stop installation. The destination must support atomic no-replace renames. No firmware or trust list ships with the project.
 
 ## Policy simulator
 
@@ -59,3 +59,9 @@ The experimental batocera adapter shares the KNULLI loopback API checks. Verify 
 The Linux ARM64 and AMD64 binaries support `-probe` before enrollment. Run only the matching binary on a test system. For example, on the ARM64 handheld run `./retroharbor-linux-arm64 -probe` once at the menu and again with a game already running. The JSON report includes architecture, presence of standard directories, system CA availability, a coarse clock check and the frontend status category. It does not pair, persist state, enumerate games, change metadata or request a reload. The only HTTP request goes to the device's loopback running-game endpoint.
 
 An idle result depends on an exact API response. Unknown or unreachable results block installation. A directory check does not prove write permission, available space, executable support or persistence. Include the firmware version separately when reporting results. Verify the downloaded binaries with SHA256SUMS before use. Builds are unsigned developer previews.
+
+### Scarab storage compatibility
+
+One RG35XX H running the May 11, 2026 Scarab build returned HTTP 201 and the expected message when idle and HTTP 200 while playing. The ARM64 probe found the CA pool and standard directories. On the tested exFAT data mount, creating a 0700 directory produced 0777 and hard links were unavailable. Atomic sibling renames with RENAME_NOREPLACE worked for files and directories and refused existing destinations. Older preview binaries that require hard links are unsuitable for that mount.
+
+Use a separate private, persistent Unix-permission filesystem for the state directory. The agent refuses broadly accessible identity storage. Temporary RAM can support disposable tests only. Do not disable the permission check or format an existing card. The game, media and recovery destinations can be on a different filesystem from state. Verify each mount separately. A successful status probe does not certify startup, reload, save layout or parental enforcement.

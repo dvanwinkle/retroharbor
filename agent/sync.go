@@ -255,7 +255,7 @@ func (a *agent) apply(m manifest) error {
 		if _, err = a.roms.Lstat(b.Target); !errors.Is(err, fs.ErrNotExist) {
 			return conflict
 		}
-		if err = a.roms.Rename(b.Stage, b.Target); err != nil {
+		if err = publishSibling(a.roms, b.Stage, b.Target); err != nil {
 			return err
 		}
 	}
@@ -273,7 +273,7 @@ func (a *agent) apply(m manifest) error {
 			if err = a.adapter.idle(); err != nil {
 				return err
 			}
-			if err = a.roms.Rename(b.Target, path.Join(path.Dir(b.Target), ".removed-"+randomKey())); err != nil {
+			if err = publishSibling(a.roms, b.Target, path.Join(path.Dir(b.Target), ".removed-"+randomKey())); err != nil {
 				return err
 			}
 		} else if !errors.Is(err, fs.ErrNotExist) {

@@ -28,7 +28,16 @@ func testAgent(t *testing.T, handler http.HandlerFunc) (*agent, *httptest.Server
 	}
 	c.token = randomKey()
 	state := t.TempDir()
-	root, err := os.OpenRoot(t.TempDir())
+	volume, err := os.MkdirTemp(os.Getenv("RETROHARBOR_TEST_VOLUME"), ".harbor-transfer-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(volume); err != nil {
+			t.Error(err)
+		}
+	})
+	root, err := os.OpenRoot(volume)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,5 +200,31 @@ func TestFrontendContract(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRestoreCopy(t *testing.T) {
+	body := []byte("synthetic earlier save")
+	a, _ := testAgent(t, func(w http.ResponseWriter, r *http.Request) { w.Write(body) })
+	a.saves = a.roms
+	item := snapshot{Game: randomKey(), Name: "Test.sav", SHA: checksum(body), ID: randomKey()[:32]}
+	if err := a.saves.WriteFile(item.Name, []byte("active"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := a.copyVersion(item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := a.saves.ReadFile(item.Name)
+	if err != nil || string(got) != "active" {
+		t.Fatal("active save was changed")
+	}
+	copyName := filepath.Join("RetroHarbor-Restores", item.Game, item.ID, item.Name)
+	if err = a.saves.WriteFile(copyName, []byte("edited"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(a.copyVersion(item), conflict) {
+		t.Fatal("local edit not protected")
 	}
 }
