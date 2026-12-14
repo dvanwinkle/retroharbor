@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -198,6 +199,8 @@ func TestFrontendContract(t *testing.T) {
 				if err := adapter.reload(); err != nil || reload.Load() != 1 {
 					t.Fatal("refresh failed")
 				}
+			} else if !errors.Is(adapter.reload(), errBusy) || reload.Load() != 0 {
+				t.Fatal("reload bypassed idle check")
 			}
 		})
 	}
@@ -226,5 +229,67 @@ func TestRestoreCopy(t *testing.T) {
 	}
 	if !errors.Is(a.copyVersion(item), conflict) {
 		t.Fatal("local edit not protected")
+	}
+}
+
+// Simulate play starting after publication, between the last deployment
+// check and the frontend refresh. The next poll must reuse verified files.
+func TestKnulliLateLaunch(t *testing.T) {
+	f := sample()
+	var downloads, checks, reloads atomic.Int32
+	reports := make(chan string, 8)
+	a, _ := testAgent(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/agent/heartbeat":
+			fmt.Fprint(w, `{"id":"test","state":"approved","revision":1}`)
+		case "/api/v1/agent/policy":
+			fmt.Fprint(w, "{}")
+		case "/api/v1/agent/manifest":
+			json.NewEncoder(w).Encode(manifest{Revision: 1, Files: []artifact{f}})
+		case "/api/v1/agent/report":
+			var report struct{ Status string }
+			if err := json.NewDecoder(r.Body).Decode(&report); err != nil {
+				t.Error(err)
+			}
+			reports <- report.Status
+			fmt.Fprint(w, "{}")
+		case "/api/v1/agent/files/" + f.ID:
+			downloads.Add(1)
+			w.Header().Set("ETag", `"`+f.SHA+`"`)
+			fmt.Fprint(w, "abcdef")
+		default:
+			t.Error("unexpected server request")
+			w.WriteHeader(404)
+		}
+	})
+	es := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/runningGame":
+			if _, err := a.roms.Lstat("gb/RetroHarbor-" + f.Game); err == nil && checks.Add(1) == 2 {
+				w.WriteHeader(200)
+				return
+			}
+			w.WriteHeader(201)
+			fmt.Fprint(w, `{"msg":"NO GAME RUNNING"}`)
+		case "/reloadgames":
+			if reloads.Add(1) == 1 {
+				w.WriteHeader(503)
+				return
+			}
+			w.WriteHeader(200)
+		default:
+			t.Error("unexpected frontend request")
+			w.WriteHeader(404)
+		}
+	}))
+	defer es.Close()
+	a.adapter = knulli{endpoint: es.URL}
+	for i, want := range []string{"deferred", "failed", "applied"} {
+		err := a.tick()
+		if (err != nil) != (want == "failed") || len(reports) != 2 || <-reports != "downloading" || <-reports != want || downloads.Load() != 1 || int(reloads.Load()) != i {
+			t.Fatalf("expected %s, err=%v downloads=%d reloads=%d", want, err, downloads.Load(), reloads.Load())
+		}
 	}
 }

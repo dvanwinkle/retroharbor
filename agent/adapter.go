@@ -58,6 +58,10 @@ func (k knulli) idle() error {
 	return nil
 }
 func (k knulli) reload() error {
+	// Artwork and firmware transfers can outlast the previous idle check.
+	if err := k.idle(); err != nil {
+		return err
+	}
 	r, err := k.local("reloadgames")
 	if err != nil {
 		return err

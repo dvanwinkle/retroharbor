@@ -69,3 +69,5 @@ Use a separate private, persistent Unix-permission filesystem for the state dire
 ### Check state permissions before pairing
 
 Run `./retroharbor-linux-arm64 -check-state -state /path/to/private` as the intended agent user against an existing directory. This read-only command exits before pairing or network access. It requires a directory owned by that user with mode 0700 and rejects a symbolic link as the final directory entry. Normal startup applies the same check. Use trusted parent directories. Verify persistence across reboot and exclusion from network shares separately. If the check fails on stock exFAT, leave games in place and select a separate private location for state.
+
+The KNULLI adapter checks for an idle frontend again immediately before requesting a reload. A busy or unknown response defers the revision. A rejected reload fails the attempt. The next poll verifies existing managed files and retries without downloading matching games again. A successful reload response does not confirm menu visibility or launchability.
