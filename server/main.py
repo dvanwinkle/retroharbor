@@ -15,6 +15,7 @@ from alembic.config import Config
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
@@ -39,12 +40,19 @@ def create() -> FastAPI:
     data = Path(os.getenv("DATA_DIR", "data")).resolve()
     root = Path(os.getenv("LIBRARY_DIR", "library")).absolute()
     mapping: dict[str, str] = json.loads(os.getenv("PLATFORMS") or "{}")
+    if not isinstance(mapping, dict) or not all(
+        isinstance(v, str) and v.strip() for v in mapping.values()
+    ):
+        raise ValueError("PLATFORMS must map folders to non-empty platform names")
     public = os.getenv("PUBLIC_URL", "").rstrip("/")
     origins = [public] if public else ["http://localhost:8000", "http://127.0.0.1:8000"]
     if public and (
         not public.startswith("https://")
         or not urlsplit(public).hostname
         or urlsplit(public).path
+        or urlsplit(public).username is not None
+        or urlsplit(public).query
+        or urlsplit(public).fragment
     ):
         raise ValueError("PUBLIC_URL must be an HTTPS origin")
     db = create_engine(f"sqlite:///{data}/app.db", connect_args={"timeout": 15})
@@ -98,6 +106,13 @@ def create() -> FastAPI:
         if not signed(req):
             raise HTTPException(401, "Sign in again.")
 
+    @app.exception_handler(RequestValidationError)
+    async def invalid_input(_: Request, error: RequestValidationError) -> JSONResponse:
+        # Validation details can include passwords and raw request bodies.
+        return JSONResponse(
+            {"detail": "Check the required fields and length limits."}, 422
+        )
+
     @app.middleware("http")
     async def protect(req: Request, call_next: Any) -> Response:
         if req.url.path != "/health" and (
@@ -126,10 +141,8 @@ def create() -> FastAPI:
     @api.get("/session")
     def status(req: Request) -> dict[str, bool]:
         with db.connect() as c:
-            return {
-                "setup": not bool(c.exec_driver_sql("select 1 from admin").first()),
-                "signed": signed(req),
-            }
+            setup = not bool(c.exec_driver_sql("select 1 from admin").first())
+        return {"setup": setup, "signed": signed(req)}
 
     @api.post("/auth/{action}")
     def authenticate(

@@ -235,3 +235,9 @@ h1 {
     gap: 8px;
   }
 }
+
+@media (max-width: 680px) {
+  .bar select {
+    flex-basis: 100%;
+  }
+}

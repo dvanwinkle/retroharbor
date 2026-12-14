@@ -27,6 +27,10 @@ test("create admin, import, search, collect and sign back in", async ({
   await page.screenshot({ path: "test-results/library.png" });
   await page.setViewportSize({ width: 375, height: 812 });
   await check();
+  await page.getByLabel("File status").selectOption("missing");
+  await expect(page.locator(".card")).toHaveCount(0);
+  await page.getByText("Clear filters").click();
+  await expect(page.locator(".card")).toHaveCount(10);
   await page.getByLabel("Search games").fill("moon");
   await page.getByRole("button", { name: /Moon Bay/ }).click();
   await page.getByLabel("Collection name").fill("Weekend");

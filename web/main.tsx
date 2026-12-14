@@ -96,6 +96,8 @@ function App() {
   const [query, search] = useState(""),
     [platform, filter] = useState(""),
     [shelf, open] = useState(0);
+  const [health, setHealth] = useState("");
+  const [page, setPage] = useState(0);
   const [selected, select] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   async function run(fn: () => Promise<void>) {
@@ -134,13 +136,24 @@ function App() {
   const games = data?.games ?? [];
   const systems = [...new Set(games.map((g) => g.platform))].sort();
   const current = data?.collections.find((c) => c.id === shelf);
+  const members = current && new Set(current.games);
   const visible = games.filter(
     (g) =>
-      (!current || current.games.includes(g.id)) &&
+      (!members || members.has(g.id)) &&
+      (!health ||
+        (health === "missing"
+          ? !g.copies
+          : health === "copies"
+            ? g.copies > 1
+            : g.copies > 0)) &&
       (!platform || platform === g.platform) &&
       g.title.toLowerCase().includes(query.toLowerCase()),
   );
+  const pages = Math.ceil(visible.length / 40);
+  const index = Math.max(0, Math.min(page, pages - 1));
+  useEffect(() => setPage(0), [query, platform, shelf, health]);
   function reset() {
+    setHealth("");
     search("");
     filter("");
     open(0);
@@ -299,6 +312,20 @@ function App() {
                       </option>
                     ))}
                   </select>
+                  <select
+                    aria-label="File status"
+                    value={health}
+                    onChange={(e) => setHealth(e.target.value)}
+                  >
+                    <option value="">All statuses</option>
+                    <option value="present">Available</option>
+                    <option value="missing">
+                      Missing ({games.filter((g) => !g.copies).length})
+                    </option>
+                    <option value="copies">
+                      Duplicates ({games.filter((g) => g.copies > 1).length})
+                    </option>
+                  </select>
                 </section>
                 {selected.length ? (
                   <form
@@ -342,7 +369,7 @@ function App() {
                   <button onClick={reset}>Clear filters</button>
                 )}
                 <section className="grid">
-                  {visible.map((g) => (
+                  {visible.slice(index * 40, index * 40 + 40).map((g) => (
                     <button
                       className="card"
                       key={g.id}
@@ -368,6 +395,25 @@ function App() {
                     </button>
                   ))}
                 </section>
+                {pages > 1 && (
+                  <nav className="bar" aria-label="Library pages">
+                    <button
+                      disabled={!index}
+                      onClick={() => setPage(index - 1)}
+                    >
+                      Previous
+                    </button>
+                    <span aria-live="polite">
+                      Page {index + 1} of {pages}
+                    </span>
+                    <button
+                      disabled={index + 1 === pages}
+                      onClick={() => setPage(index + 1)}
+                    >
+                      Next
+                    </button>
+                  </nav>
+                )}
               </>
             )}
           </>

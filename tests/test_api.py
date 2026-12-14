@@ -196,3 +196,11 @@ def test_move_and_concurrent_scans(folder, monkeypatch):
         assert result["games"] == [original]
         assert result["collections"][0]["games"] == [original["id"]]
         assert len(set(jobs)) == 1
+
+
+def test_validation_redacts_password(folder):
+    with client() as c:
+        response = c.post(
+            "/api/v1/auth/setup", json={"name": "test", "password": "short"}
+        )
+        assert response.status_code == 422 and "short" not in response.text
