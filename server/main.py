@@ -38,7 +38,7 @@ class Collection(BaseModel):
 def create() -> FastAPI:
     data = Path(os.getenv("DATA_DIR", "data")).resolve()
     root = Path(os.getenv("LIBRARY_DIR", "library")).absolute()
-    mapping: dict[str, str] = json.loads(os.getenv("PLATFORMS", "{}"))
+    mapping: dict[str, str] = json.loads(os.getenv("PLATFORMS") or "{}")
     public = os.getenv("PUBLIC_URL", "").rstrip("/")
     origins = [public] if public else ["http://localhost:8000", "http://127.0.0.1:8000"]
     if public and (
