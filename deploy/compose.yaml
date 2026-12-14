@@ -1,0 +1,14 @@
+services:
+  retroharbor:
+    build: ..
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      PUBLIC_URL: "${PUBLIC_URL:-}"
+      PLATFORMS: ''
+    volumes:
+      - state:/data
+      - ${LIBRARY_PATH:-../library}:/library:ro
+    restart: unless-stopped
+volumes:
+  state:
