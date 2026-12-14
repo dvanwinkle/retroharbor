@@ -1,0 +1,129 @@
+import hashlib
+import os
+import stat
+from pathlib import Path
+from threading import Event
+
+from sqlalchemy import Connection, Engine
+
+FORMATS = set(
+    [
+        "nes",
+        "sfc",
+        "smc",
+        "gb",
+        "gbc",
+        "gba",
+        "nds",
+        "n64",
+        "z64",
+        "v64",
+        "md",
+        "gen",
+        "gg",
+        "sms",
+        "chd",
+        "iso",
+        "zip",
+        "7z",
+        "pce",
+    ]
+)
+
+
+def fail(error: OSError) -> None:
+    raise error
+
+
+def scan(db: Engine, root: Path, mapping: dict[str, str], stop: Event) -> None:
+    with db.connect() as c:
+        cache = {r.path: r for r in c.exec_driver_sql("select * from files")}
+    items = []
+    for folder, _dirs, names, fd in os.fwalk(root, follow_symlinks=False, onerror=fail):
+        for name in names:
+            if stop.is_set():
+                raise InterruptedError
+            path = Path(folder, name).relative_to(root)
+            if name.startswith(".") or path.suffix.lower()[1:] not in FORMATS:
+                continue
+            if not stat.S_ISREG(
+                os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode
+            ):
+                continue
+            with os.fdopen(
+                os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd),
+                "rb",
+            ) as f:
+                info = os.fstat(f.fileno())
+                if not stat.S_ISREG(info.st_mode):
+                    raise OSError
+                stamp = f"{info.st_dev}/{info.st_ino}/{info.st_size}/{info.st_mtime_ns}/{info.st_ctime_ns}"
+                old = cache.get(str(path))
+                if old and old.stamp == stamp:
+                    sha = old.sha
+                else:
+                    h = hashlib.sha256()
+                    while chunk := f.read(1048576):
+                        if stop.is_set():
+                            raise InterruptedError
+                        h.update(chunk)
+                    sha = h.hexdigest()
+                    after = os.fstat(f.fileno())
+                    if (info.st_mtime_ns, info.st_ctime_ns) != (
+                        after.st_mtime_ns,
+                        after.st_ctime_ns,
+                    ):
+                        raise OSError
+            system = path.parts[0] if len(path.parts) > 1 else "Other"
+            platform = mapping.get(system, system.upper())
+            key = hashlib.sha256((platform + "\0" + sha).encode()).hexdigest()
+            items.append(
+                (key, path.stem, platform, str(path), info.st_size, stamp, sha)
+            )
+    if not items and cache:
+        raise OSError
+    with db.begin() as c:
+        c.exec_driver_sql("update files set present=0")
+        for key, title, platform, relative, size, stamp, sha in sorted(items):
+            c.exec_driver_sql(
+                "insert or ignore into games values (?,?,?)", (key, title, platform)
+            )
+            c.exec_driver_sql(
+                "insert or replace into files values (?,?,?,?,?,1)",
+                (relative, key, size, stamp, sha),
+            )
+        c.exec_driver_sql(
+            "update jobs set state='complete',message=? where state='running'",
+            (f"{len(items)} files indexed",),
+        )
+
+
+def recover(c: Connection) -> None:
+    c.exec_driver_sql(
+        "update jobs set state=case when attempts>=3 then 'failed' else 'queued' end,message='Scan interrupted. Check storage and rescan.' where state='running'"
+    )
+
+
+def worker(db: Engine, root: Path, mapping: dict[str, str], stop: Event) -> None:
+    while not stop.wait(0.25):
+        with db.begin() as c:
+            if not c.exec_driver_sql("select 1 from jobs where state='queued'").first():
+                continue
+            c.exec_driver_sql(
+                "update jobs set state='running',attempts=attempts+1,message='' where state='queued'"
+            )
+        try:
+            scan(db, root, mapping, stop)
+        except InterruptedError:
+            if stop.is_set():
+                return
+            mark_failed(db)
+        except Exception:
+            mark_failed(db)
+
+
+def mark_failed(db: Engine) -> None:
+    with db.begin() as c:
+        c.exec_driver_sql(
+            "update jobs set state='failed', message='Scan failed. Check mount, permissions and changing files, then retry.' where state='running'"
+        )
