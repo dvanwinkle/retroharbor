@@ -6,6 +6,8 @@ from threading import Event
 
 from sqlalchemy import Connection, Engine
 
+from .discs import DESCRIPTORS, TRACKS, InvalidDisc, identities, references
+
 FORMATS = set(
     [
         "nes",
@@ -38,13 +40,17 @@ def fail(error: OSError) -> None:
 def scan(db: Engine, root: Path, mapping: dict[str, str], stop: Event) -> None:
     with db.connect() as c:
         cache = {r.path: r for r in c.exec_driver_sql("select * from files")}
-    items = []
+    items = {}
+    links = {}
     for folder, _dirs, names, fd in os.fwalk(root, follow_symlinks=False, onerror=fail):
         for name in names:
             if stop.is_set():
                 raise InterruptedError
             path = Path(folder, name).relative_to(root)
-            if name.startswith(".") or path.suffix.lower()[1:] not in FORMATS:
+            suffix = path.suffix.lower()
+            if name.startswith(".") or (
+                suffix[1:] not in FORMATS and suffix not in DESCRIPTORS | TRACKS
+            ):
                 continue
             if not stat.S_ISREG(
                 os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode
@@ -58,6 +64,9 @@ def scan(db: Engine, root: Path, mapping: dict[str, str], stop: Event) -> None:
                 if not stat.S_ISREG(info.st_mode):
                     raise OSError
                 stamp = f"{info.st_dev}/{info.st_ino}/{info.st_size}/{info.st_mtime_ns}/{info.st_ctime_ns}"
+                if suffix in DESCRIPTORS:
+                    links[path] = references(path, f.read(131073))
+                    f.seek(0)
                 old = cache.get(str(path))
                 if old and old.stamp == stamp:
                     sha = old.sha
@@ -76,21 +85,25 @@ def scan(db: Engine, root: Path, mapping: dict[str, str], stop: Event) -> None:
                         raise OSError
             system = path.parts[0] if len(path.parts) > 1 else "Other"
             platform = mapping.get(system, system.upper())
-            key = hashlib.sha256((platform + "\0" + sha).encode()).hexdigest()
-            items.append(
-                (key, path.stem, platform, str(path), info.st_size, stamp, sha)
-            )
-    if not items and cache:
+            items[path] = (platform, info.st_size, stamp, sha)
+    roots = identities({p: item[3] for p, item in items.items()}, links)
+    if not roots and cache:
         raise OSError
     with db.begin() as c:
         c.exec_driver_sql("update files set present=0")
-        for key, title, platform, relative, size, stamp, sha in sorted(items):
-            c.exec_driver_sql(
-                "insert or ignore into games values (?,?,?)", (key, title, platform)
-            )
+        for path, (platform, size, stamp, sha) in sorted(items.items()):
+            key = None
+            if path in roots:
+                key = hashlib.sha256(
+                    (platform + chr(0) + roots[path]).encode()
+                ).hexdigest()
+                c.exec_driver_sql(
+                    "insert or ignore into games values (?,?,?)",
+                    (key, path.stem, platform),
+                )
             c.exec_driver_sql(
                 "insert or replace into files values (?,?,?,?,?,1)",
-                (relative, key, size, stamp, sha),
+                (str(path), key, size, stamp, sha),
             )
         c.exec_driver_sql(
             "update jobs set state='complete',message=? where state='running'",
@@ -118,6 +131,11 @@ def worker(db: Engine, root: Path, mapping: dict[str, str], stop: Event) -> None
             if stop.is_set():
                 return
             mark_failed(db)
+        except InvalidDisc:
+            with db.begin() as c:
+                c.exec_driver_sql(
+                    "update jobs set state='failed',message='Check CUE and M3U files for missing tracks, unsafe paths or unsupported formats.' where state='running'"
+                )
         except Exception:
             mark_failed(db)
 

@@ -21,7 +21,7 @@ Stop with `docker compose -f deploy/compose.yaml down`. Keep the state volume. B
 
 ## Scope and safety
 
-Scans recurse, skip links and hash supported files with SHA-256. Unchanged files reuse a stat-based cache. Identical bytes on the same platform share a card. Changed content or a changed platform name creates a new identity. Missing games retain memberships. An empty scan after a populated import fails closed. Archives are opaque. See [formats](server/library.py). Multi-disc grouping, canonical metadata, large-library pagination and editing existing collections are pending. The current grid uses generated art.
+Scans recurse, skip links and hash supported files with SHA-256. Unchanged files reuse a stat-based cache. Identical bytes on the same platform share a card. Changed content or a changed platform name creates a new identity. Missing games retain memberships. An empty scan after a populated import fails closed. Archives are opaque. See [formats](server/library.py). UTF-8 M3U playlists and CUE sheets can group discs and tracks. Use relative paths without parent segments, at most 128 entries and 128 KiB per descriptor. Missing tracks or invalid descriptors abort the scan and preserve the prior snapshot. Standalone BIN, IMG, WAV and FLAC files are indexed as potential tracks only. Canonical metadata, large-library pagination and editing existing collections are pending. The current grid uses generated art.
 
 Use a single process. No telemetry, external database or metadata account is required. Keep setup on a trusted loopback host. Any local user with access before setup could claim the administrator account. No password reset is available yet.
 

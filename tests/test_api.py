@@ -120,3 +120,79 @@ def test_proxy(folder, monkeypatch):
             c.get("/api/v1/library", headers={"host": "bad.example.org"}).status_code
             == 403
         )
+
+
+def test_disc_sets(folder):
+    (folder / "Voyage.m3u").write_text("#EXTM3U\nDisc 1.cue\nDisc 2.chd")
+    (folder / "Disc 1.cue").write_text(
+        'FILE "Track one.bin" BINARY\n  TRACK 01 MODE2/2352'
+    )
+    (folder / "Track one.bin").write_bytes(b"a")
+    (folder / "Disc 2.chd").write_bytes(b"b")
+    with client() as c:
+        c.post("/api/v1/auth/setup", json=AUTH)
+        c.post("/api/v1/scan")
+        games = view(c)["games"]
+        assert (
+            len(games) == 1
+            and games[0]["title"] == "Voyage"
+            and games[0]["copies"] == 1
+        )
+        (folder / "Track one.bin").unlink()
+        c.post("/api/v1/scan")
+        data = view(c)
+        assert data["games"] == games and data["job"]["state"] == "failed"
+        (folder / "Track one.bin").write_bytes(b"new")
+        c.post("/api/v1/scan")
+        assert sorted(g["copies"] for g in view(c)["games"]) == [0, 1]
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "../secret.chd",
+        "/root.iso",
+        "nested.m3u",
+        "https://example.org/a.iso",
+        "a.chd\n" * 129,
+        "x" * 131073,
+    ],
+)
+def test_reject_descriptors(folder, entry):
+    from server.discs import InvalidDisc, references
+
+    with pytest.raises(InvalidDisc):
+        references(folder / "set.m3u", entry.encode())
+
+
+def test_move_and_concurrent_scans(folder, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from server import library
+
+    resume = Event()
+    scan = library.scan
+
+    def paused(*args):
+        assert resume.wait(5)
+        scan(*args)
+
+    rom = folder / "Original.gb"
+    rom.write_bytes(b"stays the same")
+    with client() as c:
+        c.post("/api/v1/auth/setup", json=AUTH)
+        c.post("/api/v1/scan")
+        original = view(c)["games"][0]
+        c.post("/api/v1/collections", json={"name": "Keep", "games": [original["id"]]})
+        rom.rename(folder / "Renamed.gb")
+        monkeypatch.setattr(library, "scan", paused)
+        with ThreadPoolExecutor(4) as pool:
+            jobs = list(
+                pool.map(lambda _: c.post("/api/v1/scan").json()["id"], range(4))
+            )
+        resume.set()
+        result = view(c)
+        assert result["games"] == [original]
+        assert result["collections"][0]["games"] == [original["id"]]
+        assert len(set(jobs)) == 1
