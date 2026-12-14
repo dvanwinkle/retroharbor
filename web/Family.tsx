@@ -1,3 +1,4 @@
+import { Policy } from "./Policy";
 import { useState, useEffect } from "react";
 type Api = <T>(path: string, body?: unknown) => Promise<T>;
 type Item = { id: number; name: string };
@@ -20,6 +21,7 @@ type FamilyData = {
   waiting: { id: number; title: string }[];
 };
 type PlayerData = {
+  seconds: number;
   choices: { id: number; title: string; status: string }[];
   notices: { message: string }[];
   devices: { name: string }[];
@@ -122,6 +124,7 @@ export function Family({
           <h3>
             {p.name} · {p.role}
           </h3>
+          <Policy api={api} person={p.id} selected={selected} />
           <p>
             Devices ·{" "}
             {data.devices
@@ -290,6 +293,7 @@ export function Player({ api }: { api: Api }) {
       {alert}
       {data && (
         <>
+          <p>{Math.floor(data.seconds / 60)} minutes played today (UTC)</p>
           {data.notices.map((n, i) => (
             <p key={i}>{n.message}</p>
           ))}

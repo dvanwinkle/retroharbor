@@ -118,6 +118,9 @@ func (a *agent) tick() error {
 		log.Print("Awaiting approval for ", h.ID)
 		return nil
 	}
+	if err = a.refreshPolicy(); err != nil {
+		return err
+	}
 	if a.saves != nil {
 		if err = a.restore(); err != nil {
 			return err
@@ -163,6 +166,8 @@ func main() {
 	rate := flag.Int64("game-rate", 0, "game bytes per second, zero means unlimited")
 	pause := flag.Bool("pause-games", false, "continue saves and heartbeats only")
 	mode := flag.String("adapter", "sim", "sim or knulli")
+	simulate := flag.String("simulate-play", "", "offline simulator game ID")
+	seconds := flag.Int("seconds", 1, "simulated play duration")
 	flag.Parse()
 	if *state == "" || *roms == "" {
 		log.Fatal("set -state and -roms")
@@ -233,6 +238,15 @@ func main() {
 		*pin = a.identity.Pin
 	} else if !errors.Is(err, os.ErrNotExist) {
 		log.Fatal(err)
+	}
+	if *simulate != "" {
+		if *mode != "sim" {
+			log.Fatal("play simulation only")
+		}
+		if err = a.simulate(*simulate, *seconds); err != nil {
+			log.Fatal(err)
+		}
+		return
 	}
 	a.connection, err = connect(strings.Split(*origins, ","), *pin, nil)
 	if err != nil {

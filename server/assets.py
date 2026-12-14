@@ -17,6 +17,7 @@ from .discs import InvalidDisc
 
 
 class Metadata(BaseModel):
+    rating: str = Field(default="", max_length=12)
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     title: str = Field(min_length=1, max_length=160)
     description: str = Field(default="", max_length=4000)

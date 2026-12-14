@@ -86,7 +86,7 @@ def test_library(folder):
         assert rom.read_bytes() == b"synthetic"
     with sqlite3.connect(folder.parents[1] / "data/app.db") as db:
         assert db.execute("select version_num from alembic_version").fetchone() == (
-            "006",
+            "007",
         )
         db.execute("insert into jobs(state,attempts) values('running',1)")
     with client() as c:
@@ -450,3 +450,34 @@ def test_family_boundaries(folder):
         c.cookies.clear()
         c.cookies.set("session", child)
         assert c.get("/api/v1/player").status_code == 401
+
+
+def test_rating_policy(folder):
+    (folder / "Test.gb").write_bytes(b"test")
+    (folder / "Test.gb.json").write_text('{"title":"Test","rating":"T"}')
+    with client() as c:
+        c.post("/api/v1/auth/setup", json=AUTH)
+        c.post("/api/v1/scan")
+        game = view(c)["games"][0]["id"]
+        shelf = c.post(
+            "/api/v1/collections", json={"name": "Test", "games": [game]}
+        ).json()["id"]
+        account = {**AUTH, "name": "kid"}
+        person = c.post("/api/v1/people", json={**account, "role": "child"}).json()[
+            "id"
+        ]
+        offer = c.post(
+            "/api/v1/share", json={"people": [person], "collection": shelf}
+        ).json()["offers"][0]
+        for rules, visible in [
+            ({}, False),
+            ({"esrb": "T"}, True),
+            ({"allow": [game]}, True),
+            ({"allow": [game], "deny": [game]}, False),
+        ]:
+            assert c.post(f"/api/v1/policies/{person}", json=rules).is_success
+            c.post("/api/v1/auth/login", json=account)
+            assert bool(c.get("/api/v1/player").json()["choices"]) == visible
+            assert c.post(f"/api/v1/player/{offer}/request").is_success == visible
+            assert c.post(f"/api/v1/policies/{person}/extend").status_code == 403
+            c.post("/api/v1/auth/login", json=AUTH)

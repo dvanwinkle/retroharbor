@@ -8,6 +8,8 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import Connection, Engine
 
+from .policy import permits
+
 
 class Account(BaseModel):
     name: str = Field(pattern=r"^\S+$", max_length=60)
@@ -31,9 +33,13 @@ class Binding(BaseModel):
 
 
 def require(c: Connection, person: int, offer: int) -> None:
-    if not c.exec_driver_sql(
-        "select 1 from eligible where person=? and offer=?", (person, offer)
-    ).first():
+    game = c.exec_driver_sql("select game from offers where id=?", (offer,)).scalar()
+    if (
+        not permits(c, person, game)
+        or not c.exec_driver_sql(
+            "select 1 from eligible where person=? and offer=?", (person, offer)
+        ).first()
+    ):
         raise HTTPException(403, "Not available")
 
 
@@ -46,11 +52,14 @@ def validate_assignment(c: Connection, key: str, games: list[str]) -> None:
     if person is None:
         return
     for game in games:
-        if not c.exec_driver_sql(
-            """select 1 from eligible e join requests r using(person,offer) join people p on p.id=e.person join offers o on o.id=e.offer
+        if (
+            not permits(c, person, game)
+            or not c.exec_driver_sql(
+                """select 1 from eligible e join requests r using(person,offer) join people p on p.id=e.person join offers o on o.id=e.offer
   where e.person=? and p.active and o.game=? and r.status='approved'""",
-            (person, game),
-        ).first():
+                (person, game),
+            ).first()
+        ):
             raise HTTPException(
                 403, "Every assigned game needs approval for this player."
             )
@@ -221,13 +230,13 @@ def register(
     def player(req: Request) -> dict[str, Any]:
         person = member(req)
         with db.connect() as c:
-            return {
+            result: dict[str, Any] = {
                 "choices": rows(
                     c,
-                    """select o.id,o.title,case when r.status='approved' then
+                    """select o.id,o.game,o.title,case when r.status='approved' then
     case when exists(select 1 from desired d join devices v on v.id=d.device where v.person=e.person and v.state='approved' and d.game=o.game and v.applied=v.revision) then 'ready'
     when exists(select 1 from desired d join devices v on v.id=d.device where v.person=e.person and v.state='approved' and d.game=o.game and v.report='failed') then 'failed'
-    when exists(select 1 from desired d join devices v on v.id=d.device where v.person=e.person and v.state='approved' and d.game=o.game) then 'deploying' 
+    when exists(select 1 from desired d join devices v on v.id=d.device where v.person=e.person and v.state='approved' and d.game=o.game) then 'deploying'
     when exists(select 1 from files where game=o.game and present) then 'available' else 'waiting' end
     else coalesce(r.status,'eligible') end status from eligible e join offers o on o.id=e.offer left join requests r using(person,offer) where e.person=? order by o.title""",
                     person,
@@ -248,6 +257,19 @@ def register(
                     person,
                 ),
             }
+
+            result["choices"] = [
+                r for r in result["choices"] if permits(c, person, r.pop("game"))
+            ]
+            visible = {item["id"] for item in result["choices"]}
+            result["favorites"] = [
+                r for r in result["favorites"] if r["offer"] in visible
+            ]
+            result["seconds"] = c.exec_driver_sql(
+                "select coalesce(sum(seconds),0) from usage u join devices d on u.device=d.id where d.person=? and day=date('now')",
+                (person,),
+            ).scalar()
+            return result
 
     @api.post("/player/{offer}/request")
     def request(req: Request, offer: int) -> dict[str, bool]:

@@ -321,6 +321,10 @@ def register(
             ).first()
             if not row:
                 raise HTTPException(404, "Not assigned")
+            from .policy import permits
+
+            if d.person and not permits(c, d.person, row.game):
+                raise HTTPException(403, "Blocked by policy")
             return download(req, root, row)
 
     @api.post("/agent/report")

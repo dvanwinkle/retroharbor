@@ -142,11 +142,30 @@ run("-pin",os.environ["PIN"],"-pair","Replacement",code=call("pairing",{})["code
 replacement=next(d for d in call("devices") if d["name"]=="Replacement")
 newpath="devices/"+replacement["id"]+"/"
 call(newpath+"access/approve",{})
+account={"name":"junior","password":"synthetic-player-pass"}
+player=call("people",dict(account,role="child"))["id"]
+offer=call("share",{"people":[player],"collection":collection["id"]})["offers"][0]
+call("auth/login",account)
+call(f"player/{offer}/request",{})
+call("auth/login",json.loads(body))
+call(f"requests/{player}/{offer}/approved",{})
+call(f"people/{player}/device/"+replacement["id"],{})
+call(f"policies/{player}",{"unknown":True,"daily":0})
 call(newpath+"assign",{"collection":collection["id"]})
 call("saves/"+versions[0]["id"]+"/restore/"+replacement["id"],{})
 run()
 assert next(pathlib.Path("/tmp/newsaves/RetroHarbor-Restores").rglob("Moon.sav")).read_bytes()==b"second"
 print("Offline recovery and replacement device restore passed")
+game=library["games"][0]["id"]
+run("-simulate-play",game,success=False)
+call(f"policies/{player}/extend",{})
+run()
+run("-simulate-play",game)
+run()
+policy=call("policies")[0]
+assert policy["devices"][0]["policy_received"]==2
+assert policy["devices"][0]["today"]>=1
+print("Offline budget, temporary extension, receipt and accounting passed")
 args=original
 call(path+"assign",{"collection":None})
 run()

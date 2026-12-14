@@ -43,3 +43,7 @@ For replacement, pair and approve the new device, assign the same collection and
 * Use `-game-rate 1048576` to cap game writes to approximately one MiB per second or `-pause-games` to keep control and saves active without applying game changes. An interrupted download resumes on the next pass. The agent continues heartbeat and backup attempts during long transfers.
 * Set `-media` to an existing private directory for immutable JSON and PNG copies under the game ID and checksum. This simulator adapter preserves local edits and leaves EmulationStation metadata untouched. Native KNULLI artwork import still requires hardware verification.
 * For firmware, provide an existing `-bios` directory and a separate trusted local `-allowlist` JSON file with compatible platform/filename to SHA-256 entries. Only exact matches are eligible. Unsupported entries are skipped. Existing conflicting files stop installation. Hard links must be supported. No firmware or trust list ships with the project.
+
+## Policy simulator
+
+Sync a freshly assigned player device with rules via `-once`. With that agent stopped, run `-state ./private -roms ./roms -simulate-play GAME_ID -seconds 30` on the same binary, substituting the game ID in the installed directory name. No connection is needed. The state lock prevents competing simulations. The next connected pass uploads daily totals. The simulation uses the last stored rule set for the duration of a session. It never launches, monitors or stops a real game. See the root README for limits.
