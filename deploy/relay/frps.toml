@@ -1,0 +1,10 @@
+bindPort = 7000
+allowPorts = [{ single = 443 }]
+maxPortsPerClient = 1
+auth.method = "token"
+auth.tokenSource.type = "file"
+auth.tokenSource.file.path = "/run/relay/token"
+transport.tls.force = true
+transport.tls.certFile = "/run/relay/cert.pem"
+transport.tls.keyFile = "/run/relay/key.pem"
+transport.tls.trustedCaFile = "/run/relay/ca.pem"

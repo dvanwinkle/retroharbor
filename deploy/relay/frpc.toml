@@ -1,0 +1,18 @@
+serverAddr = "{{ .Envs.RELAY_HOST }}"
+serverPort = 7000
+loginFailExit = false
+auth.method = "token"
+auth.tokenSource.type = "file"
+auth.tokenSource.file.path = "/run/relay/token"
+transport.tls.enable = true
+transport.tls.serverName = "{{ .Envs.RELAY_HOST }}"
+transport.tls.certFile = "/run/relay/cert.pem"
+transport.tls.keyFile = "/run/relay/key.pem"
+transport.tls.trustedCaFile = "/run/relay/ca.pem"
+
+[[proxies]]
+name = "retroharbor"
+type = "tcp"
+localIP = "{{ .Envs.EDGE_HOST }}"
+localPort = 443
+remotePort = 443

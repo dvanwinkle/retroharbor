@@ -4,7 +4,8 @@ set -eu
 tmp=$(mktemp -d)
 name="harbor-$(basename "$tmp" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9')"
 cleanup(){
-  for unit in edge api; do docker rm -fv "$name-$unit" >/dev/null 2>&1 || true; done
+  for unit in client relay edge api; do docker rm -fv "$name-$unit" >/dev/null 2>&1 || true; done
+  docker network rm "$name-middle" >/dev/null 2>&1 || true
   docker network rm "$name-back" "$name-front" >/dev/null 2>&1 || true
   docker volume rm "$name-state" >/dev/null 2>&1 || true
   rm -rf "$tmp"
@@ -37,13 +38,19 @@ docker rm -f "$name-api" >/dev/null
 server "$1" "https://games.test"
 printf 'games.test {\n tls internal\n reverse_proxy api:8000\n}\n' > "$tmp/Caddyfile"
 docker run -d --name "$name-edge" --network "$name-back" -v "$tmp/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2-alpine >/dev/null
-docker network connect --alias games.test "$name-front" "$name-edge"
+if [ "${WITH_RELAY:-0}" = 1 ]; then
+  . ./scripts/relay-test.sh
+else
+  docker network connect --alias games.test "$name-front" "$name-edge"
+fi
 for i in $(seq 1 30); do
-  if docker cp "$name-edge:/data/caddy/pki/authorities/local/root.crt" "$tmp/root.crt" 2>/dev/null; then break; fi
+  if docker cp "$name-edge:/data/caddy/pki/authorities/local/root.crt" "$tmp/root.crt" 2>/dev/null &&
+     docker cp "$name-edge:/data/caddy/certificates/local/games.test/games.test.crt" "$tmp/edge.crt" 2>/dev/null &&
+     openssl x509 -in "$tmp/edge.crt" -noout 2>/dev/null; then break; fi
   sleep .5
 done
 chmod 644 "$tmp/root.crt"
-docker cp "$name-edge:/data/caddy/certificates/local/games.test/games.test.crt" "$tmp/edge.crt"
+test -s "$tmp/edge.crt"
 pin=$(openssl x509 -in "$tmp/edge.crt" -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 | awk '{print $NF}')
 arch=$(docker info --format '{{.Architecture}}')
 case "$arch" in x86_64) arch=amd64;; aarch64) arch=arm64;; esac
@@ -85,7 +92,7 @@ allow=pathlib.Path("/tmp/trust.json")
 allow.write_text(json.dumps({"gba/demo.bin":hashlib.sha256(b"synthetic-firmware").hexdigest()}))
 saves=pathlib.Path("/tmp/saves")
 saves.mkdir()
-args=["/agent","-media",str(media),"-bios",str(bios),"-allowlist",str(allow),"-saves",str(saves),"-servers","https://games.test","-state","/tmp/state","-roms",str(roms),"-once"]
+args=["/agent","-media",str(media),"-bios",str(bios),"-allowlist",str(allow),"-saves",str(saves),"-servers","https://games.test:1,https://games.test","-state","/tmp/state","-roms",str(roms),"-once"]
 def run(*flags,code="",success=True):
  result=subprocess.run([*args,*flags],input=code,text=True,timeout=20)
  assert (result.returncode==0)==success
@@ -137,7 +144,7 @@ assert call("saves")["restores"][0]["state"]=="copied"
 print("Immutable save versions and verified non-overwriting restore passed")
 original=args
 for directory in ["/tmp/newroms","/tmp/newsaves"]:os.mkdir(directory)
-args=["/agent","-saves","/tmp/newsaves","-servers","https://games.test","-state","/tmp/replacement","-roms","/tmp/newroms","-once"]
+args=["/agent","-saves","/tmp/newsaves","-servers","https://games.test:1,https://games.test","-state","/tmp/replacement","-roms","/tmp/newroms","-once"]
 run("-pin",os.environ["PIN"],"-pair","Replacement",code=call("pairing",{})["code"])
 replacement=next(d for d in call("devices") if d["name"]=="Replacement")
 newpath="devices/"+replacement["id"]+"/"

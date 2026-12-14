@@ -55,3 +55,32 @@ func (knulli) reload() error {
 	}
 	return nil
 }
+
+// A cooperating desktop launcher owns a short-lived idle lease and reload receipt.
+type desktop struct{ state string }
+
+func (d desktop) idle() error {
+	info, err := os.Lstat(filepath.Join(d.state, "idle"))
+	if err != nil || !info.Mode().IsRegular() || time.Since(info.ModTime()) < 0 || time.Since(info.ModTime()) > 10*time.Second {
+		return errBusy
+	}
+	return nil
+}
+func (d desktop) reload() error {
+	if err := d.idle(); err != nil {
+		return err
+	}
+	id := randomKey()
+	if err := save(filepath.Join(d.state, "reload.json"), id); err != nil {
+		return err
+	}
+	for n := 0; n < 50; n++ {
+		data, err := os.ReadFile(filepath.Join(d.state, "reloaded.json"))
+		var receipt string
+		if err == nil && json.Unmarshal(data, &receipt) == nil && receipt == id {
+			return nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return errors.New("desktop launcher has not acknowledged reload")
+}

@@ -47,3 +47,9 @@ For replacement, pair and approve the new device, assign the same collection and
 ## Policy simulator
 
 Sync a freshly assigned player device with rules via `-once`. With that agent stopped, run `-state ./private -roms ./roms -simulate-play GAME_ID -seconds 30` on the same binary, substituting the game ID in the installed directory name. No connection is needed. The state lock prevents competing simulations. The next connected pass uploads daily totals. The simulation uses the last stored rule set for the duration of a session. It never launches, monitors or stops a real game. See the root README for limits.
+
+## Additional adapter contracts
+
+The opt-in desktop adapter expects a cooperating launcher to refresh a regular file named idle in the private state directory only while idle, deleting it before play. A missing or older-than-ten-second lease blocks installation. On a change, read the JSON string from reload.json and atomically write that same string to reloaded.json only after a successful refresh. Without a matching receipt within five seconds the agent reports failure. The launcher is responsible for excluding starts during installation. No external command is accepted.
+
+The experimental batocera adapter shares the KNULLI loopback API checks. Verify the exact OS and permissions before use. Neither physical target is certified. For remote deployment see the [relay guide](../deploy/relay/README.md).

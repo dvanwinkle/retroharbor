@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func testAgent(t *testing.T, handler http.HandlerFunc) (*agent, *httptest.Server) {
@@ -126,5 +127,27 @@ func TestTrustAndIntegrity(t *testing.T) {
 		if _, err := groups(manifest{Revision: 1, Files: []artifact{f}}); err == nil {
 			t.Fatal("unsafe path accepted")
 		}
+	}
+}
+
+func TestDesktopLease(t *testing.T) {
+	dir := t.TempDir()
+	d := desktop{dir}
+	if d.idle() == nil {
+		t.Fatal("no idle lease")
+	}
+	lease := filepath.Join(dir, "idle")
+	if err := os.WriteFile(lease, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.idle(); err != nil {
+		t.Fatal(err)
+	}
+	stale := time.Now().Add(-time.Minute)
+	if err := os.Chtimes(lease, stale, stale); err != nil {
+		t.Fatal(err)
+	}
+	if d.idle() == nil {
+		t.Fatal("stale lease")
 	}
 }

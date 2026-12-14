@@ -165,7 +165,7 @@ func main() {
 	approved := flag.String("allowlist", "", "local platform/filename to SHA-256 JSON file")
 	rate := flag.Int64("game-rate", 0, "game bytes per second, zero means unlimited")
 	pause := flag.Bool("pause-games", false, "continue saves and heartbeats only")
-	mode := flag.String("adapter", "sim", "sim or knulli")
+	mode := flag.String("adapter", "sim", "sim, desktop, knulli or batocera")
 	simulate := flag.String("simulate-play", "", "offline simulator game ID")
 	seconds := flag.Int("seconds", 1, "simulated play duration")
 	flag.Parse()
@@ -222,7 +222,9 @@ func main() {
 		}
 		defer a.saves.Close()
 	}
-	if *mode == "knulli" {
+	if *mode == "desktop" {
+		a.adapter = desktop{*state}
+	} else if *mode == "knulli" || *mode == "batocera" {
 		a.adapter = knulli{}
 	} else if *mode != "sim" {
 		log.Fatal("unsupported adapter")
