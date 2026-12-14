@@ -71,3 +71,15 @@ Use a separate private, persistent Unix-permission filesystem for the state dire
 Run `./retroharbor-linux-arm64 -check-state -state /path/to/private` as the intended agent user against an existing directory. This read-only command exits before pairing or network access. It requires a directory owned by that user with mode 0700 and rejects a symbolic link as the final directory entry. Normal startup applies the same check. Use trusted parent directories. Verify persistence across reboot and exclusion from network shares separately. If the check fails on stock exFAT, leave games in place and select a separate private location for state.
 
 The KNULLI adapter checks for an idle frontend again immediately before requesting a reload. A busy or unknown response defers the revision. A rejected reload fails the attempt. The next poll verifies existing managed files and retries without downloading matching games again. A successful reload response does not confirm menu visibility or launchability.
+
+### Preview a first KNULLI installation
+
+Stop the agent first. With an approved identity and an assigned collection, run the following against an existing candidate ROM root. Use a trusted path and the same trusted HTTPS origin as enrollment.
+
+```sh
+./retroharbor-linux-arm64 -check-install -state ./private -roms /userdata/roms -servers https://games.example.org
+```
+
+The agent requests the current manifest even if that revision was acknowledged on temporary storage. It checks EmulationStation status, counts missing or linked platform directories and occupied game destinations, and compares game bytes plus 1 MiB against the free space at the ROM root. The JSON report omits titles, hashes, paths and device identifiers. A nonzero exit means a check failed or the assignment is empty.
+
+This command does not download games, modify the inventory, report deployment status or reload the menu. A pass assumes one filesystem and does not test writability, allocation overhead, add-ons, supported extensions or menu visibility. Do not switch a running installation to a new root by reusing its inventory.

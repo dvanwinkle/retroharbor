@@ -27,3 +27,7 @@ Deployment targets a private subdirectory per game under the original platform f
 ## 005 · Recheck KNULLI before refresh
 
 Asset transfers can take place after game publication. Check the local running-game endpoint again at the reload boundary and withhold the applied report on uncertainty or refresh failure. Reuse the deployment journal on retry. Separate HTTP calls cannot exclude a launch between the final check and reload. Native launcher coordination remains unverified.
+
+## 006 · Separate destination inspection from deployment
+
+An applied revision on temporary storage cannot establish readiness on the native ROM volume. Use an authenticated manifest GET and read-only local checks for the proposed destination. Treat existing game directories as occupied even when the agent has an inventory for a different location. Never infer ownership or acknowledge a revision from this report.

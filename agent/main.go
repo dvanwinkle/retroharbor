@@ -170,7 +170,11 @@ func main() {
 	seconds := flag.Int("seconds", 1, "simulated play duration")
 	diagnose := flag.Bool("probe", false, "read-only KNULLI compatibility report")
 	checkState := flag.Bool("check-state", false, "check an existing state directory without pairing or writing")
+	inspect := flag.Bool("check-install", false, "inspect an approved assignment against a fresh KNULLI ROM destination without syncing")
 	flag.Parse()
+	if *inspect && (*diagnose || *checkState || *simulate != "" || *name != "" || *rotate || *savePath != "" || *media != "" || *bios != "") {
+		log.Fatal("run -check-install separately from other operations")
+	}
 	if *checkState {
 		if err := checkStateDirectory(*state); err != nil {
 			log.Fatal(err)
@@ -187,8 +191,12 @@ func main() {
 	if *state == "" || *roms == "" {
 		log.Fatal("set -state and -roms")
 	}
-	if err := os.MkdirAll(*state, 0700); err != nil {
-		log.Fatal(err)
+	if !*inspect {
+		if err := os.MkdirAll(*state, 0700); err != nil {
+			log.Fatal(err)
+		}
+	} else if !directory(strings.TrimRight(*roms, "/")) {
+		log.Fatal("provide an existing ROM directory without a final symlink")
 	}
 	if err := checkStateDirectory(*state); err != nil {
 		log.Fatal(err)
@@ -268,6 +276,23 @@ func main() {
 	a.connection, err = connect(strings.Split(*origins, ","), *pin, nil)
 	if err != nil {
 		log.Fatal(err)
+	}
+	if *inspect {
+		if a.identity.ID == "" || a.identity.Next != "" {
+			log.Fatal("use an enrolled device with no pending rotation")
+		}
+		a.token = a.identity.Token
+		report, err := a.inspectInstall(knulli{})
+		if err != nil {
+			log.Fatal(err)
+		}
+		if err = json.NewEncoder(os.Stdout).Encode(report); err != nil {
+			log.Fatal("cannot write installation report")
+		}
+		if !report.Passed {
+			os.Exit(1)
+		}
+		return
 	}
 	if *name != "" {
 		if a.identity.ID != "" {
