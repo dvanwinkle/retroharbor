@@ -110,3 +110,65 @@ func TestNativeSaveBackup(t *testing.T) {
 		t.Fatal("expected exactly one backup")
 	}
 }
+
+func TestNativeSavePreviewOffline(t *testing.T) {
+	a, _ := testAgent(t, func(http.ResponseWriter, *http.Request) { t.Error("preview contacted server") })
+	a.connection = nil
+	a.saves, _ = os.OpenRoot(t.TempDir())
+	if a.saves == nil {
+		t.Fatal("save root")
+	}
+	defer a.saves.Close()
+	f := sample()
+	inv, err := groups(manifest{Files: []artifact{f}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = save(filepath.Join(a.state, "inventory.json"), inv); err != nil {
+		t.Fatal(err)
+	}
+	a.nativeSaves = []saveBinding{{f.Game, "Moon.srm"}}
+	check := func(want nativeSaveReport) {
+		t.Helper()
+		r, err := a.checkNativeSaves()
+		if err != nil || r != want {
+			t.Fatalf("got %+v %v want %+v", r, err, want)
+		}
+	}
+	if err = a.roms.Mkdir("gb", 0755); err != nil {
+		t.Fatal(err)
+	}
+	check(nativeSaveReport{Selected: 1, MissingGame: 1})
+	target := inv[f.Game].Target
+	if err = a.roms.Mkdir(target, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err = a.roms.WriteFile(target+"/Moon.gb", []byte("abcdef"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check(nativeSaveReport{Selected: 1, MissingSave: 1})
+	if err = a.saves.Mkdir("gb", 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err = a.saves.WriteFile("gb/Moon.srm", nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	check(nativeSaveReport{Selected: 1, EmptyOrRecent: 1})
+	if err = a.saves.WriteFile("gb/Moon.srm", []byte("progress"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-time.Minute)
+	if err = os.Chtimes(filepath.Join(a.saves.Name(), "gb", "Moon.srm"), past, past); err != nil {
+		t.Fatal(err)
+	}
+	check(nativeSaveReport{Selected: 1, Ready: 1})
+	if err = a.roms.WriteFile(target+"/Moon.gb", []byte("edited"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := a.checkNativeSaves(); err == nil || r != (nativeSaveReport{}) {
+		t.Fatal("trusted edited game")
+	}
+	if files, err := os.ReadDir(a.state); err != nil || len(files) != 1 || files[0].Name() != "inventory.json" {
+		t.Fatal("preview queued data")
+	}
+}

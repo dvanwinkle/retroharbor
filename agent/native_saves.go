@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io/fs"
 	"path"
+	"path/filepath"
 	"strings"
 )
 
@@ -19,13 +20,57 @@ func parseSaveBinding(value string) (saveBinding, error) {
 
 func stem(name string) string { return strings.TrimSuffix(name, path.Ext(name)) }
 
+type nativeSaveReport struct {
+	Selected, Ready, MissingGame, MissingSave, EmptyOrRecent int
+}
+
+func (a *agent) checkNativeSaves() (nativeSaveReport, error) {
+	inv, err := readInventory(filepath.Join(a.state, "inventory.json"))
+	if err != nil {
+		return nativeSaveReport{}, err
+	}
+	r := nativeSaveReport{Selected: len(a.nativeSaves)}
+	err = a.visitNativeSaves(inv, func(binding saveBinding, source string) error {
+		b := inv[binding.game]
+		if err := a.check(b.Target, b); err != nil {
+			return err
+		}
+		if err := a.adapter.idle(); err != nil {
+			return err
+		}
+		data, err := readStable(a.saves, source)
+		if err != nil {
+			return err
+		}
+		if len(data) == 0 {
+			r.EmptyOrRecent++
+		} else {
+			r.Ready++
+		}
+		return nil
+	}, &r)
+	if err != nil {
+		return nativeSaveReport{}, err
+	}
+	return r, nil
+}
+
+func (a *agent) captureNative(inv inventory, q *saveQueue, file string) error {
+	return a.visitNativeSaves(inv, func(binding saveBinding, source string) error {
+		return a.queueSave(q, file, binding.game, binding.name, source, binding.game+"/"+source)
+	}, nil)
+}
+
 // A flat save filename is not an ownership record. Require an operator binding
 // and a unique managed stem on that platform before reading any selected save.
-func (a *agent) captureNative(inv inventory, q *saveQueue, file string) error {
+func (a *agent) visitNativeSaves(inv inventory, visit func(saveBinding, string) error, report *nativeSaveReport) error {
 	sources := map[string]saveBinding{}
 	for _, binding := range a.nativeSaves {
 		b, ok := inv[binding.game]
 		if !ok {
+			if report != nil {
+				report.MissingGame++
+			}
 			continue
 		}
 		sys := path.Dir(b.Target)
@@ -64,6 +109,9 @@ func (a *agent) captureNative(inv inventory, q *saveQueue, file string) error {
 		}
 		target, err := a.roms.Lstat(b.Target)
 		if errors.Is(err, fs.ErrNotExist) {
+			if report != nil {
+				report.MissingGame++
+			}
 			continue
 		}
 		if err != nil || !target.IsDir() {
@@ -71,6 +119,9 @@ func (a *agent) captureNative(inv inventory, q *saveQueue, file string) error {
 		}
 		platform, err := a.saves.Lstat(path.Dir(source))
 		if errors.Is(err, fs.ErrNotExist) {
+			if report != nil {
+				report.MissingSave++
+			}
 			continue
 		}
 		if err != nil || !platform.IsDir() {
@@ -78,6 +129,9 @@ func (a *agent) captureNative(inv inventory, q *saveQueue, file string) error {
 		}
 		info, err := a.saves.Lstat(source)
 		if errors.Is(err, fs.ErrNotExist) {
+			if report != nil {
+				report.MissingSave++
+			}
 			continue
 		}
 		if err != nil || !info.Mode().IsRegular() {
@@ -86,7 +140,7 @@ func (a *agent) captureNative(inv inventory, q *saveQueue, file string) error {
 		if err := a.adapter.idle(); err != nil {
 			return err
 		}
-		if err := a.queueSave(q, file, binding.game, binding.name, source, binding.game+"/"+source); err != nil {
+		if err := visit(binding, source); err != nil {
 			return err
 		}
 	}

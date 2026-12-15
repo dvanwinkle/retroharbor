@@ -42,6 +42,14 @@ For experimental KNULLI backup of a flat save such as `gb/Moon.srm` for a manage
 
 Repeat `-native-save` for additional files. This switches new capture from mirrored folders to the listed files only. Previously queued snapshots still retry. The platform comes from the inventory. Only single-file games with an exact matching filename stem qualify. Missing saves or uninstalled games are skipped. Conflicting managed names, links or duplicate mappings block capture. An unrelated unmanaged game may use the same save, so confirm ownership before enabling uploads. Remove obsolete mappings when changing players or installations. Verify a version appears in Save backups before relying on this feature. Physical emulator layouts remain unverified.
 
+Before enabling uploads, stop the normal agent, exit the game and wait at least three seconds. Run this offline check with the same paired state and ROM root. Replace GAME_ID and the filename as above.
+
+```sh
+./retroharbor-linux-arm64 -adapter knulli -state ./private -roms /userdata/roms -saves /userdata/saves -native-save 'GAME_ID=Moon.srm' -check-native-saves
+```
+
+The JSON report counts selected mappings, ready saves, missing games, missing saves and empty or recently modified saves. The command verifies the managed game contents for each present save and checks the local frontend. It exits successfully only when every selection is ready. It never connects to the server, queues snapshots or processes restores. Ready means the local file could be read. It does not establish player ownership or confirm a server backup.
+
 When idle, the agent snapshots stable nonempty regular files up to 16 MiB and journals them locally until it receives a matching hash receipt. Preserve the state directory across outages. Pending files require the game to remain assigned or be reassigned. Backups stay in the server state volume indefinitely. Monitor available space and back up that volume separately.
 
 For replacement, pair and approve the new device, assign the same player and collection and enable saves. In Save backups, select the old version and the new device, then confirm Restore a copy. Look under RetroHarbor-Restores/<game-id>/<request-id>/ in the save tree. Copied means the device verified the recovered file. It does not activate it. Check emulator compatibility and preserve a copy of the current file before manually importing. No automatic overwrite or bidirectional synchronization.

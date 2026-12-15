@@ -161,6 +161,7 @@ func main() {
 	rotate := flag.Bool("rotate", false, "rotate device token")
 	once := flag.Bool("once", false, "one reconciliation")
 	savePath := flag.String("saves", "", "optional mirrored save directory")
+	checkSaves := flag.Bool("check-native-saves", false, "check selected KNULLI save mappings offline without backing up")
 	var bindings []saveBinding
 	flag.Func("native-save", "explicit KNULLI backup mapping GAME_ID=filename.srm (repeatable)", func(value string) error {
 		binding, err := parseSaveBinding(value)
@@ -193,6 +194,18 @@ func main() {
 	flag.Parse()
 	if len(bindings) > 0 && (*mode != "knulli" || *savePath == "" || !directory(strings.TrimRight(*savePath, "/"))) {
 		log.Fatal("native save mappings require -adapter knulli and an existing unlinked -saves directory")
+	}
+	if *checkSaves {
+		if len(bindings) == 0 {
+			log.Fatal("specify at least one -native-save mapping")
+		}
+		flag.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "adapter", "roms", "state", "saves", "native-save", "check-native-saves":
+			default:
+				log.Fatal("run -check-native-saves separately without a server")
+			}
+		})
 	}
 	persistenceRequested := false
 	flag.Visit(func(f *flag.Flag) {
@@ -286,7 +299,7 @@ func main() {
 	if *state == "" || *roms == "" {
 		log.Fatal("set -state and -roms")
 	}
-	if !recovering && !replacing && !inspecting && !*confirm && !*fill && !*playing && !*track {
+	if !*checkSaves && !recovering && !replacing && !inspecting && !*confirm && !*fill && !*playing && !*track {
 		if err := os.MkdirAll(*state, 0700); err != nil {
 			log.Fatal(err)
 		}
@@ -377,6 +390,22 @@ func main() {
 			fmt.Println("Original ROM directory and adapter bound locally")
 			return
 		}
+	}
+	if *checkSaves {
+		if a.identity.ID == "" {
+			log.Fatal("use a paired native installation")
+		}
+		report, err := a.checkNativeSaves()
+		if err != nil {
+			log.Fatal("cannot verify native saves. Check the idle frontend, managed files and save mappings")
+		}
+		if json.NewEncoder(os.Stdout).Encode(report) != nil {
+			log.Fatal("cannot write native save report")
+		}
+		if report.Ready != report.Selected {
+			os.Exit(1)
+		}
+		return
 	}
 	if replacing {
 		if err := a.replacePin(strings.Split(*origins, ","), *pin, *replacement, nil); err != nil {

@@ -101,3 +101,7 @@ Extend decision 015 to cover removals. Record the prior managed paths in private
 ## 023 · Require explicit flat save mappings on KNULLI
 
 A platform save folder can contain unrelated games and multiple versions with identical names. Require an operator-selected game ID and filename, derive the platform from the validated inventory and reject ambiguous managed stems. Keep the existing mirrored convention by default. Scope duplicate detection to the game and path. Use the existing snapshot queue, hash receipt and separate restore copies. Matching names cannot establish ownership of unmanaged saves.
+
+## 024 · Check flat save mappings offline before upload
+
+Share the mapping and file stability checks with native capture. The explicit diagnostic additionally verifies the installed bundle against the inventory while the frontend is idle. Keep this potentially expensive hash check out of the recurring backup loop. Report aggregate readiness only and exit before creating a server connection. No queue or restore changes are needed to test a mapping.
