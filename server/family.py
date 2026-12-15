@@ -4,7 +4,7 @@ from collections.abc import Callable
 from typing import Any, Literal
 
 from argon2 import PasswordHasher
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import Connection, Engine
 
@@ -238,7 +238,8 @@ def register(
     when exists(select 1 from desired d join devices v on v.id=d.device where v.person=e.person and v.state='approved' and d.game=o.game and v.report='failed') then 'failed'
     when exists(select 1 from desired d join devices v on v.id=d.device where v.person=e.person and v.state='approved' and d.game=o.game) then 'deploying'
     when exists(select 1 from files where game=o.game and present) then 'available' else 'waiting' end
-    else coalesce(r.status,'eligible') end status from eligible e join offers o on o.id=e.offer left join requests r using(person,offer) where e.person=? order by o.title""",
+    else coalesce(r.status,'eligible') end status,
+    exists(select 1 from media where game=o.game and kind='png') cover from eligible e join offers o on o.id=e.offer left join requests r using(person,offer) where e.person=? order by o.title""",
                     person,
                 ),
                 "favorites": rows(
@@ -265,11 +266,30 @@ def register(
             result["favorites"] = [
                 r for r in result["favorites"] if r["offer"] in visible
             ]
+            rules = c.exec_driver_sql(
+                "select json_extract(rules,'$.daily'),extension>unixepoch() from policies where person=?",
+                (person,),
+            ).first()
+            result["daily"] = rules[0] if rules else None
+            result["extended"] = bool(rules and rules[1])
             result["seconds"] = c.exec_driver_sql(
                 "select coalesce(sum(seconds),0) from usage u join devices d on u.device=d.id where d.person=? and day=date('now')",
                 (person,),
             ).scalar()
             return result
+
+    @api.get("/player/{offer}/cover")
+    def player_cover(req: Request, offer: int) -> Response:
+        person = member(req)
+        with db.connect() as c:
+            require(c, person, offer)
+            body = c.exec_driver_sql(
+                "select m.body from offers o join media m on m.game=o.game and m.kind='png' where o.id=?",
+                (offer,),
+            ).scalar()
+            if not body:
+                raise HTTPException(404, "No artwork")
+            return Response(body, media_type="image/png")
 
     @api.post("/player/{offer}/request")
     def request(req: Request, offer: int) -> dict[str, bool]:

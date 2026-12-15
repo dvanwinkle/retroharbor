@@ -83,6 +83,15 @@ def test_library(folder):
             == 409
         )
         assert c.post("/api/v1/collections", json=body).status_code == 201
+        edit = "/api/v1/collections/1"
+        assert c.post("/api/v1/collections/9", json={"name": "x"}).status_code == 404
+        assert c.post(edit, json={"add": ["unknown"]}).status_code == 409
+        assert c.post(
+            edit, json={"name": "Saturday", "remove": body["games"]}
+        ).is_success
+        shelf = view(c)["collections"][0]
+        assert shelf["name"] == "Saturday" and shelf["games"] == []
+        assert c.post(edit, json={"name": "Weekend", "add": body["games"]}).is_success
         assert rom.read_bytes() == b"synthetic"
     with sqlite3.connect(folder.parents[1] / "data/app.db") as db:
         assert db.execute("select version_num from alembic_version").fetchone() == (
@@ -92,7 +101,8 @@ def test_library(folder):
     with client() as c:
         assert c.post("/api/v1/auth/login", json=AUTH).is_success
         data = view(c)
-        assert data["job"]["attempts"] == 2 and data["games"] == games
+        assert data["job"]["attempts"] == 2
+        assert data["games"] == [{**g, "shelves": [1]} for g in games]
         assert data["collections"][0]["games"] == body["games"]
         rom.write_bytes(b"changed")
         c.post("/api/v1/scan")
@@ -193,7 +203,7 @@ def test_move_and_concurrent_scans(folder, monkeypatch):
             )
         resume.set()
         result = view(c)
-        assert result["games"] == [original]
+        assert result["games"] == [{**original, "shelves": [1]}]
         assert result["collections"][0]["games"] == [original["id"]]
         assert len(set(jobs)) == 1
 
@@ -223,7 +233,10 @@ def test_paging_and_mapping(folder):
             page["total"] == 45
             and page["matched"] == 10
             and page["games"][0]["id"] == games[0]["id"]
+            and page["platforms"] == {"Pocket": 45}
         )
+        assert c.get("/api/v1/library?page=0&sort=platform").is_success
+        assert c.get("/api/v1/library?sort=size").status_code == 422
         (folder / "Set.m3u").write_text("Lost.chd")
         c.post("/api/v1/scan")
         result = view(c)
@@ -381,6 +394,8 @@ def test_sidecars_and_firmware(folder):
         result = view(c)
         assert [v["state"] for v in result["firmware"]] == ["conflict", "missing"]
         assert result["total"] == 1 and result["games"][0]["title"] == "My title"
+        assert result["games"][0]["genre"] == "Puzzle"
+        assert result["games"][0]["shelves"] == []
         sidecar.write_text("invalid")
         c.post("/api/v1/scan")
         failed = view(c)
@@ -431,6 +446,11 @@ def test_family_boundaries(folder):
         for route in ["scan", "pairing", f"requests/{a}/{shared}/approved"]:
             assert c.post("/api/v1/" + route).status_code == 403
         assert c.post(f"/api/v1/player/{other}/request").status_code == 403
+        assert c.get(f"/api/v1/player/{other}/cover").status_code == 403
+        assert c.get(f"/api/v1/player/{owned}/cover").status_code == 404
+        mine = c.get("/api/v1/player").json()
+        assert mine["daily"] is None and not mine["extended"]
+        assert {x["cover"] for x in mine["choices"]} == {0}
         assert c.post(
             f"/api/v1/player/{owned}/favorite", json={"name": "Mine"}
         ).is_success

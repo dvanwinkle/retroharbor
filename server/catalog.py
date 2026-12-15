@@ -1,5 +1,6 @@
 """Read a consistent catalog page including unfiltered dashboard totals."""
 
+import json
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query
@@ -17,6 +18,11 @@ VIEW = """WITH inventory AS (
  SELECT g.id,coalesce(json_extract(cast(m.body as text),'$.title'),g.title) title,
  json_extract(cast(m.body as text),'$.description') description,
  json_extract(cast(m.body as text),'$.genre') genre,
+ json_extract(cast(m.body as text),'$.year') year,
+ json_extract(cast(m.body as text),'$.developer') developer,
+ json_extract(cast(m.body as text),'$.publisher') publisher,
+ json_extract(cast(m.body as text),'$.players') players,
+ json_extract(cast(m.body as text),'$.rating') rating,
  exists(select 1 from media where game=g.id and kind='png') cover,coalesce(p.label,g.platform) platform,
  (SELECT count(*) FROM files WHERE game=g.id AND present=1) copies
  FROM games g left join media m on m.game=g.id and m.kind='json' LEFT JOIN platform_names p ON p.source=g.platform
@@ -45,6 +51,7 @@ def register(router: APIRouter, db: Engine, public: str) -> None:
         platform: str = "",
         shelf: int = 0,
         health: Literal["", "present", "missing", "copies"] = "",
+        sort: Literal["title", "platform"] = "title",
     ) -> dict[str, Any]:
         with db.connect() as c:
             c.exec_driver_sql("begin")
@@ -68,6 +75,12 @@ def register(router: APIRouter, db: Engine, public: str) -> None:
                 VIEW
                 + "select count(*) total,count(*) filter(where copies=0) missing,count(*) filter(where copies>1) duplicates from inventory"
             ).one()
+            platforms: dict[str, int] = dict(
+                c.exec_driver_sql(
+                    VIEW
+                    + "select platform,count(*) from inventory group by platform order by platform"
+                ).all()
+            )
             conditions = ["instr(lower(title),lower(?))"]
             args: list[Any] = [q]
             if platform:
@@ -88,16 +101,28 @@ def register(router: APIRouter, db: Engine, public: str) -> None:
             matched = c.exec_driver_sql(
                 VIEW + "select count(*)" + where, tuple(args)
             ).scalar_one()
-            sql = VIEW + "select *" + where + " order by title collate nocase,id"
+            order = "platform collate nocase," if sort == "platform" else ""
+            sql = (
+                VIEW
+                + "select *,(select json_group_array(collection) from members where game=inventory.id) shelves"
+                + where
+                + " order by "
+                + order
+                + "title collate nocase,id"
+            )
             if page is not None:
                 sql += " limit 40 offset ?"
                 args.append(page * 40)
-            games = [dict(r._mapping) for r in c.exec_driver_sql(sql, tuple(args))]
+            games = [
+                dict(r._mapping, shelves=json.loads(r.shelves))
+                for r in c.exec_driver_sql(sql, tuple(args))
+            ]
             return dict(
                 totals._mapping,
                 games=games,
                 matched=matched,
                 mappings=mappings,
+                platforms=platforms,
                 collections=groups,
                 job=dict(job._mapping) if job else None,
                 endpoint=public,

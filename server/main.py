@@ -37,6 +37,13 @@ class Collection(BaseModel):
     games: list[str] = Field(max_length=5000)
 
 
+class CollectionEdit(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    add: list[str] = Field(default_factory=list, max_length=5000)
+    remove: list[str] = Field(default_factory=list, max_length=5000)
+
+
 def create() -> FastAPI:
     data = Path(os.getenv("DATA_DIR", "data")).resolve()
     root = Path(os.getenv("LIBRARY_DIR", "library")).absolute()
@@ -259,6 +266,36 @@ def create() -> FastAPI:
                     c.exec_driver_sql("insert into members values (?,?)", (key, game))
                 c.exec_driver_sql(
                     "insert into audit(event) values('collection created')"
+                )
+                return {"id": key}
+        except IntegrityError:
+            raise HTTPException(409, "Choose a unique name and valid games.") from None
+
+    @private.post("/collections/{key}")
+    def edit_collection(key: int, form: CollectionEdit) -> dict[str, int]:
+        """Rename a collection or change its members. Devices see changes on reassignment."""
+        try:
+            with db.begin() as c:
+                if not c.exec_driver_sql(
+                    "select 1 from collections where id=?", (key,)
+                ).first():
+                    raise HTTPException(404, "Unknown collection")
+                if form.name:
+                    c.exec_driver_sql(
+                        "update collections set name=? where id=?", (form.name, key)
+                    )
+                for game in set(form.add):
+                    c.exec_driver_sql(
+                        "insert or ignore into members values (?,?)", (key, game)
+                    )
+                for game in set(form.remove):
+                    c.exec_driver_sql(
+                        "delete from members where collection=? and game=?",
+                        (key, game),
+                    )
+                c.exec_driver_sql(
+                    "insert into audit(event) values(?)",
+                    (f"collection {key} edited",),
                 )
                 return {"id": key}
         except IntegrityError:
