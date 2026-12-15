@@ -20,6 +20,10 @@ var errMetadata = errors.New("metadata could not be verified")
 // EmulationStation uses an MD5 of the absolute path as a lookup key.
 // It is not an integrity check. Verify the file hashes and response path too.
 func (a *agent) fillMetadata(k knulli) (int, error) {
+	return a.visitSidecars(k, "json", 65536, k.fillFields)
+}
+
+func (a *agent) visitSidecars(k knulli, kind string, limit int64, visit func(string, string, []byte) (bool, error)) (int, error) {
 	if err := k.idle(); err != nil {
 		return 0, err
 	}
@@ -42,7 +46,7 @@ func (a *agent) fillMetadata(k knulli) (int, error) {
 	}
 	count := 0
 	for _, item := range m.Assets {
-		if item.Kind != "json" {
+		if item.Kind != kind {
 			continue
 		}
 		b, ok := bundles[item.Game]
@@ -72,12 +76,12 @@ func (a *agent) fillMetadata(k knulli) (int, error) {
 			if err != nil {
 				return count, err
 			}
-			data, err := io.ReadAll(io.LimitReader(res.Body, 65537))
+			data, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
 			res.Body.Close()
-			if err != nil || len(data) > 65536 || checksum(data) != item.SHA {
+			if err != nil || int64(len(data)) > limit || checksum(data) != item.SHA {
 				return count, errMetadata
 			}
-			changed, err := k.fillFields(sys, filepath.Join(root, b.Target, rel), data)
+			changed, err := visit(sys, filepath.Join(root, b.Target, rel), data)
 			if err != nil {
 				return count, err
 			}

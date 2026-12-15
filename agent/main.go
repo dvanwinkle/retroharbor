@@ -173,15 +173,16 @@ func main() {
 	menu := flag.Bool("check-menu", false, "check assigned game hashes and KNULLI menu index without syncing")
 	inspect := flag.Bool("check-install", false, "inspect an approved assignment against a fresh KNULLI ROM destination without syncing")
 	confirm := flag.Bool("confirm-original-root", false, "bind a legacy identity to its verified original ROM directory and adapter, then exit")
+	art := flag.Bool("check-artwork", false, "compare verified PNG assignments with KNULLI images without changing them")
 	fill := flag.Bool("fill-metadata", false, "fill missing KNULLI description, developer, publisher and genre once")
 	flag.Parse()
-	if *fill && (*mode != "knulli" || *menu || *inspect || *confirm || *diagnose || *checkState || *simulate != "" || *name != "" || *rotate || *savePath != "" || *media != "" || *bios != "" || *pause) {
+	if *fill && (*art || *mode != "knulli" || *menu || *inspect || *confirm || *diagnose || *checkState || *simulate != "" || *name != "" || *rotate || *savePath != "" || *media != "" || *bios != "" || *pause) {
 		log.Fatal("run -fill-metadata separately with -adapter knulli")
 	}
-	if *menu && *inspect {
+	if (*menu && *inspect) || (*art && (*menu || *inspect)) {
 		log.Fatal("choose one inspection mode")
 	}
-	inspecting := *inspect || *menu
+	inspecting := *inspect || *menu || *art
 	if *confirm && (inspecting || *diagnose || *checkState || *simulate != "" || *name != "" || *rotate) {
 		log.Fatal("run -confirm-original-root separately")
 	}
@@ -309,6 +310,16 @@ func main() {
 			fmt.Printf("Verified metadata updates: %d\n", n)
 			if err != nil {
 				log.Fatal(err)
+			}
+			return
+		}
+		if *art {
+			report, err := a.checkArtwork(knulli{})
+			if err != nil {
+				log.Fatal(err)
+			}
+			if json.NewEncoder(os.Stdout).Encode(report) != nil {
+				log.Fatal("cannot write artwork report")
 			}
 			return
 		}

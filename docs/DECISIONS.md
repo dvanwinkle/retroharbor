@@ -43,3 +43,7 @@ The [upstream HTTP handler](https://github.com/batocera-linux/batocera-emulation
 ## 009 · Explicit native text import
 
 The [upstream importer](https://github.com/batocera-linux/batocera-emulationstation/blob/master/es-app/src/services/HttpApi.cpp) accepts partial string fields. Use its path-derived MD5 only for lookup. Require the expected path, system and ID as well as SHA-256 checks on content. Restrict the operation to a separate opt-in command and a small field allowlist. Compare two reads before writing and verify the result, including previously populated fields. A concurrent change between the last read and write remains possible. Do not rewrite gamelist XML, attempt rollback over new edits or treat text import as a game deployment acknowledgment.
+
+## 010 · Compare native artwork before importing
+
+The [upstream media importer](https://github.com/batocera-linux/batocera-emulationstation/blob/master/es-app/src/services/HttpApi.cpp) writes to a scraper-selected path without an exclusive creation guarantee. An empty frontend field cannot establish that the destination is unused. Keep artwork comparison read-only until publication can protect unreferenced local files. Fetch the known loopback media route for a verified managed game and ignore URLs in metadata. Retain no image data after comparison.

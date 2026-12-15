@@ -117,3 +117,19 @@ Use a disposable KNULLI installation with a backed-up gamelist, an approved nati
 ```
 
 The command checks the assigned game against its managed inventory and file hash, verifies the sidecar checksum, then fills empty description, developer, publisher and genre fields. It skips multi-file games and never sends titles, artwork, ratings, favorites or history. Each update is read back before counting it. Zero updates can mean no eligible fields. On error, inspect the gamelist before retrying. Earlier writes can remain in place. The frontend has no atomic edit lock, and persistence across reboot has not been tested. Normal sync leaves native text untouched.
+
+### Compare assigned artwork with KNULLI
+
+Stop the agent and leave the frontend idle. Run the following with an approved identity and its managed ROM folder after a test sync.
+
+```sh
+./retroharbor-linux-arm64 -check-artwork -state ./private -roms /userdata/roms -servers https://games.example.org
+```
+
+The read-only check compares assigned PNGs for verified single-file games with EmulationStation's primary image. It checks SHA-256, fully decodes each assigned PNG (up to 2 MiB and 2048 pixels per dimension) and checks the frontend game identity. It returns aggregate counts only.
+
+* Matching means byte-identical artwork.
+* Existing means different bytes, including recompressed artwork. Keep these images.
+* Missing means no image reference in the frontend record. A file may still exist on disk.
+
+All zeroes can mean there were no eligible assignments. Invalid PNGs, unverifiable games or broken image references stop the check. No artwork is uploaded, saved or overwritten. Physical Scarab compatibility remains unverified.
