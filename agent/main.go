@@ -175,7 +175,11 @@ func main() {
 	confirm := flag.Bool("confirm-original-root", false, "bind a legacy identity to its verified original ROM directory and adapter, then exit")
 	art := flag.Bool("check-artwork", false, "compare verified PNG assignments with KNULLI images without changing them")
 	fill := flag.Bool("fill-metadata", false, "fill missing KNULLI description, developer, publisher and genre once")
+	playing := flag.Bool("check-playing", false, "verify a running managed KNULLI game and preview cached rules offline")
 	flag.Parse()
+	if *playing && (*mode != "knulli" || *fill || *art || *menu || *inspect || *confirm || *diagnose || *checkState || *simulate != "" || *name != "" || *rotate || *savePath != "" || *media != "" || *bios != "" || *pause) {
+		log.Fatal("run -check-playing separately with -adapter knulli")
+	}
 	if *fill && (*art || *mode != "knulli" || *menu || *inspect || *confirm || *diagnose || *checkState || *simulate != "" || *name != "" || *rotate || *savePath != "" || *media != "" || *bios != "" || *pause) {
 		log.Fatal("run -fill-metadata separately with -adapter knulli")
 	}
@@ -205,7 +209,7 @@ func main() {
 	if *state == "" || *roms == "" {
 		log.Fatal("set -state and -roms")
 	}
-	if !inspecting && !*confirm && !*fill {
+	if !inspecting && !*confirm && !*fill && !*playing {
 		if err := os.MkdirAll(*state, 0700); err != nil {
 			log.Fatal(err)
 		}
@@ -295,6 +299,19 @@ func main() {
 			fmt.Println("Original ROM directory and adapter bound locally")
 			return
 		}
+	}
+	if *playing {
+		if a.identity.ID == "" {
+			log.Fatal("use a paired native installation")
+		}
+		report, err := a.checkPlaying(knulli{}, time.Now)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if json.NewEncoder(os.Stdout).Encode(report) != nil {
+			log.Fatal("cannot write play report")
+		}
+		return
 	}
 	a.connection, err = connect(strings.Split(*origins, ","), *pin, nil)
 	if err != nil {

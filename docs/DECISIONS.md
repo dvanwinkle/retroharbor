@@ -47,3 +47,7 @@ The [upstream importer](https://github.com/batocera-linux/batocera-emulationstat
 ## 010 · Compare native artwork before importing
 
 The [upstream media importer](https://github.com/batocera-linux/batocera-emulationstation/blob/master/es-app/src/services/HttpApi.cpp) writes to a scraper-selected path without an exclusive creation guarantee. An empty frontend field cannot establish that the destination is unused. Keep artwork comparison read-only until publication can protect unreferenced local files. Fetch the known loopback media route for a verified managed game and ignore URLs in metadata. Retain no image data after comparison.
+
+## 011 · Verify a running game separately from enforcing rules
+
+A busy status alone does not identify a managed game. For an explicit offline check, match the frontend system and path to the bound installation, verify inventory hashes and read the running game again. Evaluate the existing simulator rules only after a match. Keep the result local and avoid inferring session length from a snapshot. No enforcement or server acknowledgment follows from this check.

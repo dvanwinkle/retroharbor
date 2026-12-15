@@ -133,3 +133,17 @@ The read-only check compares assigned PNGs for verified single-file games with E
 * Missing means no image reference in the frontend record. A file may still exist on disk.
 
 All zeroes can mean there were no eligible assignments. Invalid PNGs, unverifiable games or broken image references stop the check. No artwork is uploaded, saved or overwritten. Physical Scarab compatibility remains unverified.
+
+### Check a native launch and preview cached rules
+
+After installing a small synthetic test game with a paired native KNULLI agent, stop the agent and launch that game manually from the menu. Use the same state and ROM directories.
+
+```sh
+./retroharbor-linux-arm64 -adapter knulli -check-playing -state ./private -roms /userdata/roms
+```
+
+The diagnostic reads only local state, game files and the loopback running-game endpoint. It checks the reported system and absolute path against the inventory, verifies the whole bundle and checks that the same game is still reported. Hashing large games can slow gameplay.
+
+Status is idle, unmatched or verified. Only verified games receive an offline rule preview. Check the JSON fields even on exit code zero. Missing rules, expiry and unreliable clocks are separate outcomes. The report omits titles, file paths and IDs. Errors include changed files and a game exiting during verification.
+
+Enforced is always false. This snapshot cannot block play, measure elapsed playtime or report a session to the server. The preview reflects only cached policy and previously recorded usage. It cannot detect changes on another device while offline. Native launch matching still needs physical validation.
