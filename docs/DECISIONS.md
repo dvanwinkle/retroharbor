@@ -79,3 +79,7 @@ Keep the existing permission check read-only. Offer a separate opt-in Linux test
 ## 018 · Preview native text updates before writing
 
 Share the field comparison between the read-only KNULLI preview and the optional fill. Report only aggregate counts and discard partial reports on verification errors. The preview grants no write authorization. A fill reads current data again and retains the checks for concurrent edits and post-write verification.
+
+## 019 · Explain the next offline play limit
+
+Use one evaluation for the simulator and native running-game preview. Report one limiting rule and seconds until reevaluation, with no game identifiers or raw policy. Game eligibility and policy expiry still constrain extensions. Keep missing rules, expired rules and clock uncertainty distinct from a policy block. The preview does not debit usage or enforce the result.

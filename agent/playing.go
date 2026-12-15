@@ -13,9 +13,11 @@ import (
 
 type runningGame struct{ Path, SystemName string }
 type playReport struct {
-	Status     string
-	CachedRule string
-	Enforced   bool
+	Status           string
+	CachedRule       string
+	Enforced         bool
+	Boundary         string `json:"Boundary,omitempty"`
+	RemainingSeconds int
 }
 
 var errRunning = errors.New("cannot verify running game")
@@ -70,19 +72,10 @@ func (a *agent) checkPlaying(k knulli, clock func() time.Time) (playReport, erro
 	if err != nil {
 		return playReport{}, errRunning
 	}
-	now := clock()
-	switch {
-	case s.Policy.Revision <= 0:
-		r.CachedRule = "unavailable"
-	case now.Unix() < s.Last || now.Unix() < s.Policy.Issued:
-		r.CachedRule = "clock-unreliable"
-	case now.Unix() >= s.Policy.Expires:
-		r.CachedRule = "expired"
-	case s.remaining(id, now) > 0:
-		r.CachedRule = "would-allow"
-	default:
-		r.CachedRule = "would-block"
-	}
+	decision := s.evaluate(id, clock())
+	r.CachedRule = decision.rule
+	r.Boundary = decision.boundary
+	r.RemainingSeconds = decision.seconds
 	return r, nil
 }
 

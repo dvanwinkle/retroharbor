@@ -156,6 +156,8 @@ The diagnostic reads only local state, game files and the loopback running-game 
 
 Status is idle, unmatched or verified. Only verified games receive an offline rule preview. Check the JSON fields even on exit code zero. Missing rules, expiry and unreliable clocks are separate outcomes. The report omits titles, file paths and IDs. Errors include changed files and a game exiting during verification.
 
+For a verified game with valid cached rules, `Boundary` explains a block or identifies the next limit under continuous play. Values include `game-list`, `schedule`, `daily-budget`, `weekly-budget`, `extension-end` and `policy-expiry`. For example, `RemainingSeconds` of 30 with `extension-end` means the regular rules must be evaluated again in 30 seconds. The game may still be allowed then. Only interpret the duration when `CachedRule` is `would-allow`. Other outcomes return zero.
+
 Enforced is always false. This snapshot cannot block play, measure elapsed playtime or report a session to the server. The preview reflects only cached policy and previously recorded usage. It cannot detect changes on another device while offline. Native launch matching still needs physical validation.
 
 ### Native batch checks

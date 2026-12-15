@@ -34,3 +34,28 @@ func TestOfflineBudget(t *testing.T) {
 		t.Fatal("rollback or expired clock allowed")
 	}
 }
+
+func TestOfflineDecisionBoundaries(t *testing.T) {
+	now := time.Date(2026, 12, 15, 19, 59, 30, 0, time.UTC)
+	s := playState{Policy: policy{Revision: 1, Issued: now.Unix() - 60, Expires: now.Unix() + 3600, Rules: limits{30, 60, 7, 20, 22}, Games: []string{"game"}}, Days: map[string]int{}}
+	check := func(game, rule, boundary string, seconds int) {
+		t.Helper()
+		if got := s.evaluate(game, now); got != (playDecision{rule, boundary, seconds}) {
+			t.Fatalf("got %+v want %s %s %d", got, rule, boundary, seconds)
+		}
+	}
+	check("game", "would-allow", "schedule", 30)
+	s.Days["2026-12-15"] = 1790
+	check("game", "would-allow", "daily-budget", 10)
+	s.Days["2026-12-14"] = 1805
+	check("game", "would-allow", "weekly-budget", 5)
+	s.Days["2026-12-14"] = 1810
+	check("game", "would-block", "weekly-budget", 0)
+	now = now.Add(30 * time.Second)
+	check("game", "would-block", "schedule", 0)
+	s.Policy.Extension = now.Unix() + 300
+	check("game", "would-allow", "extension-end", 300)
+	check("other", "would-block", "game-list", 0)
+	s.Policy.Expires = now.Unix() + 15
+	check("game", "would-allow", "policy-expiry", 15)
+}

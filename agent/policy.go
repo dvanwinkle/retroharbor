@@ -61,26 +61,58 @@ func (a *agent) refreshPolicy() error {
 	return a.call("policy/ack", map[string]any{"revision": p.Revision, "days": days}, &struct{}{})
 }
 func (s *playState) remaining(game string, now time.Time) int {
+	return s.evaluate(game, now).seconds
+}
+
+type playDecision struct {
+	rule, boundary string
+	seconds        int
+}
+
+func (s *playState) evaluate(game string, now time.Time) playDecision {
 	p := s.Policy
 	t := now.UTC()
-	if p.Revision <= 0 || t.Unix() < s.Last || t.Unix() < p.Issued || t.Unix() >= p.Expires || !slices.Contains(p.Games, game) {
-		return 0
+	switch {
+	case p.Revision <= 0:
+		return playDecision{rule: "unavailable"}
+	case t.Unix() < s.Last || t.Unix() < p.Issued:
+		return playDecision{rule: "clock-unreliable"}
+	case t.Unix() >= p.Expires:
+		return playDecision{rule: "expired"}
+	case !slices.Contains(p.Games, game):
+		return playDecision{"would-block", "game-list", 0}
 	}
+	result := playDecision{"would-allow", "policy-expiry", int(p.Expires - t.Unix())}
 	if p.Extension > t.Unix() {
-		return int(min(p.Expires, p.Extension) - t.Unix())
+		if p.Extension < p.Expires {
+			return playDecision{"would-allow", "extension-end", int(p.Extension - t.Unix())}
+		}
+		return result
 	}
 	end := p.Rules.School
 	if t.Weekday() == time.Saturday || t.Weekday() == time.Sunday {
 		end = p.Rules.Weekend
 	}
 	if t.Hour() < p.Rules.Start || t.Hour() >= end {
-		return 0
+		return playDecision{"would-block", "schedule", 0}
 	}
 	week := 0
 	for offset := 0; offset <= (int(t.Weekday())+6)%7; offset++ {
 		week += s.Days[t.AddDate(0, 0, -offset).Format(time.DateOnly)]
 	}
-	return max(0, min(int(p.Expires-t.Unix()), (end-t.Hour())*3600-t.Minute()*60-t.Second(), p.Rules.Daily*60-s.Days[t.Format(time.DateOnly)], p.Rules.Weekly*60-week))
+	limit := func(boundary string, seconds int) {
+		if seconds < result.seconds {
+			result.boundary = boundary
+			result.seconds = max(0, seconds)
+		}
+	}
+	limit("schedule", (end-t.Hour())*3600-t.Minute()*60-t.Second())
+	limit("daily-budget", p.Rules.Daily*60-s.Days[t.Format(time.DateOnly)])
+	limit("weekly-budget", p.Rules.Weekly*60-week)
+	if result.seconds == 0 {
+		result.rule = "would-block"
+	}
+	return result
 }
 
 // The simulator models a cooperative launch. It never kills an emulator.

@@ -90,6 +90,20 @@ func TestCheckPlaying(t *testing.T) {
 			if (err != nil) != tc.fail || r.Status != tc.status || r.CachedRule != tc.rule || r.Enforced {
 				t.Fatalf("%+v %v", r, err)
 			}
+			switch tc.scenario {
+			case "allowed":
+				if r.Boundary != "policy-expiry" || r.RemainingSeconds != 60 {
+					t.Fatalf("wrong allowance %+v", r)
+				}
+			case "budget":
+				if r.Boundary != "daily-budget" || r.RemainingSeconds != 0 {
+					t.Fatalf("wrong budget %+v", r)
+				}
+			default:
+				if r.Boundary != "" || r.RemainingSeconds != 0 {
+					t.Fatal("reported unverified allowance")
+				}
+			}
 			after, _ := os.ReadFile(stateFile)
 			if string(before) != string(after) {
 				t.Fatal("policy changed")
