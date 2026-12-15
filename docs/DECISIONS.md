@@ -67,3 +67,7 @@ Pin changes require the original digest and a separately trusted replacement. Ch
 ## 015 · Require index evidence for native deployment
 
 Extend decision 008 to use the index check during normal KNULLI and Batocera sync. The reload endpoint queues work. Store its acceptance separately from the server acknowledgment and recheck the index on subsequent polls until every desired bundle is represented. Reuse hashes verified in the current reconciliation. A new revision requests a new reload. If the process stops after a reload and before saving the receipt, a retry may request another reload. Removal-only revisions retain the previous acknowledgment semantics.
+
+## 016 · Recover lost KNULLI inventory only with owner confirmation
+
+Temporary private storage can disappear while managed game folders survive. Normal sync continues to reject unknown folders. An explicit recovery command requires the operator to confirm a revision on an enrolled device. Verify every assigned folder and file hash while idle, compare the assignment again, then publish the private inventory exclusively. Content checks cannot establish provenance, so the operator must confirm prior ownership. Leave transfers and deployment acknowledgment to subsequent reconciliation.

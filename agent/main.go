@@ -178,13 +178,30 @@ func main() {
 	playing := flag.Bool("check-playing", false, "verify a running managed KNULLI game and preview cached rules offline")
 	track := flag.Bool("track-play", false, "record one active KNULLI session locally until exit or game change")
 	replacement := flag.String("replace-pin", "", "verified new proxy public key digest. Requires the old -pin")
+	recoverRevision := flag.Int64("recover-inventory", 0, "explicitly reclaim verified KNULLI folders for the specified assignment revision")
 	flag.Parse()
+	recovering := false
 	replacing := false
 	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "recover-inventory" {
+			recovering = true
+		}
 		if f.Name == "replace-pin" {
 			replacing = true
 		}
 	})
+	if recovering {
+		if *recoverRevision <= 0 || *mode != "knulli" {
+			log.Fatal("provide a positive recovery revision and -adapter knulli")
+		}
+		flag.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "recover-inventory", "adapter", "state", "roms", "servers", "pin":
+			default:
+				log.Fatal("run inventory recovery separately")
+			}
+		})
+	}
 	if replacing && (*pin == "" || *replacement == "" || *track || *playing || *fill || *art || *menu || *inspect || *confirm || *diagnose || *checkState || *simulate != "" || *name != "" || *rotate || *savePath != "" || *media != "" || *bios != "" || *pause || *once) {
 		log.Fatal("run -replace-pin separately with the original -pin")
 	}
@@ -223,7 +240,7 @@ func main() {
 	if *state == "" || *roms == "" {
 		log.Fatal("set -state and -roms")
 	}
-	if !replacing && !inspecting && !*confirm && !*fill && !*playing && !*track {
+	if !recovering && !replacing && !inspecting && !*confirm && !*fill && !*playing && !*track {
 		if err := os.MkdirAll(*state, 0700); err != nil {
 			log.Fatal(err)
 		}
@@ -346,11 +363,19 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	if inspecting || *fill {
+	if inspecting || *fill || recovering {
 		if a.identity.ID == "" || a.identity.Next != "" {
 			log.Fatal("use an enrolled device with no pending rotation")
 		}
 		a.token = a.identity.Token
+		if recovering {
+			count, err := a.recoverInventory(*recoverRevision)
+			if err != nil {
+				log.Fatal(err)
+			}
+			fmt.Printf("Recovered %d verified game folders. Run normal sync to verify the menu.\n", count)
+			return
+		}
 		if *fill {
 			n, err := a.fillMetadata(knulli{})
 			fmt.Printf("Verified metadata updates: %d\n", n)

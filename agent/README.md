@@ -181,3 +181,15 @@ Use the original adapter and directories and include every configured origin. Ea
 KNULLI and Batocera now wait for every assigned game to have at least one matching file in the frontend index before reporting a nonempty revision as applied. A valid but incomplete index defers the revision. A malformed index fails the attempt. A private receipt records the accepted reload by device and revision so later polls, including separate one-shot runs, can retry verification without repeating that reload.
 
 If a revision stays deferred, wait for the frontend to settle, run the menu check and verify platform support. Queue a new revision to request another refresh. An empty assignment still requires successful managed removal and an accepted reload, without confirming disappearance from the index. Indexing cannot prove visibility under a particular filter or successful launch.
+
+## Recover a KNULLI inventory after losing temporary state
+
+If a reboot cleared private state but left installed games intact, revoke the lost enrollment and pair again under the same owner with `-adapter knulli -pause-games -once` and no save sync. Assign the original collection. Stop the agent, leave the handheld idle and use `-check-menu` to inspect the assignment. Confirm that every assigned RetroHarbor folder was previously installed by this owner. Matching bytes alone cannot prove ownership.
+
+Replace 1 with the current assignment revision from Devices. This authorizes normal sync to manage those folders again, including archiving them on removal.
+
+```sh
+./retroharbor-linux-arm64 -adapter knulli -state ./private -roms /userdata/roms -servers https://games.example.org -recover-inventory 1
+```
+
+Recovery requires an absent inventory, a stable nonempty assignment and complete matching folders. It only creates the private inventory. It never downloads games, changes ROMs or saves, reloads the menu or acknowledges deployment. Resume normal sync afterward. Recovery cannot restore credentials, queued saves or cached rules. RAM-backed state still disappears on reboot.
