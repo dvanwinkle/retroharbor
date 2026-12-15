@@ -4,6 +4,7 @@ import (
 	"crypto/x509"
 	"os"
 	"runtime"
+	"strings"
 	"time"
 )
 
@@ -18,13 +19,45 @@ type diagnostic struct {
 	BIOSDirectory    bool
 	ServiceDirectory bool
 	Frontend         string
+	Filesystems      map[string]string
 }
 
 func directory(path string) bool {
 	info, err := os.Lstat(path)
 	return err == nil && info.IsDir()
 }
-func probe(k knulli) diagnostic {
+
+// Report the filesystem behind each fixed directory so operators can pick
+// persistent storage with Unix permissions for -state. Labels replace paths.
+func filesystems(state string) map[string]string {
+	report := map[string]string{"Root": filesystemType("/")}
+	for label, path := range map[string]string{
+		"Userdata": "/userdata",
+		"ROMs":     "/userdata/roms",
+		"Saves":    "/userdata/saves",
+		"BIOS":     "/userdata/bios",
+		"System":   "/userdata/system",
+	} {
+		report[label] = directoryFilesystem(path)
+	}
+	if state != "" {
+		report["State"] = directoryFilesystem(strings.TrimRight(state, "/"))
+	}
+	return report
+}
+
+func directoryFilesystem(path string) string {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return "missing"
+	}
+	if !info.IsDir() {
+		return "not-directory"
+	}
+	return filesystemType(path)
+}
+
+func probe(k knulli, state string) diagnostic {
 	pool, err := x509.SystemCertPool()
 	return diagnostic{
 		OS: runtime.GOOS, Architecture: runtime.GOARCH,
@@ -35,5 +68,6 @@ func probe(k knulli) diagnostic {
 		BIOSDirectory:    directory("/userdata/bios"),
 		ServiceDirectory: directory("/userdata/system/services"),
 		Frontend:         k.status(),
+		Filesystems:      filesystems(state),
 	}
 }

@@ -74,6 +74,8 @@ The experimental batocera adapter shares the KNULLI loopback API checks. Verify 
 
 The Linux ARM64 and AMD64 binaries support `-probe` before enrollment. Run only the matching binary on a test system. For example, on the ARM64 handheld run `./retroharbor-linux-arm64 -probe` once at the menu and again with a game already running. The JSON report includes architecture, presence of standard directories, system CA availability, a coarse clock check and the frontend status category. It does not pair, persist state, enumerate games, change metadata or request a reload. The only HTTP request goes to the device's loopback running-game endpoint.
 
+`Filesystems` names the filesystem behind `/`, `/userdata` and the standard ROM, save, BIOS and system directories under fixed labels, never paths. Add `-state /path/to/candidate` to include an existing candidate state directory as `State`. The probe reads mount information only and never creates or changes the directory. `ext`, `btrfs`, `f2fs` and `xfs` can hold Unix permissions. `exfat`, `vfat`, `ntfs` and `fuse` usually cannot. `tmpfs` and `ramfs` are RAM and lose everything on reboot. `overlay` and `other` need a closer look. A suitable type is a hint only. Still run `-check-state` and the reboot test below.
+
 An idle result depends on an exact API response. Unknown or unreachable results block installation. A directory check does not prove write permission, available space, executable support or persistence. Include the firmware version separately when reporting results. Verify the downloaded binaries with SHA256SUMS before use. Builds are unsigned developer previews.
 
 ### Scarab storage compatibility

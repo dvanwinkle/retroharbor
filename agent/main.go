@@ -291,7 +291,7 @@ func main() {
 		return
 	}
 	if *diagnose {
-		if err := json.NewEncoder(os.Stdout).Encode(probe(knulli{})); err != nil {
+		if err := json.NewEncoder(os.Stdout).Encode(probe(knulli{}, *state)); err != nil {
 			log.Fatal("cannot write report")
 		}
 		return
