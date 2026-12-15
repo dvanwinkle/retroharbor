@@ -74,7 +74,7 @@ func TestNativeMetadata(t *testing.T) {
 				if r.Method == "POST" {
 					posted.Add(1)
 					var patch map[string]string
-					if r.Header.Get("Content-Type") != "application/json" || json.NewDecoder(r.Body).Decode(&patch) != nil || len(patch) != 2 || patch["developer"] != "Studio" || patch["genre"] != "Puzzle" {
+					if r.Header.Get("Content-Type") != "application/json" || json.NewDecoder(r.Body).Decode(&patch) != nil || len(patch) != 3 || patch["players"] != "4" || patch["developer"] != "Studio" || patch["genre"] != "Puzzle" {
 						t.Error("unsafe patch")
 					}
 					return
@@ -90,6 +90,7 @@ func TestNativeMetadata(t *testing.T) {
 				if posted.Load() > 0 && scenario != "ignored post" {
 					fields["developer"] = "Studio"
 					fields["genre"] = "Puzzle"
+					fields["players"] = "4"
 				}
 				if posted.Load() > 0 && scenario == "changed history" {
 					fields["playcount"] = "0"
@@ -106,7 +107,7 @@ func TestNativeMetadata(t *testing.T) {
 				if previewErr == nil || report != (metadataReport{}) {
 					t.Fatal("unsafe preview")
 				}
-			} else if previewErr != nil || report != (metadataReport{GamesChecked: 1, GamesToUpdate: 1, FieldsToFill: 2, PreservedFields: 1}) {
+			} else if previewErr != nil || report != (metadataReport{GamesChecked: 1, GamesToUpdate: 1, FieldsToFill: 3, PreservedFields: 1}) {
 				t.Fatalf("preview %+v %v", report, previewErr)
 			}
 			reads.Store(0)
@@ -117,7 +118,7 @@ func TestNativeMetadata(t *testing.T) {
 			}
 			if scenario == "fill" {
 				report, previewErr = a.checkMetadata(k)
-				if previewErr != nil || report != (metadataReport{GamesChecked: 1, MatchingFields: 2, PreservedFields: 1}) || posted.Load() != 1 {
+				if previewErr != nil || report != (metadataReport{GamesChecked: 1, MatchingFields: 3, PreservedFields: 1}) || posted.Load() != 1 {
 					t.Fatal("incorrect post-fill preview")
 				}
 				if n, err = a.fillMetadata(k); err != nil || n != 0 || posted.Load() != 1 {
@@ -125,5 +126,38 @@ func TestNativeMetadata(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPlayerMetadataPreservesLocalValues(t *testing.T) {
+	for _, tc := range []struct {
+		local, data, want string
+		fail              bool
+	}{
+		{"", `{}`, "", false},
+		{"", `{"players":1}`, "", false},
+		{"1-2", `{"players":4}`, "", false},
+		{"", `{"players":128}`, "128", false},
+		{"", `{"players":129}`, "", true},
+		{"", `{"players":0}`, "", true},
+	} {
+		file := "/games/sample.gb"
+		id := fmt.Sprintf("%x", md5.Sum([]byte(file)))
+		es := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != "GET" {
+				t.Error("unexpected write")
+			}
+			if r.URL.Path == "/runningGame" {
+				w.WriteHeader(201)
+				fmt.Fprint(w, `{"msg":"NO GAME RUNNING"}`)
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]string{"systemName": "gb", "path": file, "id": id, "players": tc.local})
+		}))
+		plan, err := (knulli{endpoint: es.URL}).planMetadata("gb", file, []byte(tc.data))
+		es.Close()
+		if (err != nil) != tc.fail || plan.patch["players"] != tc.want || (tc.local != "" && plan.preserved != 1) {
+			t.Fatalf("%+v %v %v", tc, plan, err)
+		}
 	}
 }

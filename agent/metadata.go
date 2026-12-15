@@ -140,7 +140,10 @@ type metadataPlan struct {
 }
 
 func (k knulli) planMetadata(sys, file string, data []byte) (metadataPlan, error) {
-	var src struct{ Description, Developer, Publisher, Genre string }
+	var src struct {
+		Description, Developer, Publisher, Genre string
+		Players                                  *int
+	}
 	if json.Unmarshal(data, &src) != nil {
 		return metadataPlan{}, errMetadata
 	}
@@ -154,7 +157,17 @@ func (k knulli) planMetadata(sys, file string, data []byte) (metadataPlan, error
 		return metadataPlan{}, err
 	}
 	plan := metadataPlan{route: route, id: id, before: before, patch: map[string]string{}}
-	for field, value := range map[string]string{"desc": src.Description, "developer": src.Developer, "publisher": src.Publisher, "genre": src.Genre} {
+	values := map[string]string{"desc": src.Description, "developer": src.Developer, "publisher": src.Publisher, "genre": src.Genre}
+	if src.Players != nil {
+		if *src.Players < 1 || *src.Players > 128 {
+			return metadataPlan{}, errMetadata
+		}
+		// The server uses 1 when a sidecar omits players. Do not infer solo play.
+		if *src.Players > 1 {
+			values["players"] = fmt.Sprint(*src.Players)
+		}
+	}
+	for field, value := range values {
 		if strings.TrimSpace(value) == "" {
 			continue
 		}

@@ -41,7 +41,7 @@ For replacement, pair and approve the new device, assign the same player and col
 ## Optional transfers
 
 * Use `-game-rate 1048576` to cap game writes to approximately one MiB per second or `-pause-games` to keep control and saves active without applying game changes. An interrupted download resumes on the next pass. The agent continues heartbeat and backup attempts during long transfers.
-* Set `-media` to an existing private directory for immutable JSON and PNG copies under the game ID and checksum. This simulator adapter preserves local edits and leaves EmulationStation metadata untouched. Native KNULLI artwork import still requires hardware verification.
+* Set `-media` to an existing private directory for immutable JSON and PNG copies under the game ID and checksum. PNG copies must pass a full decode, size and dimension checks even when the checksum matches. An invalid existing copy blocks acknowledgment and stays untouched. This adapter preserves local edits and leaves EmulationStation metadata untouched. Native KNULLI artwork import still requires hardware verification.
 * For firmware, provide an existing `-bios` directory and a separate trusted local `-allowlist` JSON file with compatible platform/filename to SHA-256 entries. Only exact matches are eligible. Unsupported entries are skipped. Existing conflicting files stop installation. The destination must support atomic no-replace renames. No firmware or trust list ships with the project.
 
 ## Policy simulator
@@ -116,7 +116,7 @@ Stop the agent and leave the frontend idle. With an approved pairing and a synce
 ./retroharbor-linux-arm64 -check-metadata -state ./private -roms /userdata/roms -servers https://games.example.org
 ```
 
-The JSON counts verified single-file games with assigned JSON sidecars, games that would change and empty fields eligible for filling. For nonblank source descriptions, developers, publishers and genres, it also counts identical fields and differing local values that would be preserved. Zero games checked means no eligible sidecars were inspected. Verification errors stop the preview without printing partial counts. No game names, paths or field values appear in the report. A later fill recomputes the changes.
+The JSON counts verified single-file games with assigned JSON sidecars, games that would change and empty fields eligible for filling. For nonblank source descriptions, developers, publishers, genres and eligible player counts, it also counts identical fields and differing local values that would be preserved. Zero games checked means no eligible sidecars were inspected. Verification errors stop the preview without printing partial counts. No game names, paths or field values appear in the report. A later fill recomputes the changes.
 
 ### Optional native text metadata test
 
@@ -126,7 +126,7 @@ Use a disposable KNULLI installation with a backed-up gamelist, an approved nati
 ./retroharbor-linux-arm64 -adapter knulli -fill-metadata -state ./private -roms /userdata/roms -servers https://games.example.org
 ```
 
-The command checks the assigned game against its managed inventory and file hash, verifies the sidecar checksum, then fills empty description, developer, publisher and genre fields. It skips multi-file games and never sends titles, artwork, ratings, favorites or history. Each update is read back before counting it. Zero updates can mean no eligible fields. On error, inspect the gamelist before retrying. Earlier writes can remain in place. The frontend has no atomic edit lock, and persistence across reboot has not been tested. Normal sync leaves native text untouched.
+The command checks the assigned game against its managed inventory and file hash, verifies the sidecar checksum, then fills empty description, developer, publisher, genre and player count fields. Only counts from 2 through 128 qualify because a missing player count defaults to 1 on the server. Existing ranges are preserved. It skips multi-file games and never sends titles, artwork, ratings, favorites or history. Each update is read back before counting it. Zero updates can mean no eligible fields. On error, inspect the gamelist before retrying. Earlier writes can remain in place. The frontend has no atomic edit lock, and persistence across reboot has not been tested. Normal sync leaves native text untouched.
 
 ### Compare assigned artwork with KNULLI
 

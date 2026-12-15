@@ -83,3 +83,9 @@ Share the field comparison between the read-only KNULLI preview and the optional
 ## 019 · Explain the next offline play limit
 
 Use one evaluation for the simulator and native running-game preview. Report one limiting rule and seconds until reevaluation, with no game identifiers or raw policy. Game eligibility and policy expiry still constrain extensions. Keep missing rules, expired rules and clock uncertainty distinct from a policy block. The preview does not debit usage or enforce the result.
+
+## 020 · Preserve player ranges and validate staged artwork
+
+The [frontend metadata definition](https://github.com/batocera-linux/batocera-emulationstation/blob/master/es-app/src/MetaData.cpp) represents player counts as strings. Fill only empty fields with explicit multiplayer counts. A normalized single player value is indistinguishable from an omitted value. Preserve custom ranges.
+
+Apply the artwork audit's full PNG validation to both newly downloaded and existing media copies. A matching checksum alone cannot establish that the file decodes. The [upstream JSON importer](https://github.com/batocera-linux/batocera-emulationstation/blob/master/es-app/src/services/HttpApi.cpp) skips path fields, so a text metadata patch cannot safely attach staged images. Decision 010 still applies.

@@ -53,7 +53,7 @@ func (a *agent) extras(items []extra) error {
 				return conflict
 			}
 			original, err := root.ReadFile(dest)
-			if err != nil || checksum(original) != item.SHA {
+			if err != nil || checksum(original) != item.SHA || (item.Kind == "png" && !validArtwork(original)) {
 				return conflict
 			}
 			continue
@@ -66,7 +66,7 @@ func (a *agent) extras(items []extra) error {
 		}
 		body, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
 		r.Body.Close()
-		if err != nil || int64(len(body)) > limit || checksum(body) != item.SHA {
+		if err != nil || int64(len(body)) > limit || checksum(body) != item.SHA || (item.Kind == "png" && !validArtwork(body)) {
 			return errors.New("asset verification failed")
 		}
 		if err = a.adapter.idle(); err != nil {

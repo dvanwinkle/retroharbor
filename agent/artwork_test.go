@@ -120,3 +120,37 @@ func TestArtworkAudit(t *testing.T) {
 		})
 	}
 }
+
+func TestMediaSyncRejectsCorruptPNGWithMatchingHash(t *testing.T) {
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewGray(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	for _, valid := range []bool{false, true} {
+		data := buf.Bytes()
+		if !valid {
+			data = data[:len(data)-5]
+		}
+		a, _ := testAgent(t, func(w http.ResponseWriter, r *http.Request) { w.Write(data) })
+		a.media = a.roms
+		item := extra{ID: randomKey()[:32], Game: randomKey(), Kind: "png", SHA: checksum(data)}
+		name := filepath.Join(item.Game, item.SHA, "game.png")
+		if err := a.extras([]extra{item}); (err == nil) != valid {
+			t.Fatalf("valid=%v %v", valid, err)
+		}
+		if !valid {
+			if _, err := a.media.Lstat(name); !os.IsNotExist(err) {
+				t.Fatal("published broken PNG")
+			}
+			if err := a.media.WriteFile(name, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := a.extras([]extra{item}); (err == nil) != valid {
+			t.Fatalf("existing valid=%v %v", valid, err)
+		}
+		if got, err := a.media.ReadFile(name); err != nil || !bytes.Equal(got, data) {
+			t.Fatal("changed existing data")
+		}
+	}
+}
