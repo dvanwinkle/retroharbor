@@ -28,7 +28,7 @@ To simulate a running game, create a file called running in the state directory.
 
 Copy the ARM64 binary to a private executable location on persistent storage. First validate the OS release, mount options, CA bundle, permission bits, case sensitivity and free space. Use `-adapter knulli` only with a test copy of the ROM tree. It expects local EmulationStation on loopback port 1234, GET /runningGame returning HTTP 201 with msg NO GAME RUNNING when idle, and GET /reloadgames returning 200. Other status responses defer or fail the operation. These assumptions come from [upstream Batocera code](https://github.com/batocera-linux/batocera-emulationstation/blob/master/es-app/src/services/HttpServerThread.cpp). Idle and running status were checked on one H700. Reload remains unverified. No startup service is installed. Do not enable unattended installation on a real library yet.
 
-Hardware checklist for #7: verify architecture and persistence across boot, run while playing and confirm no installation, test an idle multi-disc install and frontend reload, verify favorite/history retention, interrupt a transfer, revoke and confirm denial, then archive managed games while checking unrelated checksums. Record the exact firmware build and redacted results.
+Hardware checklist for #7: verify architecture and persistence across boot, run while playing and confirm no installation, test an idle multi-disc install and frontend reload, verify favorite/history retention, interrupt a transfer, revoke and confirm denial, then archive managed games while checking unrelated checksums. Record the exact firmware build and redacted results. [docs/KNULLI_TEST.md](../docs/KNULLI_TEST.md) orders these steps with stop points.
 
 ## Save protection preview
 
