@@ -295,5 +295,8 @@ func (a *agent) apply(m manifest) error {
 	if err = a.extras(m.Assets); err != nil {
 		return err
 	}
+	if k, ok := a.adapter.(knulli); ok {
+		return a.refreshNative(k, m.Revision, desired)
+	}
 	return a.adapter.reload()
 }

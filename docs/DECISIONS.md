@@ -63,3 +63,7 @@ Explicit foreground observation uses two matching frontend samples per interval 
 ## 014 · Explicit proxy key replacement
 
 Pin changes require the original digest and a separately trusted replacement. Check the private identity and destination binding first, then validate every supplied HTTPS origin using the replacement pin before atomically updating the identity. Preserve device credentials, inventory and policy. Do not automatically adopt a key from the network or follow redirects. Require any pending device token rotation to finish before this operation.
+
+## 015 · Require index evidence for native deployment
+
+Extend decision 008 to use the index check during normal KNULLI and Batocera sync. The reload endpoint queues work. Store its acceptance separately from the server acknowledgment and recheck the index on subsequent polls until every desired bundle is represented. Reuse hashes verified in the current reconciliation. A new revision requests a new reload. If the process stops after a reload and before saving the receipt, a retry may request another reload. Removal-only revisions retain the previous acknowledgment semantics.

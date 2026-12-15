@@ -5,12 +5,14 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"path"
 	"path/filepath"
 	"regexp"
 )
 
 var systemName = regexp.MustCompile(`^[A-Za-z0-9_+-]{1,80}$`)
+var errIndexPending = errors.New("waiting for the frontend to index assigned games")
 var errIndex = errors.New("cannot verify frontend game index")
 
 type menuReport struct {
@@ -33,20 +35,28 @@ func (a *agent) checkMenu(k knulli) (menuReport, error) {
 	if err != nil {
 		return menuReport{}, err
 	}
+	return a.indexReport(k, m.Revision, bundles, true)
+}
+
+// Native sync already verifies each bundle during reconciliation. The
+// independent diagnostic must verify it again before trusting the index.
+func (a *agent) indexReport(k knulli, revision int64, bundles inventory, verify bool) (menuReport, error) {
 	root, err := filepath.Abs(a.roms.Name())
 	if err != nil {
 		return menuReport{}, errIndex
 	}
-	r := menuReport{Revision: m.Revision, Games: len(bundles)}
+	r := menuReport{Revision: revision, Games: len(bundles)}
 	targets := map[string]map[string]string{}
 	for id, b := range bundles {
 		sys := path.Dir(b.Target)
 		if !systemName.MatchString(sys) {
 			return menuReport{}, errIndex
 		}
-		fi, err := a.roms.Lstat(sys)
-		if err != nil || !fi.IsDir() || a.check(b.Target, b) != nil {
-			continue
+		if verify {
+			fi, err := a.roms.Lstat(sys)
+			if err != nil || !fi.IsDir() || a.check(b.Target, b) != nil {
+				continue
+			}
 		}
 		r.Verified++
 		if targets[sys] == nil {
@@ -98,6 +108,48 @@ func (k knulli) matchIndex(sys string, want map[string]string, found map[string]
 	}
 	if _, err := dec.Token(); err != io.EOF || body.N == 0 {
 		return errIndex
+	}
+	return nil
+}
+
+// A reload request is asynchronous. Retry the read on the next poll rather
+// than repeatedly interrupting the menu when an entry never appears.
+func (a *agent) refreshNative(k knulli, revision int64, desired inventory) error {
+	if revision <= 0 {
+		return errIndex
+	}
+	receipt := filepath.Join(a.state, "native-refresh.json")
+	var accepted struct {
+		Device   string
+		Revision int64
+	}
+	raw, err := os.ReadFile(receipt)
+	if err == nil {
+		if json.Unmarshal(raw, &accepted) != nil {
+			return errors.New("invalid native refresh receipt")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if accepted.Device != a.identity.ID || accepted.Revision != revision {
+		if err := k.reload(); err != nil {
+			return err
+		}
+		accepted.Device = a.identity.ID
+		accepted.Revision = revision
+		if err := save(receipt, accepted); err != nil {
+			return err
+		}
+	}
+	if len(desired) == 0 {
+		return nil
+	}
+	report, err := a.indexReport(k, revision, desired, false)
+	if err != nil {
+		return err
+	}
+	if !report.Passed {
+		return errIndexPending
 	}
 	return nil
 }

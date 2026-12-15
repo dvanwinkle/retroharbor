@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -84,5 +85,33 @@ func TestMenuInspection(t *testing.T) {
 	}
 	if b, err := os.ReadFile(file); err != nil || string(b) != "edited" {
 		t.Fatal("changed local game")
+	}
+}
+
+func TestNativeRefreshReceipt(t *testing.T) {
+	var reloads atomic.Int32
+	es := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/runningGame":
+			w.WriteHeader(201)
+			fmt.Fprint(w, `{"msg":"NO GAME RUNNING"}`)
+		case "/reloadgames":
+			reloads.Add(1)
+		default:
+			t.Error("unexpected request for empty assignment")
+		}
+	}))
+	defer es.Close()
+	k := knulli{endpoint: es.URL}
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		id   string
+		rev  int64
+		want int32
+	}{{"first", 1, 1}, {"first", 1, 1}, {"first", 2, 2}, {"second", 2, 3}} {
+		a := agent{state: dir, identity: identity{ID: tc.id}}
+		if err := a.refreshNative(k, tc.rev, inventory{}); err != nil || reloads.Load() != tc.want {
+			t.Fatalf("reloads %d err %v", reloads.Load(), err)
+		}
 	}
 }

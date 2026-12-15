@@ -175,3 +175,9 @@ Certificate renewal with the same public key needs no pin change. If the proxy k
 ```
 
 Use the original adapter and directories and include every configured origin. Each must answer the anonymous health check with a trusted HTTPS chain, valid hostname and matching new key. The command sends no device credentials and exits without syncing. If any check fails, the stored key stays unchanged. On success restart normal sync without either pin flag. An anonymous health response cannot establish server ownership. Keep the independent key verification step.
+
+### Native sync acknowledgment
+
+KNULLI and Batocera now wait for every assigned game to have at least one matching file in the frontend index before reporting a nonempty revision as applied. A valid but incomplete index defers the revision. A malformed index fails the attempt. A private receipt records the accepted reload by device and revision so later polls, including separate one-shot runs, can retry verification without repeating that reload.
+
+If a revision stays deferred, wait for the frontend to settle, run the menu check and verify platform support. Queue a new revision to request another refresh. An empty assignment still requires successful managed removal and an accepted reload, without confirming disappearance from the index. Indexing cannot prove visibility under a particular filter or successful launch.

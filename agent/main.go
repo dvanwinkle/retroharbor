@@ -143,7 +143,7 @@ func (a *agent) tick() error {
 		return err
 	}
 	if err = a.reconcile(m); err != nil {
-		if errors.Is(err, errBusy) {
+		if errors.Is(err, errBusy) || errors.Is(err, errIndexPending) {
 			return report("deferred")
 		}
 		_ = report("failed")

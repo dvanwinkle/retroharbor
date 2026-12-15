@@ -236,7 +236,7 @@ func TestRestoreCopy(t *testing.T) {
 // check and the frontend refresh. The next poll must reuse verified files.
 func TestKnulliLateLaunch(t *testing.T) {
 	f := sample()
-	var downloads, checks, reloads atomic.Int32
+	var downloads, checks, reloads, indexReads atomic.Int32
 	reports := make(chan string, 8)
 	a, _ := testAgent(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -273,6 +273,18 @@ func TestKnulliLateLaunch(t *testing.T) {
 			}
 			w.WriteHeader(201)
 			fmt.Fprint(w, `{"msg":"NO GAME RUNNING"}`)
+		case "/systems/gb/games":
+			if reloads.Load() != 2 {
+				t.Error("read index before accepted refresh")
+			}
+			switch indexReads.Add(1) {
+			case 1:
+				fmt.Fprint(w, "[]")
+			case 2:
+				fmt.Fprint(w, "invalid")
+			default:
+				json.NewEncoder(w).Encode([]map[string]string{{"systemName": "gb", "path": filepath.Join(a.roms.Name(), "gb", "RetroHarbor-"+f.Game, "Moon.gb")}})
+			}
 		case "/reloadgames":
 			if reloads.Add(1) == 1 {
 				w.WriteHeader(503)
@@ -289,9 +301,11 @@ func TestKnulliLateLaunch(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.adapter = knulli{endpoint: es.URL}
-	for i, want := range []string{"deferred", "failed", "applied"} {
+	for i, want := range []string{"deferred", "failed", "deferred", "failed", "applied"} {
+		// Each poll starts fresh like a separate -once invocation.
+		a = &agent{state: a.state, roms: a.roms, adapter: a.adapter, connection: a.connection, identity: a.identity}
 		err := a.tick()
-		if (err != nil) != (want == "failed") || len(reports) != 2 || <-reports != "downloading" || <-reports != want || downloads.Load() != 1 || int(reloads.Load()) != i {
+		if (err != nil) != (want == "failed") || len(reports) != 2 || <-reports != "downloading" || <-reports != want || downloads.Load() != 1 || int(reloads.Load()) != min(i, 2) {
 			t.Fatalf("expected %s, err=%v downloads=%d reloads=%d", want, err, downloads.Load(), reloads.Load())
 		}
 	}

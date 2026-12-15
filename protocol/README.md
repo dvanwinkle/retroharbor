@@ -9,7 +9,7 @@ All paths are below /api/v1/agent. Send JSON without browser cookies or Origin. 
 * POST enroll takes name, code and a device-generated 256-bit random token in lowercase hex. The server stores a digest and returns id. Subsequent requests require Authorization Bearer with this token. Only heartbeat is available until approval. POST rotate replaces the token. The agent journals the candidate before rotation so an interrupted response is recoverable.
 * POST heartbeat accepts version and free bytes, returning id, state, revision and applied. The browser considers a device offline after 90 seconds.
 * GET manifest supports If-None-Match and returns revision and files. Each file carries an opaque id, relative path, game, size and SHA-256. GET files/{id} requires current assignment and supports a single byte range with explicit start. Reassignment invalidates prior file IDs. Hash verification is mandatory.
-* POST report takes revision and status (downloading, deferred, failed or applied). Only the current revision can transition. Duplicate acknowledgements are harmless. The simulator reports applied after verified installation and frontend refresh. Commands never contain shell code.
+* POST report takes revision and status (downloading, deferred, failed or applied). Only the current revision can transition. Duplicate acknowledgements are harmless. The simulator reports applied after verified installation and frontend refresh. For a nonempty assignment the KNULLI and Batocera agents also wait for an index match per game. Deferred can indicate a busy frontend or incomplete indexing. Commands never contain shell code.
 
 ### Versioned saves
 
