@@ -217,3 +217,9 @@ A private directory in RAM can pass `-check-state` and still lose pairing on reb
 Keep the printed code somewhere separate. After a normal reboot, repeat the command with the code in place of `start`. The agent never initiates a reboot or connects to a server during this test. The first step writes one 64-byte marker named `.retroharbor-reboot-` followed by the first 16 characters of the code. Verification is read-only. A missing or changed marker, unsafe permissions or the same Linux boot fails verification. Leave pairing until the test succeeds and you have checked share exclusions.
 
 A pass demonstrates one boot change only. Start a fresh test for each new check. You can remove the matching marker manually afterward.
+
+### Inventory conflicts
+
+The agent checks the entire private inventory before syncing, including entries for games removed from the assignment. It rejects linked inventory files, empty game entries, inconsistent file paths or game IDs, unexpected destination names and invalid or shared staging paths. Native metadata, play checks and legacy binding use the same validation.
+
+If a conflict appears, stop the agent and preserve the state directory and game folders for inspection. Check the original storage mount and compare the inventory with a trusted backup before retrying. The recovery command cannot overwrite an existing inventory.

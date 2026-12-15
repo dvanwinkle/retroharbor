@@ -9,7 +9,6 @@ import (
 	"io"
 	"maps"
 	"net/http"
-	"os"
 	"path"
 	"path/filepath"
 	"strings"
@@ -39,9 +38,8 @@ func (a *agent) visitSidecars(k knulli, kind string, limit int64, visit func(str
 	if err != nil {
 		return 0, errMetadata
 	}
-	raw, err := os.ReadFile(filepath.Join(a.state, "inventory.json"))
-	var inv inventory
-	if err != nil || json.Unmarshal(raw, &inv) != nil || inv == nil {
+	inv, err := readInventory(filepath.Join(a.state, "inventory.json"))
+	if err != nil {
 		return 0, conflict
 	}
 	count := 0

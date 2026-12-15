@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
@@ -53,26 +52,15 @@ func (a *agent) bindDestination(mode string, confirm bool) error {
 }
 
 func (a *agent) verifyOriginalInventory(journal string) error {
-	info, err := os.Lstat(journal)
+	managed, err := readInventory(journal)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	if err != nil || !info.Mode().IsRegular() {
-		return conflict
-	}
-	data, err := os.ReadFile(journal)
 	if err != nil {
 		return err
 	}
-	var managed inventory
-	if json.Unmarshal(data, &managed) != nil || managed == nil {
-		return conflict
-	}
-	for id, b := range managed {
+	for _, b := range managed {
 		platform := path.Dir(b.Target)
-		if !shaRE.MatchString(id) || !fs.ValidPath(b.Target) || path.Dir(platform) != "." || platform == "." || path.Base(b.Target) != "RetroHarbor-"+id || len(b.Files) == 0 {
-			return conflict
-		}
 		fi, err := a.roms.Lstat(platform)
 		if err != nil || !fi.IsDir() || a.check(b.Target, b) != nil {
 			return conflict

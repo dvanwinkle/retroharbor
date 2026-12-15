@@ -3,7 +3,6 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -37,19 +36,26 @@ var idRE = regexp.MustCompile("^[a-f0-9]{32}$")
 var shaRE = regexp.MustCompile("^[a-f0-9]{64}$")
 var conflict = errors.New("unmanaged or modified content, inspect device storage")
 
+func artifactPath(f artifact) (string, string, error) {
+	if !idRE.MatchString(f.ID) || !shaRE.MatchString(f.Game) || !shaRE.MatchString(f.SHA) || !fs.ValidPath(f.Path) || strings.ContainsAny(f.Path, "\\:\x00") || f.Size < 0 || f.Size > 1<<44 {
+		return "", "", errors.New("invalid manifest")
+	}
+	system, rel, ok := strings.Cut(f.Path, "/")
+	if !ok {
+		system = "other"
+		rel = f.Path
+	}
+	if strings.HasPrefix(system, ".") || rel == "." {
+		return "", "", conflict
+	}
+	return system, rel, nil
+}
 func groups(m manifest) (inventory, error) {
 	result := inventory{}
 	for _, f := range m.Files {
-		if !idRE.MatchString(f.ID) || !shaRE.MatchString(f.Game) || !shaRE.MatchString(f.SHA) || !fs.ValidPath(f.Path) || strings.ContainsAny(f.Path, "\\:\x00") || f.Size < 0 || f.Size > 1<<44 {
-			return nil, errors.New("invalid manifest")
-		}
-		system, rel, ok := strings.Cut(f.Path, "/")
-		if !ok {
-			system = "other"
-			rel = f.Path
-		}
-		if strings.HasPrefix(system, ".") || rel == "." {
-			return nil, conflict
+		system, rel, err := artifactPath(f)
+		if err != nil {
+			return nil, err
 		}
 		b, exists := result[f.Game]
 		if !exists {
@@ -58,7 +64,7 @@ func groups(m manifest) (inventory, error) {
 		if path.Dir(b.Target) != system {
 			return nil, conflict
 		}
-		if _, ok = b.Files[rel]; ok {
+		if _, ok := b.Files[rel]; ok {
 			return nil, conflict
 		}
 		b.Files[rel] = f
@@ -196,13 +202,10 @@ func (a *agent) apply(m manifest) error {
 		return err
 	}
 	db := filepath.Join(a.state, "inventory.json")
-	managed := inventory{}
-	data, err := os.ReadFile(db)
-	if err == nil {
-		if err = json.Unmarshal(data, &managed); err != nil || managed == nil {
-			return conflict
-		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
+	managed, err := readInventory(db)
+	if errors.Is(err, fs.ErrNotExist) {
+		managed = inventory{}
+	} else if err != nil {
 		return err
 	}
 	if _, native := a.adapter.(knulli); native {

@@ -6,7 +6,6 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
-	"os"
 	"path/filepath"
 	"time"
 )
@@ -84,12 +83,11 @@ func (a *agent) verifyRunning(k knulli, current runningGame) (string, error) {
 	if err != nil {
 		return "", errRunning
 	}
-	raw, err := os.ReadFile(filepath.Join(a.state, "inventory.json"))
+	inv, err := readInventory(filepath.Join(a.state, "inventory.json"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", nil
 	}
-	var inv inventory
-	if err != nil || json.Unmarshal(raw, &inv) != nil || inv == nil {
+	if err != nil {
 		return "", errRunning
 	}
 	for id, b := range inv {

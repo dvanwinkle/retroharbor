@@ -89,3 +89,7 @@ Use one evaluation for the simulator and native running-game preview. Report one
 The [frontend metadata definition](https://github.com/batocera-linux/batocera-emulationstation/blob/master/es-app/src/MetaData.cpp) represents player counts as strings. Fill only empty fields with explicit multiplayer counts. A normalized single player value is indistinguishable from an omitted value. Preserve custom ranges.
 
 Apply the artwork audit's full PNG validation to both newly downloaded and existing media copies. A matching checksum alone cannot establish that the file decodes. The [upstream JSON importer](https://github.com/batocera-linux/batocera-emulationstation/blob/master/es-app/src/services/HttpApi.cpp) skips path fields, so a text metadata patch cannot safely attach staged images. Decision 010 still applies.
+
+## 021 · Validate the full inventory before reconciliation
+
+Removed games have no current assignment entry to constrain which folder gets archived. Verify each recorded target and relative file path against the same artifact mapping used for incoming manifests, require unique staging paths and reject linked journals before processing any entry. Keep the existing content verification before moving directories. Structural validation cannot establish provenance, so private storage and trusted backups remain necessary.
