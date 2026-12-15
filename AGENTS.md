@@ -1,6 +1,6 @@
 # RetroHarbor engineering contract
 
-Read docs/PRODUCT_BRIEF.md for scope and milestone acceptance. RetroNest was the original name. Keep the supplied brief intact. Update decisions, README, tests and GitHub issues alongside behavior. Ship small working increments on main. Never claim untested hardware, connectivity or child protections.
+Read docs/PRODUCT_BRIEF.md for scope and milestone acceptance and docs/HANDOFF.md for current status. RetroNest was the original name. Keep the supplied brief intact. Update decisions, README, tests and GitHub issues alongside behavior. Ship small working increments on main. Never claim untested hardware, connectivity or child protections.
 
 * Keep one offline-capable server container with SQLite WAL, migrations and durable work. Maintain clear server, web, agent and protocol boundaries. Version API and protocol changes. Document deviations in ADRs.
 * Use stable IDs, verified hashes, transactional updates, bounded retries and explicit failures. Never delete originals, unmanaged files, save versions or user metadata automatically. Validate paths without following links. Require explicit, audited destructive actions.
