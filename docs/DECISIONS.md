@@ -59,3 +59,7 @@ A desktop simulator can create platform folders on an empty volume. On a handhel
 ## 013 · Observe one session independently of enforcement
 
 Explicit foreground observation uses two matching frontend samples per interval and the existing private usage file. Persist completed intervals only, split at UTC midnight and reject gaps over ten seconds or inconsistent clocks. Restarting the observer starts a new interval. Policy synchronization later sends cumulative daily counts so repeated receipts cannot double-charge a day. The simulator shares date splitting but still reserves intervals in advance. A sampled running game does not establish active input or enforce a limit.
+
+## 014 · Explicit proxy key replacement
+
+Pin changes require the original digest and a separately trusted replacement. Check the private identity and destination binding first, then validate every supplied HTTPS origin using the replacement pin before atomically updating the identity. Preserve device credentials, inventory and policy. Do not automatically adopt a key from the network or follow redirects. Require any pending device token rotation to finish before this operation.

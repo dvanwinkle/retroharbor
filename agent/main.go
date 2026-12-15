@@ -177,7 +177,17 @@ func main() {
 	fill := flag.Bool("fill-metadata", false, "fill missing KNULLI description, developer, publisher and genre once")
 	playing := flag.Bool("check-playing", false, "verify a running managed KNULLI game and preview cached rules offline")
 	track := flag.Bool("track-play", false, "record one active KNULLI session locally until exit or game change")
+	replacement := flag.String("replace-pin", "", "verified new proxy public key digest. Requires the old -pin")
 	flag.Parse()
+	replacing := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "replace-pin" {
+			replacing = true
+		}
+	})
+	if replacing && (*pin == "" || *replacement == "" || *track || *playing || *fill || *art || *menu || *inspect || *confirm || *diagnose || *checkState || *simulate != "" || *name != "" || *rotate || *savePath != "" || *media != "" || *bios != "" || *pause || *once) {
+		log.Fatal("run -replace-pin separately with the original -pin")
+	}
 	if *track && *playing {
 		log.Fatal("choose one play operation")
 	}
@@ -213,7 +223,7 @@ func main() {
 	if *state == "" || *roms == "" {
 		log.Fatal("set -state and -roms")
 	}
-	if !inspecting && !*confirm && !*fill && !*playing && !*track {
+	if !replacing && !inspecting && !*confirm && !*fill && !*playing && !*track {
 		if err := os.MkdirAll(*state, 0700); err != nil {
 			log.Fatal(err)
 		}
@@ -303,6 +313,13 @@ func main() {
 			fmt.Println("Original ROM directory and adapter bound locally")
 			return
 		}
+	}
+	if replacing {
+		if err := a.replacePin(strings.Split(*origins, ","), *pin, *replacement, nil); err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println("Proxy key updated. Restart normal sync without pin flags.")
+		return
 	}
 	if *playing || *track {
 		if a.identity.ID == "" {

@@ -165,3 +165,13 @@ For a supervised test with a paired native device, sync a player policy first. S
 After verifying the active game, the observer samples the local frontend every five seconds. It saves daily totals locally while the same game remains active, including time beyond configured limits. It exits on game change, exit, sample failure, unreliable clock or policy expiry. Resume normal sync to report daily seconds through the existing policy acknowledgment. No game name or filename is added to the report.
 
 This estimates running time, including pauses. It can miss short sessions, the final partial interval and time before verification. It cannot distinguish an immediate restart of the same game between samples. No tracking runs by default. This command neither blocks play nor stops an emulator. Physical testing remains pending.
+
+### Replace a rotated proxy key without pairing again
+
+Certificate renewal with the same public key needs no pin change. If the proxy key changes, stop the agent. Obtain both SHA-256 public key digests from trusted administrator records or certificate files on the proxy host using the command above. Never accept a new pin solely from a failed connection. Verify the origins still belong to the same RetroHarbor deployment.
+
+```sh
+./retroharbor-linux-arm64 -adapter knulli -state ./private -roms /userdata/roms -servers https://games.example.org -pin "$OLD_PIN" -replace-pin "$NEW_PIN"
+```
+
+Use the original adapter and directories and include every configured origin. Each must answer the anonymous health check with a trusted HTTPS chain, valid hostname and matching new key. The command sends no device credentials and exits without syncing. If any check fails, the stored key stays unchanged. On success restart normal sync without either pin flag. An anonymous health response cannot establish server ownership. Keep the independent key verification step.
