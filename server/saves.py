@@ -141,9 +141,17 @@ def register(private: APIRouter, api: APIRouter, db: Engine) -> None:
     @api.post("/agent/restores/{key}/ack")
     def acknowledge(key: str, req: Request) -> dict[str, bool]:
         with db.begin() as c:
+            c.exec_driver_sql("begin immediate")
             d = authorize(c, req)
             if not c.exec_driver_sql(
-                "update restores set state='copied' where id=? and device=? returning id",
+                """update restores set state='copied' where id=? and device=?
+                and exists (
+                    select 1 from saves s
+                    join devices source on source.id=s.device
+                    join devices target on target.id=restores.device
+                    join desired g on g.device=target.id and g.game=s.game
+                    where s.id=restores.version and source.person is target.person
+                ) returning id""",
                 (key, d.id),
             ).first():
                 raise HTTPException(404, "Unknown restore")

@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -209,31 +210,67 @@ func (a *agent) restore() error {
 	return nil
 }
 func (a *agent) copyVersion(job snapshot) error {
+	if !shaRE.MatchString(job.SHA) || !idRE.MatchString(job.ID) || !shaRE.MatchString(job.Game) || !saveName.MatchString(job.Name) {
+		return conflict
+	}
+	dir := path.Join("RetroHarbor-Restores", job.Game, job.ID)
+	dest := path.Join(dir, job.Name)
+	// A lost receipt must not force a second download or overwrite a local edit.
+	if ok, err := a.restoredCopy(dest, job.SHA); err != nil || ok {
+		return err
+	}
 	r, err := a.request("restores/"+job.ID, nil, 0)
 	if err != nil {
 		return err
 	}
 	defer r.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(r.Body, maxSave+1))
-	if err != nil || len(data) > maxSave || checksum(data) != job.SHA {
+	if err != nil || len(data) == 0 || len(data) > maxSave || checksum(data) != job.SHA {
 		return errors.New("restore failed verification")
 	}
-	dir := path.Join("RetroHarbor-Restores", job.Game, job.ID)
+	if err = a.adapter.idle(); err != nil {
+		return err
+	}
 	if err = directories(a.saves, dir); err != nil {
 		return err
 	}
-	dest := path.Join(dir, job.Name)
-	if info, err := a.saves.Lstat(dest); err == nil {
-		if !info.Mode().IsRegular() || info.Size() != int64(len(data)) {
-			return conflict
-		}
-		prior, err := a.saves.ReadFile(dest)
-		if err != nil || checksum(prior) != job.SHA {
-			return conflict
-		}
-		return nil
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
 	return publishCopy(a.saves, dest, data, job.SHA)
+}
+
+func (a *agent) restoredCopy(dest, sha string) (bool, error) {
+	current := ""
+	for _, part := range strings.Split(dest, "/") {
+		current = path.Join(current, part)
+		info, err := a.saves.Lstat(current)
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if current != dest {
+			if !info.IsDir() {
+				return false, conflict
+			}
+			continue
+		}
+		if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxSave || info.Sys().(*syscall.Stat_t).Nlink != 1 {
+			return false, conflict
+		}
+		f, err := a.saves.OpenFile(dest, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			return false, conflict
+		}
+		defer f.Close()
+		opened, err := f.Stat()
+		if err != nil || !os.SameFile(info, opened) {
+			return false, conflict
+		}
+		data, err := io.ReadAll(io.LimitReader(f, maxSave+1))
+		if err != nil || int64(len(data)) != info.Size() || checksum(data) != sha {
+			return false, conflict
+		}
+		return true, nil
+	}
+	return false, conflict
 }

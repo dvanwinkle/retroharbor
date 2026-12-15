@@ -239,3 +239,7 @@ A pass demonstrates one boot change only. Start a fresh test for each new check.
 The agent checks the entire private inventory before syncing, including entries for games removed from the assignment. It rejects linked inventory files, empty game entries, inconsistent file paths or game IDs, unexpected destination names and invalid or shared staging paths. Native metadata, play checks and legacy binding use the same validation.
 
 If a conflict appears, stop the agent and preserve the state directory and game folders for inspection. Check the original storage mount and compare the inventory with a trusted backup before retrying. The recovery command cannot overwrite an existing inventory.
+
+### Restore retries during play or network loss
+
+The agent checks for an idle frontend again after downloading a restore. If a game started during the transfer, the agent defers writing the copy. If confirmation fails after publication, the next attempt checks the existing copy against the requested SHA-256 and retries confirmation without another download. A changed or linked copy blocks confirmation. Preserve any local edits and request a separate restore copy if needed.

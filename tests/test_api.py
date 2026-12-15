@@ -330,11 +330,20 @@ def test_device_lifecycle(folder, monkeypatch):
                 (game,),
             )
         assert c.post(f"/api/v1/saves/{snapshot}/restore/different").status_code == 403
+        restore_url = f"/api/v1/saves/{snapshot}/restore/{key}"
+        first = c.post(restore_url).json()["id"]
+        for _ in range(2):
+            assert c.post(agent + f"restores/{first}/ack", headers=auth).is_success
+        pending = c.post(restore_url).json()["id"]
         rom.unlink()
         rom.symlink_to(folder.parents[1] / "data/app.db")
         assert c.get(target, headers=auth).status_code == 409
         assert c.post(device + "assign", json={"collection": None}).is_success
         assert c.get(target, headers=auth).status_code == 404
+        assert (
+            c.post(agent + f"restores/{pending}/ack", headers=auth).status_code == 404
+        )
+        assert c.get("/api/v1/saves").json()["restores"][0]["state"] == "queued"
         assert (
             c.post(
                 agent + "report",

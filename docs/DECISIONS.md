@@ -105,3 +105,7 @@ A platform save folder can contain unrelated games and multiple versions with id
 ## 024 · Check flat save mappings offline before upload
 
 Share the mapping and file stability checks with native capture. The explicit diagnostic additionally verifies the installed bundle against the inventory while the frontend is idle. Keep this potentially expensive hash check out of the recurring backup loop. Report aggregate readiness only and exit before creating a server connection. No queue or restore changes are needed to test a mapping.
+
+## 025 · Revalidate restores at publication and confirmation
+
+A transfer can outlast an idle check. Recheck before creating the restore directory and publishing the copy. On retry, verify any existing regular copy under the request-specific directory before fetching bytes. Require the target device to remain authorized, assigned the game and associated with the same player as the source when recording confirmation. Keep confirmation idempotent while eligible. These checks do not lock the emulator or activate restored saves.
