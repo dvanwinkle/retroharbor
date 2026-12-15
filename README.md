@@ -13,7 +13,7 @@ python3 scripts/demo.py library
 docker compose -f deploy/compose.yaml up --build -d
 ```
 
-Open [localhost on port 8000](http://localhost:8000) on the same machine. Create an administrator with a password of at least 12 characters. Choose **Scan library**, select game cards, name the collection and choose **Create collection**. Use the collection filter to return to it. Filter by file status to find missing games and duplicates. The browser shows 40 games per page. The sample files are plain text and cannot be played.
+Open [localhost on port 8000](http://localhost:8000) on the same machine. Create an administrator with a password of at least 12 characters. Choose **Scan library**, tick game cards, choose **Add to collection**, name the collection and choose **Create collection**. Open a card for its details. Use the collection filter to return to a collection, rename it or remove selected games from it. Add selected games to an existing collection from the same dialog. Use the status chips to find missing games and duplicates. The sidebar, or the tab bar on a phone, switches between Library, Requests, Family, Devices, Backups and Settings. The browser shows 40 games per page. The sample files are plain text and cannot be played.
 
 To start with your own files instead, skip the sample command and set **LIBRARY_PATH** to an existing absolute directory before starting Compose. Grant read and directory traversal access to UID 10001. The mount is read-only. Use only content you have permission to manage. The top folder names identify platforms. To customize names, set **PLATFORMS** to a JSON object such as `{"gb":"Game Boy","sfc":"Super Nintendo"}` before the first scan. Files directly under the root use Other.
 
@@ -21,7 +21,7 @@ Stop with `docker compose -f deploy/compose.yaml down`. Keep the state volume. B
 
 ## Scope and safety
 
-Scans recurse, skip links and hash supported files with SHA-256. Unchanged files reuse a stat-based cache. Identical bytes on the same platform share a card. Changed content or a changed platform name creates a new identity. Missing games retain memberships. An empty scan after a populated import fails closed. Archives are opaque. See [formats](server/library.py). UTF-8 M3U playlists and CUE sheets can group discs and tracks. Use relative paths without parent segments, at most 128 entries and 128 KiB per descriptor. Missing tracks or invalid descriptors abort the scan and preserve the prior snapshot. Standalone BIN, IMG, WAV and FLAC files are indexed as potential tracks only. Canonical metadata and editing existing collections are pending. The current grid uses generated art.
+Scans recurse, skip links and hash supported files with SHA-256. Unchanged files reuse a stat-based cache. Identical bytes on the same platform share a card. Changed content or a changed platform name creates a new identity. Missing games retain memberships. An empty scan after a populated import fails closed. Archives are opaque. See [formats](server/library.py). UTF-8 M3U playlists and CUE sheets can group discs and tracks. Use relative paths without parent segments, at most 128 entries and 128 KiB per descriptor. Missing tracks or invalid descriptors abort the scan and preserve the prior snapshot. Standalone BIN, IMG, WAV and FLAC files are indexed as potential tracks only. Canonical metadata and collection ordering are pending. Collection edits reach a device when you reassign it. The current grid uses generated art.
 
 Use a single process. No telemetry, external database or metadata account is required. Keep setup on a trusted loopback host. Any local user with access before setup could claim the administrator account. No password reset is available yet.
 
@@ -35,7 +35,7 @@ See [contributing](CONTRIBUTING.md), [decisions](docs/DECISIONS.md), [security](
 
 ### Library and remote setup
 
-Open **Library settings** after scanning to map platform labels. This changes grouping in filters without changing game identities. Collection membership survives edits. Scan failures name the offending descriptor and missing reference where available. The web UI requests 40 games per page. Install from a compatible browser on localhost or HTTPS. Only the reconnect page is stored offline. Account responses and library data stay out of the service worker cache.
+Open **Settings** after scanning to map platform labels. This changes grouping in filters without changing game identities. Collection membership survives edits. Scan failures name the offending descriptor and missing reference where available. The web UI requests 40 games per page. Install from a compatible browser on localhost or HTTPS. Only the reconnect page is stored offline. Account responses and library data stay out of the service worker cache.
 
 For a same-host Caddy proxy, point a domain you control at the proxy, arrange HTTPS reachability, and use a site block like this with your own domain.
 
@@ -48,7 +48,7 @@ games.example.org {
 }
 ```
 
-Finish initial setup locally, then run `PUBLIC_URL=https://games.example.org docker compose -f deploy/compose.yaml up -d` using the same domain and library settings. Visit that origin, verify the certificate and sign in again. Check the endpoint under Library settings. A 403 usually indicates a Host or Origin mismatch. If behind CGNAT, use a trusted HTTPS tunnel or reachable reverse proxy. Respect provider transfer limits. Keep the backend loopback-only.
+Finish initial setup locally, then run `PUBLIC_URL=https://games.example.org docker compose -f deploy/compose.yaml up -d` using the same domain and library settings. Visit that origin, verify the certificate and sign in again. Check the endpoint under Settings. A 403 usually indicates a Host or Origin mismatch. If behind CGNAT, use a trusted HTTPS tunnel or reachable reverse proxy. Respect provider transfer limits. Keep the backend loopback-only.
 
 To reproduce verification, build with `docker build -t retroharbor:test .` and run `sh scripts/proxy.sh retroharbor:test`. The test requires Go and OpenSSL and uses temporary internal Docker networks, a private Caddy CA and disposable state. It never modifies system trust or exposes a public listener.
 
@@ -56,11 +56,11 @@ To reproduce verification, build with `docker build -t retroharbor:test .` and r
 
 Beside a game such as Moon.gb, place Moon.gb.json with a title and optional description, year, developer, publisher, genre and player count (players). A neighboring Moon.gb.png supplies a cover. Use UTF-8 JSON up to 64 KiB and PNG up to 2 MiB with dimensions at most 2048 on each axis. Rescan to import. The latest imported metadata stays available if the sidecar disappears. Keep a backup of edited sidecars. Reassign a collection to send changes.
 
-Firmware validation is opt-in. Put independently verified SHA-256 values in a JSON object at .retroharbor/checksums.json inside the library. Keys use the original platform folder and filename, such as gba/demo.bin. Place your authorized files under .retroharbor/bios with the same relative names. Supported extensions are bin, rom and bios. The maximum is 32 MiB per file. Library settings shows missing, conflicting, unreadable and verified entries. A match establishes agreement with your checksum list. Check the actual device and emulator requirements separately.
+Firmware validation is opt-in. Put independently verified SHA-256 values in a JSON object at .retroharbor/checksums.json inside the library. Keys use the original platform folder and filename, such as gba/demo.bin. Place your authorized files under .retroharbor/bios with the same relative names. Supported extensions are bin, rom and bios. The maximum is 32 MiB per file. Settings shows missing, conflicting, unreadable and verified entries. A match establishes agreement with your checksum list. Check the actual device and emulator requirements separately.
 
 ### Optional household
 
-Under Family and requests, add a child or standard player and share a collection or enter a catalog title for the selected players. Both player roles have restricted discovery, private collections and independent requests. No infrastructure, device credentials or save history is exposed to either player role.
+Under Family, add a child or standard player and share a collection or enter a catalog title for the selected players. Both player roles have restricted discovery, private collections and independent requests. No infrastructure, device credentials or save history is exposed to either player role.
 
 Players sign in with their own usernames and passwords. A pending request can be cancelled. The administrator may approve or decline each request. A shared catalog entry has one fulfillment record. If a game is missing, import authorized content, select the matching game and explicitly link it to that entry. Approval never starts an external download.
 
@@ -68,7 +68,7 @@ Assign a freshly approved device to a player before the first deployment. Only a
 
 ### Play rules and experimental session measurement
 
-Expand a player under Family and requests to set school-night and weekend end hours, daily and weekly minutes and rating limits. Schedules use UTC and the week starts Monday. Set a rating in local JSON as a string such as E, E10+, T, M, AO or a PEGI value of 3, 7, 12, 16 or 18. Content without a recognized rating follows the unrated switch. An explicit denial wins over an allow exception. Select cards before editing exceptions. These choices further restrict the catalog already shared with that player. The server checks new requests, approvals, deployments and download access.
+Open Play rules for a player under Family to set school-night and weekend end hours, daily and weekly minutes and rating limits. Schedules use UTC and the week starts Monday. The form shows each hour in your browser's time zone as well. Set a rating in local JSON as a string such as E, E10+, T, M, AO or a PEGI value of 3, 7, 12, 16 or 18. Content without a recognized rating follows the unrated switch. An explicit denial wins over an allow exception. To add exceptions, tick games in the library and choose Player rules. Remove them from the player's Play rules. Requests and titles waiting for a game file are under Requests. These choices further restrict the catalog already shared with that player. The server checks new requests, approvals, deployments and download access.
 
 The simulator stores the received policy, including its allowed game IDs, for seven days. It rejects new simulated sessions after expiry or backward clock movement and reserves up to five seconds before each interval. A restart can therefore count a few extra seconds. A temporary extension overrides time limits until 15 minutes after the server action and does not override game eligibility. The player total combines reported time today. Limits are enforced separately per device and cannot prevent playing on two offline devices. Clock jumps, lost state, unrestricted launchers and removable storage can bypass controls.
 

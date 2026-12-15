@@ -109,3 +109,7 @@ Share the mapping and file stability checks with native capture. The explicit di
 ## 025 · Revalidate restores at publication and confirmation
 
 A transfer can outlast an idle check. Recheck before creating the restore directory and publishing the copy. On retry, verify any existing regular copy under the request-specific directory before fetching bytes. Require the target device to remain authorized, assigned the game and associated with the same player as the source when recording confirmation. Keep confirmation idempotent while eligible. These checks do not lock the emulator or activate restored saves.
+
+## 026 · Give each admin task its own screen
+
+Replace the stacked admin sections with hash-routed screens and badges for pending requests and devices. Selection becomes one dock for collection, exception and fulfillment actions. Edit collections in place with an audited endpoint. Membership changes reach a device only when it is reassigned. Players fetch covers by offer ID after the same eligibility and rating checks as requests, so game hashes stay hidden. Keep play-rule hours in UTC because devices compare UTC hours. Show the local equivalent beside each hour. Show free device storage only, since the agent does not report capacity. Replace browser confirm dialogs with in-page dialogs that list consequences.
