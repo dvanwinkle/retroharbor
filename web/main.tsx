@@ -7,9 +7,20 @@ import { Player } from "./Player";
 import { Requests } from "./Requests";
 import { Saves } from "./Saves";
 import { Settings } from "./Settings";
-import { Cover, Skeleton, useAction, usePoll } from "./ui";
+import { applyLook, Cover, Skeleton, useAction, usePoll } from "./ui";
 
-type Session = { role: string | null; signed: boolean; setup: boolean };
+type Session = {
+  role: string | null;
+  signed: boolean;
+  setup: boolean;
+  theme: string;
+};
+
+try {
+  applyLook(localStorage.getItem("look") ?? "harbor");
+} catch {
+  applyLook("harbor");
+}
 
 async function api<T>(path: string, body?: unknown): Promise<T> {
   const r = await fetch(
@@ -305,7 +316,9 @@ function App() {
   const [error, setError] = useState("");
   const { run, busy } = useAction();
   async function load() {
-    setSession(await api<Session>("session"));
+    const next = await api<Session>("session");
+    applyLook(next.theme);
+    setSession(next);
   }
   useEffect(() => {
     load().catch((e) => setError(e.message));

@@ -289,3 +289,27 @@ export function Cover({ id }: { id: string }) {
     </svg>
   );
 }
+
+export const looks = [
+  {
+    key: "harbor",
+    name: "Harbor",
+    note: "Teal and navy with rounded cards. The original look.",
+    swatch: ["#112e40", "#64eed3", "#f1f6f8"],
+  },
+  {
+    key: "cartridge",
+    name: "Cartridge",
+    note: "Games as cartridges on a console-grey shelf, with pixel headings.",
+    swatch: ["#3d3c3a", "#c8102e", "#d8d4cc"],
+  },
+] as const;
+export type Look = (typeof looks)[number]["key"];
+
+/** Apply the household look; it is cached so the next visit paints without a flash. */
+export function applyLook(look: string) {
+  document.documentElement.dataset.look = look;
+  try {
+    localStorage.setItem("look", look);
+  } catch {}
+}

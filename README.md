@@ -35,7 +35,7 @@ See [contributing](CONTRIBUTING.md), [decisions](docs/DECISIONS.md), [security](
 
 ### Library and remote setup
 
-Open **Settings** after scanning to map platform labels. This changes grouping in filters without changing game identities. Collection membership survives edits. Scan failures name the offending descriptor and missing reference where available. The web UI requests 40 games per page. Install from a compatible browser on localhost or HTTPS. Only the reconnect page is stored offline. Account responses and library data stay out of the service worker cache.
+Under **Settings**, choose the household look: Harbor or Cartridge. It applies to every account and the sign-in page. Open **Settings** after scanning to map platform labels. This changes grouping in filters without changing game identities. Collection membership survives edits. Scan failures name the offending descriptor and missing reference where available. The web UI requests 40 games per page. Install from a compatible browser on localhost or HTTPS. Only the reconnect page is stored offline. Account responses and library data stay out of the service worker cache.
 
 For a same-host Caddy proxy, point a domain you control at the proxy, arrange HTTPS reachability, and use a site block like this with your own domain.
 

@@ -34,6 +34,13 @@ test("create admin, import, search, collect and sign back in", async ({
   await page.getByText("Save mappings").click();
   await expect(page.getByText("Saved.", { exact: true })).toBeVisible();
   await check();
+  // The rest of the flow runs in the cartridge look, so axe covers both themes.
+  await page.getByRole("radio", { name: /Cartridge/ }).check();
+  await expect(
+    page.getByText("Cartridge saved for the household."),
+  ).toBeVisible();
+  await expect(page.locator("html")).toHaveAttribute("data-look", "cartridge");
+  await check();
   await open("Library");
   await expect(page.getByLabel("Platform", { exact: true })).toContainText(
     "Pocket",
@@ -64,7 +71,9 @@ test("create admin, import, search, collect and sign back in", async ({
   await check();
   await page.getByRole("button", { name: "Close" }).click();
   await page.getByText("Sign out").click();
+  await expect(page.locator("html")).toHaveAttribute("data-look", "cartridge");
   await input();
+  await check();
   await page.getByText("Sign in", { exact: true }).click();
   await page
     .getByLabel("Collection", { exact: true })

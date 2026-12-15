@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from threading import Event, Lock, Thread
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from alembic import command
@@ -42,6 +42,10 @@ class CollectionEdit(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=80)
     add: list[str] = Field(default_factory=list, max_length=5000)
     remove: list[str] = Field(default_factory=list, max_length=5000)
+
+
+class Look(BaseModel):
+    theme: Literal["harbor", "cartridge"]
 
 
 def create() -> FastAPI:
@@ -165,11 +169,19 @@ def create() -> FastAPI:
     def status(req: Request) -> dict[str, Any]:
         with db.connect() as c:
             setup = not bool(c.exec_driver_sql("select 1 from admin").first())
+            theme = c.exec_driver_sql(
+                "select value from settings where key='theme'"
+            ).scalar()
         try:
             role = principal(req)[1]
         except HTTPException:
             role = None
-        return {"setup": setup, "signed": bool(role), "role": role}
+        return {
+            "setup": setup,
+            "signed": bool(role),
+            "role": role,
+            "theme": theme or "harbor",
+        }
 
     @api.post("/auth/{action}")
     def authenticate(
@@ -254,6 +266,18 @@ def create() -> FastAPI:
             }
 
     catalog.register(private, db, public)
+
+    @private.post("/theme")
+    def choose_theme(form: Look) -> dict[str, str]:
+        """Set the household look, shown to everyone including the sign-in page."""
+        with db.begin() as c:
+            c.exec_driver_sql(
+                "insert or replace into settings values('theme',?)", (form.theme,)
+            )
+            c.exec_driver_sql(
+                "insert into audit(event) values(?)", (f"theme {form.theme}",)
+            )
+        return {"theme": form.theme}
 
     @private.post("/collections", status_code=201)
     def collect(form: Collection) -> dict[str, int]:

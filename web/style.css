@@ -1,9 +1,14 @@
+@import "@fontsource/press-start-2p/latin-400.css";
+
+/* Household looks: harbor (default) and cartridge. Components read only these variables. */
 :root {
   font:
     16px/1.5 system-ui,
     sans-serif;
-  color: #153245;
-  background: #f1f6f8;
+  color: var(--ink);
+  background: var(--ground);
+  --ink: #153245;
+  --ground: #f1f6f8;
   --paper: white;
   --edge: #bcccd3;
   --accent: #007567;
@@ -17,11 +22,26 @@
   --warn-bg: #fbeedd;
   --bad: #a3361a;
   --bad-bg: #fbe3dc;
+  --press: #64eed3;
+  --press-hover: #47dcbf;
+  --press-ink: #102e3f;
+  --rail-ink: #e8f5f7;
+  --rail-edge: #4e6f80;
+  --rail-hover: #1d4258;
+  --rail-mark: rgb(100 238 211 / 0.18);
+  --pressed: var(--navy);
+  --pressed-ink: white;
+  --badge: #ffcf6e;
+  --badge-ink: #102e3f;
+  --ring-track: #24495e;
+  --display: system-ui, sans-serif;
+  --radius: 10px;
+  --round: 16px;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    background: #091822;
-    color: #e8f5f7;
+    --ink: #e8f5f7;
+    --ground: #091822;
     --paper: #142b39;
     --edge: #587582;
     --accent: #5fe7d4;
@@ -33,6 +53,8 @@
     --warn-bg: #3a2c14;
     --bad: #ffab92;
     --bad-bg: #42201a;
+    --pressed: var(--mint);
+    --pressed-ink: #102e3f;
   }
 }
 * {
@@ -41,6 +63,11 @@
 }
 body {
   margin: 0;
+}
+h1,
+h2,
+.brand {
+  font-family: var(--display);
 }
 h1,
 h2 {
@@ -63,21 +90,21 @@ input,
 select {
   font: inherit;
   border: 1px solid var(--edge);
-  border-radius: 10px;
+  border-radius: var(--radius);
   padding: 10px 14px;
   background: var(--paper);
   color: inherit;
   min-height: 44px;
 }
 button {
-  background: var(--mint);
+  background: var(--press);
   font-weight: 700;
   border-color: transparent;
-  color: #102e3f;
+  color: var(--press-ink);
   cursor: pointer;
 }
 button:not(.quiet, .chip, .danger, .open):hover:not(:disabled) {
-  background: #47dcbf;
+  background: var(--press-hover);
 }
 button.quiet,
 .chip {
@@ -208,7 +235,7 @@ small {
 .admin .top,
 .tabs {
   background: var(--navy);
-  color: #e8f5f7;
+  color: var(--rail-ink);
 }
 .admin .top {
   grid-area: top;
@@ -217,11 +244,11 @@ small {
   padding: 20px 16px 10px;
 }
 .admin .top button {
-  color: #e8f5f7;
-  border-color: #4e6f80;
+  color: var(--rail-ink);
+  border-color: var(--rail-edge);
 }
 .admin .top button:hover:not(:disabled) {
-  background: #1d4258;
+  background: var(--rail-hover);
 }
 .tabs {
   grid-area: tabs;
@@ -245,16 +272,16 @@ small {
   font-weight: 600;
 }
 .tabs a:hover {
-  background: #1d4258;
+  background: var(--rail-hover);
 }
 .tabs a[aria-current="page"] {
-  background: rgb(100 238 211 / 0.18);
+  background: var(--rail-mark);
   color: white;
   box-shadow: inset 3px 0 0 var(--mint);
 }
 .badge {
-  background: #ffcf6e;
-  color: #102e3f;
+  background: var(--badge);
+  color: var(--badge-ink);
   border-radius: 99px;
   padding: 0 8px;
   font-size: 13px;
@@ -318,6 +345,7 @@ small {
   font-size: 13px;
   font-weight: 700;
   background: var(--sunk);
+  color: var(--ink);
   white-space: nowrap;
 }
 .pill.good {
@@ -365,7 +393,7 @@ small {
 .auth {
   background: var(--paper);
   border: 1px solid var(--edge);
-  border-radius: 16px;
+  border-radius: var(--round);
 }
 .panel {
   padding: 16px 18px;
@@ -465,16 +493,9 @@ small {
   font-size: 14px;
 }
 .chip[aria-pressed="true"] {
-  background: var(--navy);
-  border-color: var(--navy);
-  color: white;
-}
-@media (prefers-color-scheme: dark) {
-  .chip[aria-pressed="true"] {
-    background: var(--mint);
-    border-color: var(--mint);
-    color: #102e3f;
-  }
+  background: var(--pressed);
+  border-color: var(--pressed);
+  color: var(--pressed-ink);
 }
 .chip .count {
   margin-left: 6px;
@@ -518,7 +539,7 @@ small {
 .card {
   background: var(--paper);
   border: 1px solid var(--edge);
-  border-radius: 16px;
+  border-radius: var(--round);
   overflow: hidden;
   position: relative;
 }
@@ -635,10 +656,10 @@ small {
 }
 .dock .quiet {
   color: white;
-  border-color: #4e6f80;
+  border-color: var(--rail-edge);
 }
 .dock .quiet:hover:not(:disabled) {
-  background: #1d4258;
+  background: var(--rail-hover);
 }
 
 /* Dialogs */
@@ -889,7 +910,7 @@ dialog.drawer {
 }
 .ring circle {
   fill: none;
-  stroke: #24495e;
+  stroke: var(--ring-track);
   stroke-width: 10;
 }
 .ring .fill {
@@ -974,6 +995,44 @@ dialog.drawer {
 }
 small.ok {
   color: var(--good);
+}
+
+/* Look picker */
+.looks {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 10px;
+  margin: 12px 0 8px;
+}
+.look {
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
+  border: 2px solid var(--edge);
+  border-radius: var(--round);
+  padding: 12px 14px;
+  cursor: pointer;
+}
+.look:has(:checked) {
+  border-color: var(--accent);
+}
+.look small {
+  display: block;
+  font-weight: 400;
+}
+.swatch {
+  display: flex;
+  flex: none;
+}
+.swatch i {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid var(--paper);
+  margin-left: -6px;
+}
+.swatch i:first-child {
+  margin-left: 0;
 }
 
 /* Loading */
@@ -1086,4 +1145,116 @@ small.ok {
     flex-direction: column;
     align-items: flex-start;
   }
+}
+
+/* Cartridge look: games as cartridges on a console-grey shelf */
+:root[data-look="cartridge"] {
+  --ink: #1e1d1b;
+  --ground: #d8d4cc;
+  --paper: #f4f2ee;
+  --edge: #9b968c;
+  --accent: #b0102a;
+  --mint: #ffcf3f;
+  --navy: #3d3c3a;
+  --mute: #57534d;
+  --sunk: #e6e2da;
+  --press: #c8102e;
+  --press-hover: #a50d26;
+  --press-ink: white;
+  --rail-ink: #eeebe5;
+  --rail-edge: #77736c;
+  --rail-hover: #4d4c49;
+  --rail-mark: #c8102e;
+  --pressed: #3d3c3a;
+  --pressed-ink: white;
+  --badge: #ffcf3f;
+  --badge-ink: #1e1d1b;
+  --shell: #5b5a57;
+  --shell-dark: #444341;
+  --ring-track: #5b5a57;
+  --display: "Press Start 2P", ui-monospace, monospace;
+  --radius: 8px;
+  --round: 12px;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-look="cartridge"] {
+    --ink: #eeebe5;
+    --ground: #1c1b19;
+    --paper: #2a2927;
+    --edge: #5d5a55;
+    --accent: #ff8a99;
+    --navy: #111110;
+    --mute: #b9b4ab;
+    --sunk: #232220;
+    --rail-hover: #2a2927;
+    --pressed: #ffcf3f;
+    --pressed-ink: #1e1d1b;
+  }
+}
+[data-look="cartridge"] h1,
+[data-look="cartridge"] h2,
+[data-look="cartridge"] .brand {
+  letter-spacing: 0;
+  line-height: 1.4;
+}
+[data-look="cartridge"] h1 {
+  font-size: clamp(18px, 2.2vw, 26px);
+}
+[data-look="cartridge"] h2 {
+  font-size: 15px;
+}
+[data-look="cartridge"] .brand {
+  font-size: 12px;
+}
+[data-look="cartridge"] .tabs a[aria-current="page"] {
+  color: white;
+}
+[data-look="cartridge"] .chip {
+  border-width: 2px;
+}
+[data-look="cartridge"] .card {
+  background: var(--shell);
+  color: white;
+  border: 0;
+  border-radius: 12px 12px 4px 4px;
+  padding: 14px 8px 0;
+  box-shadow: inset 0 -6px 0 var(--shell-dark);
+}
+[data-look="cartridge"] .card::before {
+  content: "";
+  position: absolute;
+  top: 5px;
+  left: 22%;
+  right: 22%;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--shell-dark);
+}
+[data-look="cartridge"] .card.selected {
+  box-shadow:
+    inset 0 -6px 0 var(--shell-dark),
+    0 0 0 3px var(--mint);
+}
+[data-look="cartridge"] .card .art {
+  border: 3px solid #f4f2ee;
+  border-radius: 4px;
+}
+[data-look="cartridge"] .card small {
+  color: #e4e0d8;
+}
+[data-look="cartridge"] .card .open:hover {
+  background: var(--shell-dark);
+}
+[data-look="cartridge"] .card .open,
+[data-look="cartridge"] .card > .row {
+  padding-bottom: 16px;
+}
+[data-look="cartridge"] .tag {
+  border-radius: 4px;
+}
+[data-look="cartridge"] .card button.quiet {
+  border-color: #a9a49a;
+}
+[data-look="cartridge"] .card button.quiet:hover:not(:disabled) {
+  background: var(--shell-dark);
 }

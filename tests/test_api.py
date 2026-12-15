@@ -95,7 +95,7 @@ def test_library(folder):
         assert rom.read_bytes() == b"synthetic"
     with sqlite3.connect(folder.parents[1] / "data/app.db") as db:
         assert db.execute("select version_num from alembic_version").fetchone() == (
-            "008",
+            "009",
         )
         db.execute("insert into jobs(state,attempts) values('running',1)")
     with client() as c:
@@ -571,3 +571,24 @@ def test_integrations(folder, monkeypatch, tmp_path):
     with pytest.raises(RuntimeError):
         notify.deliver(cursor, origin, event, "https://example.org")
     assert not cursor.exists()
+
+
+def test_household_theme(folder):
+    with client() as c:
+        assert c.get("/api/v1/session").json()["theme"] == "harbor"
+        assert c.post("/api/v1/theme", json={"theme": "cartridge"}).status_code == 401
+        c.post("/api/v1/auth/setup", json=AUTH)
+        assert c.post("/api/v1/theme", json={"theme": "neon"}).status_code == 422
+        assert c.post("/api/v1/theme", json={"theme": "cartridge"}).json() == {
+            "theme": "cartridge"
+        }
+        c.post("/api/v1/people", json={**AUTH, "name": "kid", "role": "child"})
+        c.cookies.clear()
+        assert c.get("/api/v1/session").json()["theme"] == "cartridge"
+        c.post("/api/v1/auth/login", json={**AUTH, "name": "kid"})
+        assert c.get("/api/v1/session").json()["theme"] == "cartridge"
+        assert c.post("/api/v1/theme", json={"theme": "harbor"}).status_code == 403
+    with sqlite3.connect(folder.parent.parent / "data" / "app.db") as db:
+        assert db.execute(
+            "select 1 from audit where event='theme cartridge'"
+        ).fetchone()

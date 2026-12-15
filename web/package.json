@@ -7,6 +7,7 @@
     "test": "playwright test"
   },
   "dependencies": {
+    "@fontsource/press-start-2p": "^5.3.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "vite": "^8.4.3"

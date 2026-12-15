@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { LibraryData } from "./Library";
-import { CopyButton, Pill, useAction, type Api } from "./ui";
+import { applyLook, CopyButton, looks, Pill, useAction, type Api } from "./ui";
 
 const firmwareTones: Record<string, [string, string]> = {
   verified: ["Verified", "good"],
@@ -20,15 +20,66 @@ export function Settings({
 }) {
   const { run, busy, alert } = useAction();
   const [saved, setSaved] = useState("");
+  const [look, setLook] = useState(
+    document.documentElement.dataset.look ?? "harbor",
+  );
+  const [lookSaved, setLookSaved] = useState("");
   return (
     <>
       <section className="head">
         <div>
-          <h1>Library settings</h1>
-          <p>Server connection, platform names and firmware checks</p>
+          <h1>Settings</h1>
+          <p>Look, server connection, platform names and firmware checks</p>
         </div>
       </section>
       {alert}
+      <section className="panel">
+        <h2>Look</h2>
+        <p>
+          Applies to everyone in the household, including players and the
+          sign-in page.
+        </p>
+        <fieldset className="looks">
+          <legend>Theme</legend>
+          {looks.map((l) => (
+            <label key={l.key} className="look">
+              <input
+                type="radio"
+                name="look"
+                value={l.key}
+                checked={look === l.key}
+                disabled={busy}
+                onChange={() => {
+                  const previous = look;
+                  setLook(l.key);
+                  applyLook(l.key);
+                  setLookSaved("");
+                  void run(async () => {
+                    try {
+                      await api("theme", { theme: l.key });
+                    } catch (e) {
+                      setLook(previous);
+                      applyLook(previous);
+                      throw e;
+                    }
+                    setLookSaved(l.name + " saved for the household.");
+                  });
+                }}
+              />
+              <span className="swatch" aria-hidden="true">
+                {l.swatch.map((c) => (
+                  <i key={c} style={{ background: c }} />
+                ))}
+              </span>
+              <span>
+                <b>{l.name}</b>
+                <small>{l.note}</small>
+              </span>
+            </label>
+          ))}
+        </fieldset>
+        <span role="status">{lookSaved}</span>
+      </section>
       <section className="panel">
         <h2>Server connection</h2>
         {data.endpoint ? (

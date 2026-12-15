@@ -113,3 +113,7 @@ A transfer can outlast an idle check. Recheck before creating the restore direct
 ## 026 · Give each admin task its own screen
 
 Replace the stacked admin sections with hash-routed screens and badges for pending requests and devices. Selection becomes one dock for collection, exception and fulfillment actions. Edit collections in place with an audited endpoint. Membership changes reach a device only when it is reassigned. Players fetch covers by offer ID after the same eligibility and rating checks as requests, so game hashes stay hidden. Keep play-rule hours in UTC because devices compare UTC hours. Show the local equivalent beside each hour. Show free device storage only, since the agent does not report capacity. Replace browser confirm dialogs with in-page dialogs that list consequences.
+
+## 027 · Store one look for the household
+
+An administrator picks the theme in Settings. The server stores it in a settings table and returns it with the session, so players and the sign-in page match without a per-user preference. Each look is a block of CSS variables plus a few component overrides, and the browser test runs its accessibility checks in both. Fonts ship with the app because it must work offline under a self-only content policy. Per-user looks can later layer over the household value.
