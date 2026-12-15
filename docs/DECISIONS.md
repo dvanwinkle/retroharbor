@@ -71,3 +71,7 @@ Extend decision 008 to use the index check during normal KNULLI and Batocera syn
 ## 016 · Recover lost KNULLI inventory only with owner confirmation
 
 Temporary private storage can disappear while managed game folders survive. Normal sync continues to reject unknown folders. An explicit recovery command requires the operator to confirm a revision on an enrolled device. Verify every assigned folder and file hash while idle, compare the assignment again, then publish the private inventory exclusively. Content checks cannot establish provenance, so the operator must confirm prior ownership. Leave transfers and deployment acknowledgment to subsequent reconciliation.
+
+## 017 · Test state persistence separately from permissions
+
+Keep the existing permission check read-only. Offer a separate opt-in Linux test before enrollment to distinguish private temporary storage from a directory that survives a restart. Store a digest of a random nonce and the kernel boot identifier in an exclusively created marker. Retain a checksum in the operator's code to detect marker changes. Verification requires a different boot and matching marker on the same device. This diagnostic assumes trusted parent directories and operator control. It cannot establish future durability or network share exclusions.

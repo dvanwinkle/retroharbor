@@ -179,7 +179,31 @@ func main() {
 	track := flag.Bool("track-play", false, "record one active KNULLI session locally until exit or game change")
 	replacement := flag.String("replace-pin", "", "verified new proxy public key digest. Requires the old -pin")
 	recoverRevision := flag.Int64("recover-inventory", 0, "explicitly reclaim verified KNULLI folders for the specified assignment revision")
+	storageTest := flag.String("test-persistence", "", "Linux state reboot test. Use start or the printed verification code")
 	flag.Parse()
+	persistenceRequested := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "test-persistence" {
+			persistenceRequested = true
+		}
+	})
+	if persistenceRequested {
+		flag.Visit(func(other *flag.Flag) {
+			if other.Name != "state" && other.Name != "test-persistence" {
+				log.Fatal("run -test-persistence separately with only -state")
+			}
+		})
+		boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+		if err != nil {
+			log.Fatal("Linux boot identifier unavailable")
+		}
+		result, err := testPersistence(*state, *storageTest, strings.TrimSpace(string(boot)))
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println(result)
+		return
+	}
 	recovering := false
 	replacing := false
 	flag.Visit(func(f *flag.Flag) {

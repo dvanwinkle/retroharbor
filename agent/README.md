@@ -193,3 +193,15 @@ Replace 1 with the current assignment revision from Devices. This authorizes nor
 ```
 
 Recovery requires an absent inventory, a stable nonempty assignment and complete matching folders. It only creates the private inventory. It never downloads games, changes ROMs or saves, reloads the menu or acknowledges deployment. Resume normal sync afterward. Recovery cannot restore credentials, queued saves or cached rules. RAM-backed state still disappears on reboot.
+
+## Test Linux storage across a reboot before pairing
+
+A private directory in RAM can pass `-check-state` and still lose pairing on reboot. To test a candidate directory, run as the intended agent user on the same device throughout. Use an existing private directory outside network shares.
+
+```sh
+./retroharbor-linux-arm64 -state /path/to/private -test-persistence start
+```
+
+Keep the printed code somewhere separate. After a normal reboot, repeat the command with the code in place of `start`. The agent never initiates a reboot or connects to a server during this test. The first step writes one 64-byte marker named `.retroharbor-reboot-` followed by the first 16 characters of the code. Verification is read-only. A missing or changed marker, unsafe permissions or the same Linux boot fails verification. Leave pairing until the test succeeds and you have checked share exclusions.
+
+A pass demonstrates one boot change only. Start a fresh test for each new check. You can remove the matching marker manually afterward.
