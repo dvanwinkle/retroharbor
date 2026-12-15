@@ -170,14 +170,19 @@ func main() {
 	seconds := flag.Int("seconds", 1, "simulated play duration")
 	diagnose := flag.Bool("probe", false, "read-only KNULLI compatibility report")
 	checkState := flag.Bool("check-state", false, "check an existing state directory without pairing or writing")
+	menu := flag.Bool("check-menu", false, "check assigned game hashes and KNULLI menu index without syncing")
 	inspect := flag.Bool("check-install", false, "inspect an approved assignment against a fresh KNULLI ROM destination without syncing")
 	confirm := flag.Bool("confirm-original-root", false, "bind a legacy identity to its verified original ROM directory and adapter, then exit")
 	flag.Parse()
-	if *confirm && (*inspect || *diagnose || *checkState || *simulate != "" || *name != "" || *rotate) {
+	if *menu && *inspect {
+		log.Fatal("choose one inspection mode")
+	}
+	inspecting := *inspect || *menu
+	if *confirm && (inspecting || *diagnose || *checkState || *simulate != "" || *name != "" || *rotate) {
 		log.Fatal("run -confirm-original-root separately")
 	}
-	if *inspect && (*diagnose || *checkState || *simulate != "" || *name != "" || *rotate || *savePath != "" || *media != "" || *bios != "") {
-		log.Fatal("run -check-install separately from other operations")
+	if inspecting && (*diagnose || *checkState || *simulate != "" || *name != "" || *rotate || *savePath != "" || *media != "" || *bios != "") {
+		log.Fatal("run inspection separately from other operations")
 	}
 	if *checkState {
 		if err := checkStateDirectory(*state); err != nil {
@@ -195,7 +200,7 @@ func main() {
 	if *state == "" || *roms == "" {
 		log.Fatal("set -state and -roms")
 	}
-	if !*inspect && !*confirm {
+	if !inspecting && !*confirm {
 		if err := os.MkdirAll(*state, 0700); err != nil {
 			log.Fatal(err)
 		}
@@ -277,7 +282,7 @@ func main() {
 		}
 		return
 	}
-	if !*inspect {
+	if !inspecting {
 		if err = a.bindDestination(*mode, *confirm); err != nil {
 			log.Fatal(err)
 		}
@@ -290,11 +295,24 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	if *inspect {
+	if inspecting {
 		if a.identity.ID == "" || a.identity.Next != "" {
 			log.Fatal("use an enrolled device with no pending rotation")
 		}
 		a.token = a.identity.Token
+		if *menu {
+			report, err := a.checkMenu(knulli{})
+			if err != nil {
+				log.Fatal(err)
+			}
+			if json.NewEncoder(os.Stdout).Encode(report) != nil {
+				log.Fatal("cannot write menu report")
+			}
+			if !report.Passed {
+				os.Exit(1)
+			}
+			return
+		}
 		report, err := a.inspectInstall(knulli{})
 		if err != nil {
 			log.Fatal(err)

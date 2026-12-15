@@ -1,0 +1,103 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"path"
+	"path/filepath"
+	"regexp"
+)
+
+var systemName = regexp.MustCompile(`^[A-Za-z0-9_+-]{1,80}$`)
+var errIndex = errors.New("cannot verify frontend game index")
+
+type menuReport struct {
+	Revision                 int64
+	Games, Verified, Indexed int
+	Passed                   bool
+}
+
+// A successful reload only queues work. Check the actual index separately.
+// Retain no metadata from unrelated games and never return paths in errors.
+func (a *agent) checkMenu(k knulli) (menuReport, error) {
+	if err := k.idle(); err != nil {
+		return menuReport{}, err
+	}
+	var m manifest
+	if err := a.call("manifest", nil, &m); err != nil {
+		return menuReport{}, err
+	}
+	bundles, err := groups(m)
+	if err != nil {
+		return menuReport{}, err
+	}
+	root, err := filepath.Abs(a.roms.Name())
+	if err != nil {
+		return menuReport{}, errIndex
+	}
+	r := menuReport{Revision: m.Revision, Games: len(bundles)}
+	targets := map[string]map[string]string{}
+	for id, b := range bundles {
+		sys := path.Dir(b.Target)
+		if !systemName.MatchString(sys) {
+			return menuReport{}, errIndex
+		}
+		fi, err := a.roms.Lstat(sys)
+		if err != nil || !fi.IsDir() || a.check(b.Target, b) != nil {
+			continue
+		}
+		r.Verified++
+		if targets[sys] == nil {
+			targets[sys] = map[string]string{}
+		}
+		for rel := range b.Files {
+			targets[sys][filepath.Join(root, b.Target, rel)] = id
+		}
+	}
+	found := map[string]bool{}
+	for sys, want := range targets {
+		if err := k.idle(); err != nil {
+			return menuReport{}, err
+		}
+		if err := k.matchIndex(sys, want, found); err != nil {
+			return menuReport{}, err
+		}
+	}
+	r.Indexed = len(found)
+	r.Passed = r.Revision > 0 && r.Games > 0 && r.Indexed == r.Games
+	return r, nil
+}
+
+func (k knulli) matchIndex(sys string, want map[string]string, found map[string]bool) error {
+	res, err := k.local("systems/" + sys + "/games")
+	if err != nil {
+		return errIndex
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return errIndex
+	}
+	body := &io.LimitedReader{R: res.Body, N: (16 << 20) + 1}
+	dec := json.NewDecoder(body)
+	if t, err := dec.Token(); err != nil || t != json.Delim('[') {
+		return errIndex
+	}
+	for dec.More() {
+		var game struct{ Path, SystemName string }
+		if dec.Decode(&game) != nil {
+			return errIndex
+		}
+		if id, ok := want[game.Path]; ok && game.SystemName == sys {
+			found[id] = true
+		}
+	}
+	if t, err := dec.Token(); err != nil || t != json.Delim(']') {
+		return errIndex
+	}
+	if _, err := dec.Token(); err != io.EOF || body.N == 0 {
+		return errIndex
+	}
+	return nil
+}

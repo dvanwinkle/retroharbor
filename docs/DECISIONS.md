@@ -35,3 +35,7 @@ An applied revision on temporary storage cannot establish readiness on the nativ
 ## 007 · Bind the local inventory to one deployment destination
 
 A server revision belongs to a paired device. Persist a digest of the resolved ROM directory and adapter with its private identity before enrollment. Reject changes locally before normal synchronization, including the already-applied fast path. A read-only inspection remains independent. Existing identities require explicit confirmation of their original settings and verification of any recorded games. This prevents accidental path and adapter changes but does not identify removable media or protect against state tampering. No protocol or database migration is required.
+
+## 008 · Separate index membership from refresh acceptance
+
+The [upstream HTTP handler](https://github.com/batocera-linux/batocera-emulationstation/blob/master/es-app/src/services/HttpServerThread.cpp) schedules refresh on the UI thread. A successful HTTP response can precede completion. Check indexing on demand after refresh without changing the deployment receipt. Compare verified managed paths and platform names locally, discard unrelated metadata and return only aggregate counts. Do not infer launchability or trigger another refresh when a check fails.

@@ -95,3 +95,15 @@ For pre-upgrade identities, stop the old agent and back up its private state. On
 ```
 
 This local upgrade checks recorded game folders and hashes, saves the binding and exits. An empty or absent inventory provides no evidence of the original location, so confirmation relies on the operator. If content is incomplete, finish the transfer with the previous binary first. Never use confirmation to switch destinations. A different card mounted at the same path cannot be detected by this check.
+
+### Check the KNULLI game index after a test sync
+
+Stop the agent and wait for EmulationStation to finish refreshing. Use an approved identity, the original HTTPS origin and the native ROM path.
+
+```sh
+./retroharbor-linux-arm64 -check-menu -state ./private -roms /userdata/roms -servers https://games.example.org
+```
+
+This diagnostic reads the current assignment and verifies each managed game directory against its expected contents and hashes. While idle, it reads the [frontend game index](https://github.com/batocera-linux/batocera-emulationstation/blob/master/es-app/src/services/HttpApi.cpp) for each verified platform. The JSON counts assigned games, verified directories and indexed games. A game counts once if at least one of its files matches both the exact absolute path and system name. An empty assignment, missing match, busy frontend or unsupported response produces a nonzero exit. A platform response is limited to 16 MiB.
+
+No reload, sync, gameplay or deployment report is triggered. Index membership does not prove a game appears under current filters or launches correctly. The route and response format need validation on Scarab.
