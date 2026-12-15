@@ -285,6 +285,9 @@ func TestKnulliLateLaunch(t *testing.T) {
 		}
 	}))
 	defer es.Close()
+	if err := a.roms.Mkdir("gb", 0755); err != nil {
+		t.Fatal(err)
+	}
 	a.adapter = knulli{endpoint: es.URL}
 	for i, want := range []string{"deferred", "failed", "applied"} {
 		err := a.tick()

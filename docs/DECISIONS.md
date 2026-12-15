@@ -51,3 +51,7 @@ The [upstream media importer](https://github.com/batocera-linux/batocera-emulati
 ## 011 · Verify a running game separately from enforcing rules
 
 A busy status alone does not identify a managed game. For an explicit offline check, match the frontend system and path to the bound installation, verify inventory hashes and read the running game again. Evaluate the existing simulator rules only after a match. Keep the result local and avoid inferring session length from a snapshot. No enforcement or server acknowledgment follows from this check.
+
+## 012 · Check native assignments before staging games
+
+A desktop simulator can create platform folders on an empty volume. On a handheld, a missing platform folder may indicate a wrong mapping or unavailable card. Require real platform directories for native operations, check every new destination before starting transfers and account for partial downloads. Keep per-game atomic publication, hash verification and exclusive rename checks because free space and files may change during transfer.

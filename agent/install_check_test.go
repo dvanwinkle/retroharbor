@@ -74,3 +74,85 @@ func TestInspectInstall(t *testing.T) {
 		t.Fatal("accepted invalid path")
 	}
 }
+
+func TestNativeBatchPreflight(t *testing.T) {
+	a, _ := testAgent(t, func(w http.ResponseWriter, r *http.Request) { t.Error("transfer before preflight") })
+	es := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/runningGame" {
+			t.Error("unexpected refresh")
+		}
+		w.WriteHeader(201)
+		w.Write([]byte(`{"msg":"NO GAME RUNNING"}`))
+	}))
+	defer es.Close()
+	a.adapter = knulli{endpoint: es.URL}
+	if err := a.roms.Mkdir("gb", 0755); err != nil {
+		t.Fatal(err)
+	}
+	first, second := sample(), sample()
+	second.Path = "missing/Other.gb"
+	m := manifest{Revision: 1, Files: []artifact{first, second}}
+	if err := a.apply(m); err != errPlatform {
+		t.Fatalf("missing platform: %v", err)
+	}
+	if _, err := a.roms.Lstat("missing"); !os.IsNotExist(err) {
+		t.Fatal("created missing platform")
+	}
+	second.Path = "gb/Other.gb"
+	second.Size = 1 << 44
+	m.Files[1] = second
+	if err := a.apply(m); err == nil || !strings.Contains(err.Error(), "insufficient space") {
+		t.Fatalf("capacity: %v", err)
+	}
+	second.Size = 6
+	m.Files[1] = second
+	target := "gb/RetroHarbor-" + second.Game
+	if err := a.roms.Mkdir(target, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.apply(m); err != conflict {
+		t.Fatalf("occupied target: %v", err)
+	}
+	if entries, err := os.ReadDir(filepath.Join(a.roms.Name(), "gb")); err != nil || len(entries) != 1 || entries[0].Name() != filepath.Base(target) {
+		t.Fatal("staged a partial batch")
+	}
+	if _, err := os.Stat(filepath.Join(a.state, "inventory.json")); !os.IsNotExist(err) {
+		t.Fatal("wrote inventory")
+	}
+}
+
+func TestNativePartialAccounting(t *testing.T) {
+	a, _ := testAgent(t, func(w http.ResponseWriter, r *http.Request) { t.Error("unexpected transfer") })
+	f := sample()
+	f.Path = "gb/disc/Moon.gb"
+	inv, err := groups(manifest{Files: []artifact{f}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := inv[f.Game]
+	stage := filepath.Join(a.roms.Name(), b.Stage)
+	if err := os.MkdirAll(filepath.Join(stage, "disc"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stage, "disc", "Moon.gb"), []byte("abc"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := a.partialSize(b.Stage, "disc/Moon.gb"); err != nil || n != 3 {
+		t.Fatalf("offset %d: %v", n, err)
+	}
+	if err := a.preflightNative(inv, inv); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("disc", filepath.Join(stage, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.partialSize(b.Stage, "alias/Moon.gb"); err != conflict {
+		t.Fatal("followed linked directory")
+	}
+	if err := os.WriteFile(filepath.Join(stage, "disc", "Moon.gb"), []byte("oversized"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.preflightNative(inv, inv); err != conflict {
+		t.Fatal("accepted oversized partial")
+	}
+}

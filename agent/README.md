@@ -147,3 +147,9 @@ The diagnostic reads only local state, game files and the loopback running-game 
 Status is idle, unmatched or verified. Only verified games receive an offline rule preview. Check the JSON fields even on exit code zero. Missing rules, expiry and unreliable clocks are separate outcomes. The report omits titles, file paths and IDs. Errors include changed files and a game exiting during verification.
 
 Enforced is always false. This snapshot cannot block play, measure elapsed playtime or report a session to the server. The preview reflects only cached policy and previously recorded usage. It cannot detect changes on another device while offline. Native launch matching still needs physical validation.
+
+### Native batch checks
+
+KNULLI and Batocera sync now require existing, non-linked platform directories. Before downloading a batch, the agent checks the assigned platform folders, rejects occupied new destinations and estimates the remaining game bytes across the collection, crediting regular staged partial files. Missing platform folders also block archiving on removal. Check the platform mapping and mounted storage before retrying.
+
+The estimate assumes one ROM filesystem and leaves 1 MiB free. Per-file capacity and hash checks still run. A later failure can leave individual verified games installed without acknowledgment of the full revision.

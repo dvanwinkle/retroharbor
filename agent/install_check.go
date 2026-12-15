@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io/fs"
 	"path"
+	"strings"
 	"syscall"
 )
 
@@ -44,7 +45,7 @@ func (a *agent) assessInstall(m manifest, free uint64, status string) (installRe
 		}
 		platform := path.Dir(b.Target)
 		info, err := a.roms.Lstat(platform)
-		if err != nil || !info.IsDir() {
+		if !systemName.MatchString(platform) || err != nil || !info.IsDir() {
 			missing[platform] = true
 			continue
 		}
@@ -55,4 +56,107 @@ func (a *agent) assessInstall(m manifest, free uint64, status string) (installRe
 	r.UnavailablePlatforms = len(missing)
 	r.Passed = r.Revision > 0 && r.Games > 0 && status == "idle" && r.UnavailablePlatforms == 0 && r.OccupiedTargets == 0 && free >= r.RequiredBytes+(1<<20)
 	return r, nil
+}
+
+var errPlatform = errors.New("native platform directory is missing, linked or unsupported. Check the platform mapping")
+
+func (a *agent) platformDirectory(b bundle) error {
+	system := path.Dir(b.Target)
+	if _, native := a.adapter.(knulli); !native {
+		return directories(a.roms, system)
+	}
+	if !systemName.MatchString(system) {
+		return errPlatform
+	}
+	info, err := a.roms.Lstat(system)
+	if err != nil || !info.IsDir() {
+		return errPlatform
+	}
+	return nil
+}
+
+// Check the whole assignment before the first transfer. Never create a
+// missing native platform, including when a card was removed before an unassign.
+func (a *agent) preflightNative(desired, managed inventory) error {
+	for _, b := range managed {
+		if err := a.platformDirectory(b); err != nil {
+			return err
+		}
+	}
+	var required uint64
+	for id, b := range desired {
+		if err := a.platformDirectory(b); err != nil {
+			return err
+		}
+		old, known := managed[id]
+		if known && (old.Target != b.Target || len(old.Files) != len(b.Files)) {
+			return conflict
+		}
+		for rel, f := range b.Files {
+			if known && old.Files[rel].SHA != f.SHA {
+				return conflict
+			}
+		}
+		info, err := a.roms.Lstat(b.Target)
+		if err == nil {
+			if !known || !info.IsDir() {
+				return conflict
+			}
+			continue
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return conflict
+		}
+		for rel, f := range b.Files {
+			bytes := f.Size
+			if known {
+				if path.Dir(old.Stage) != path.Dir(b.Target) || !strings.HasPrefix(path.Base(old.Stage), ".partial-") || !shaRE.MatchString(strings.TrimPrefix(path.Base(old.Stage), ".partial-")) {
+					return conflict
+				}
+				stage, err := a.roms.Lstat(old.Stage)
+				if err != nil || !stage.IsDir() {
+					return conflict
+				}
+				// Count only regular partial files under real staging directories.
+				offset, err := a.partialSize(old.Stage, rel)
+				if err != nil || offset > bytes {
+					return conflict
+				}
+				bytes -= offset
+			}
+			required += uint64(bytes)
+		}
+	}
+	if required == 0 {
+		return nil
+	}
+	var disk syscall.Statfs_t
+	if syscall.Statfs(a.roms.Name(), &disk) != nil {
+		return errors.New("cannot measure ROM storage")
+	}
+	if uint64(disk.Bavail)*uint64(disk.Bsize) < required+(1<<20) {
+		return errors.New("insufficient space for the native assignment")
+	}
+	return nil
+}
+
+func (a *agent) partialSize(stage, rel string) (int64, error) {
+	parts := strings.Split(rel, "/")
+	for i, part := range parts {
+		stage = path.Join(stage, part)
+		info, err := a.roms.Lstat(stage)
+		if errors.Is(err, fs.ErrNotExist) {
+			return 0, nil
+		}
+		if err != nil {
+			return 0, conflict
+		}
+		if i == len(parts)-1 && info.Mode().IsRegular() {
+			return info.Size(), nil
+		}
+		if !info.IsDir() {
+			return 0, conflict
+		}
+	}
+	return 0, conflict
 }

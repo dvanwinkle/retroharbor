@@ -199,14 +199,19 @@ func (a *agent) apply(m manifest) error {
 	managed := inventory{}
 	data, err := os.ReadFile(db)
 	if err == nil {
-		if err = json.Unmarshal(data, &managed); err != nil {
-			return err
+		if err = json.Unmarshal(data, &managed); err != nil || managed == nil {
+			return conflict
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
+	if _, native := a.adapter.(knulli); native {
+		if err = a.preflightNative(desired, managed); err != nil {
+			return err
+		}
+	}
 	for key, b := range desired {
-		if err = directories(a.roms, path.Dir(b.Target)); err != nil {
+		if err = a.platformDirectory(b); err != nil {
 			return err
 		}
 		old, known := managed[key]
@@ -263,7 +268,7 @@ func (a *agent) apply(m manifest) error {
 		if _, keep := desired[key]; keep {
 			continue
 		}
-		if err = directories(a.roms, path.Dir(b.Target)); err != nil {
+		if err = a.platformDirectory(b); err != nil {
 			return err
 		}
 		if _, err = a.roms.Lstat(b.Target); err == nil {
