@@ -108,6 +108,16 @@ This diagnostic reads the current assignment and verifies each managed game dire
 
 No reload, sync, gameplay or deployment report is triggered. Index membership does not prove a game appears under current filters or launches correctly. The route and response format need validation on Scarab.
 
+### Preview KNULLI text metadata
+
+Stop the agent and leave the frontend idle. With an approved pairing and a synced collection, run the read-only preview before considering a fill.
+
+```sh
+./retroharbor-linux-arm64 -check-metadata -state ./private -roms /userdata/roms -servers https://games.example.org
+```
+
+The JSON counts verified single-file games with assigned JSON sidecars, games that would change and empty fields eligible for filling. For nonblank source descriptions, developers, publishers and genres, it also counts identical fields and differing local values that would be preserved. Zero games checked means no eligible sidecars were inspected. Verification errors stop the preview without printing partial counts. No game names, paths or field values appear in the report. A later fill recomputes the changes.
+
 ### Optional native text metadata test
 
 Use a disposable KNULLI installation with a backed-up gamelist, an approved native pairing and one indexed single-file game with a JSON sidecar. Stop the normal agent and avoid games, scraping or metadata editing during the test. This experimental command writes to EmulationStation.

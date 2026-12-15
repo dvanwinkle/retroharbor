@@ -107,29 +107,78 @@ func (k knulli) readFields(route, sys, file, id string) (map[string]string, erro
 	return fields, nil
 }
 
-func (k knulli) fillFields(sys, file string, data []byte) (bool, error) {
+type metadataReport struct {
+	GamesChecked, GamesToUpdate, FieldsToFill, MatchingFields, PreservedFields int
+}
+
+func (a *agent) checkMetadata(k knulli) (metadataReport, error) {
+	var report metadataReport
+	_, err := a.visitSidecars(k, "json", 65536, func(sys, file string, data []byte) (bool, error) {
+		plan, err := k.planMetadata(sys, file, data)
+		if err != nil {
+			return false, err
+		}
+		report.GamesChecked++
+		report.MatchingFields += plan.matching
+		report.PreservedFields += plan.preserved
+		if len(plan.patch) > 0 {
+			report.GamesToUpdate++
+			report.FieldsToFill += len(plan.patch)
+		}
+		return false, nil
+	})
+	if err != nil {
+		return metadataReport{}, err
+	}
+	return report, nil
+}
+
+type metadataPlan struct {
+	route, id           string
+	before, patch       map[string]string
+	matching, preserved int
+}
+
+func (k knulli) planMetadata(sys, file string, data []byte) (metadataPlan, error) {
 	var src struct{ Description, Developer, Publisher, Genre string }
 	if json.Unmarshal(data, &src) != nil {
-		return false, errMetadata
+		return metadataPlan{}, errMetadata
 	}
 	id := fmt.Sprintf("%x", md5.Sum([]byte(file)))
 	route := "systems/" + sys + "/games/" + id
 	if err := k.idle(); err != nil {
-		return false, err
+		return metadataPlan{}, err
 	}
 	before, err := k.readFields(route, sys, file, id)
 	if err != nil {
-		return false, err
+		return metadataPlan{}, err
 	}
-	patch := map[string]string{}
+	plan := metadataPlan{route: route, id: id, before: before, patch: map[string]string{}}
 	for field, value := range map[string]string{"desc": src.Description, "developer": src.Developer, "publisher": src.Publisher, "genre": src.Genre} {
-		if before[field] == "" && strings.TrimSpace(value) != "" {
+		if strings.TrimSpace(value) == "" {
+			continue
+		}
+		switch before[field] {
+		case "":
 			if strings.ContainsRune(value, 0) {
-				return false, errMetadata
+				return metadataPlan{}, errMetadata
 			}
-			patch[field] = value
+			plan.patch[field] = value
+		case value:
+			plan.matching++
+		default:
+			plan.preserved++
 		}
 	}
+	return plan, nil
+}
+
+func (k knulli) fillFields(sys, file string, data []byte) (bool, error) {
+	plan, err := k.planMetadata(sys, file, data)
+	if err != nil {
+		return false, err
+	}
+	patch, before, route, id := plan.patch, plan.before, plan.route, plan.id
 	if len(patch) == 0 {
 		return false, nil
 	}

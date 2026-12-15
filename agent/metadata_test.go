@@ -98,12 +98,28 @@ func TestNativeMetadata(t *testing.T) {
 			}))
 			defer es.Close()
 			k := knulli{endpoint: es.URL}
+			report, previewErr := a.checkMetadata(k)
+			if posted.Load() != 0 {
+				t.Fatal("preview wrote metadata")
+			}
+			if scenario == "bad hash" || scenario == "wrong path" || scenario == "edited file" {
+				if previewErr == nil || report != (metadataReport{}) {
+					t.Fatal("unsafe preview")
+				}
+			} else if previewErr != nil || report != (metadataReport{GamesChecked: 1, GamesToUpdate: 1, FieldsToFill: 2, PreservedFields: 1}) {
+				t.Fatalf("preview %+v %v", report, previewErr)
+			}
+			reads.Store(0)
 			n, err := a.fillMetadata(k)
 			wantPost := scenario == "fill" || scenario == "ignored post" || scenario == "changed history"
 			if (err == nil) != (scenario == "fill") || (n == 1) != (scenario == "fill") || (posted.Load() == 1) != wantPost {
 				t.Fatalf("count %d posts %d err %v", n, posted.Load(), err)
 			}
 			if scenario == "fill" {
+				report, previewErr = a.checkMetadata(k)
+				if previewErr != nil || report != (metadataReport{GamesChecked: 1, MatchingFields: 2, PreservedFields: 1}) || posted.Load() != 1 {
+					t.Fatal("incorrect post-fill preview")
+				}
 				if n, err = a.fillMetadata(k); err != nil || n != 0 || posted.Load() != 1 {
 					t.Fatal("reapplied metadata")
 				}

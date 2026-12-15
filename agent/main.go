@@ -173,6 +173,7 @@ func main() {
 	menu := flag.Bool("check-menu", false, "check assigned game hashes and KNULLI menu index without syncing")
 	inspect := flag.Bool("check-install", false, "inspect an approved assignment against a fresh KNULLI ROM destination without syncing")
 	confirm := flag.Bool("confirm-original-root", false, "bind a legacy identity to its verified original ROM directory and adapter, then exit")
+	preview := flag.Bool("check-metadata", false, "preview native metadata fills without writing")
 	art := flag.Bool("check-artwork", false, "compare verified PNG assignments with KNULLI images without changing them")
 	fill := flag.Bool("fill-metadata", false, "fill missing KNULLI description, developer, publisher and genre once")
 	playing := flag.Bool("check-playing", false, "verify a running managed KNULLI game and preview cached rules offline")
@@ -226,6 +227,15 @@ func main() {
 			}
 		})
 	}
+	if *preview {
+		flag.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "check-metadata", "state", "roms", "servers", "pin", "adapter":
+			default:
+				log.Fatal("run -check-metadata separately")
+			}
+		})
+	}
 	if replacing && (*pin == "" || *replacement == "" || *track || *playing || *fill || *art || *menu || *inspect || *confirm || *diagnose || *checkState || *simulate != "" || *name != "" || *rotate || *savePath != "" || *media != "" || *bios != "" || *pause || *once) {
 		log.Fatal("run -replace-pin separately with the original -pin")
 	}
@@ -241,7 +251,7 @@ func main() {
 	if (*menu && *inspect) || (*art && (*menu || *inspect)) {
 		log.Fatal("choose one inspection mode")
 	}
-	inspecting := *inspect || *menu || *art
+	inspecting := *inspect || *menu || *art || *preview
 	if *confirm && (inspecting || *diagnose || *checkState || *simulate != "" || *name != "" || *rotate) {
 		log.Fatal("run -confirm-original-root separately")
 	}
@@ -405,6 +415,16 @@ func main() {
 			fmt.Printf("Verified metadata updates: %d\n", n)
 			if err != nil {
 				log.Fatal(err)
+			}
+			return
+		}
+		if *preview {
+			report, err := a.checkMetadata(knulli{})
+			if err != nil {
+				log.Fatal(err)
+			}
+			if json.NewEncoder(os.Stdout).Encode(report) != nil {
+				log.Fatal("cannot write metadata report")
 			}
 			return
 		}
