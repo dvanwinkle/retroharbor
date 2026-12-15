@@ -1,0 +1,166 @@
+package main
+
+import (
+	"bytes"
+	"crypto/md5"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+)
+
+var errMetadata = errors.New("metadata could not be verified")
+
+// EmulationStation uses an MD5 of the absolute path as a lookup key.
+// It is not an integrity check. Verify the file hashes and response path too.
+func (a *agent) fillMetadata(k knulli) (int, error) {
+	if err := k.idle(); err != nil {
+		return 0, err
+	}
+	var m manifest
+	if err := a.call("manifest", nil, &m); err != nil {
+		return 0, err
+	}
+	bundles, err := groups(m)
+	if err != nil {
+		return 0, err
+	}
+	root, err := filepath.Abs(a.roms.Name())
+	if err != nil {
+		return 0, errMetadata
+	}
+	raw, err := os.ReadFile(filepath.Join(a.state, "inventory.json"))
+	var inv inventory
+	if err != nil || json.Unmarshal(raw, &inv) != nil || inv == nil {
+		return 0, conflict
+	}
+	count := 0
+	for _, item := range m.Assets {
+		if item.Kind != "json" {
+			continue
+		}
+		b, ok := bundles[item.Game]
+		if !ok || !idRE.MatchString(item.ID) || !shaRE.MatchString(item.SHA) {
+			return count, conflict
+		}
+		if len(b.Files) != 1 {
+			continue
+		}
+		sys := path.Dir(b.Target)
+		old := inv[item.Game]
+		if !systemName.MatchString(sys) || old.Target != b.Target || len(old.Files) != 1 {
+			return count, conflict
+		}
+		info, err := a.roms.Lstat(sys)
+		if err != nil || !info.IsDir() || a.check(b.Target, b) != nil {
+			return count, conflict
+		}
+		for rel, f := range b.Files {
+			if old.Files[rel].SHA != f.SHA {
+				return count, conflict
+			}
+			if err := k.idle(); err != nil {
+				return count, err
+			}
+			res, err := a.request("assets/"+item.ID, nil, 0)
+			if err != nil {
+				return count, err
+			}
+			data, err := io.ReadAll(io.LimitReader(res.Body, 65537))
+			res.Body.Close()
+			if err != nil || len(data) > 65536 || checksum(data) != item.SHA {
+				return count, errMetadata
+			}
+			changed, err := k.fillFields(sys, filepath.Join(root, b.Target, rel), data)
+			if err != nil {
+				return count, err
+			}
+			if changed {
+				count++
+			}
+		}
+	}
+	return count, nil
+}
+
+func (k knulli) readFields(route, sys, file, id string) (map[string]string, error) {
+	res, err := k.local(route)
+	if err != nil {
+		return nil, errMetadata
+	}
+	defer res.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(res.Body, 131073))
+	var fields map[string]string
+	if err != nil || res.StatusCode != 200 || len(data) > 131072 || json.Unmarshal(data, &fields) != nil || fields["systemName"] != sys || fields["path"] != file || fields["id"] != id {
+		return nil, errMetadata
+	}
+	return fields, nil
+}
+
+func (k knulli) fillFields(sys, file string, data []byte) (bool, error) {
+	var src struct{ Description, Developer, Publisher, Genre string }
+	if json.Unmarshal(data, &src) != nil {
+		return false, errMetadata
+	}
+	id := fmt.Sprintf("%x", md5.Sum([]byte(file)))
+	route := "systems/" + sys + "/games/" + id
+	if err := k.idle(); err != nil {
+		return false, err
+	}
+	before, err := k.readFields(route, sys, file, id)
+	if err != nil {
+		return false, err
+	}
+	patch := map[string]string{}
+	for field, value := range map[string]string{"desc": src.Description, "developer": src.Developer, "publisher": src.Publisher, "genre": src.Genre} {
+		if before[field] == "" && strings.TrimSpace(value) != "" {
+			if strings.ContainsRune(value, 0) {
+				return false, errMetadata
+			}
+			patch[field] = value
+		}
+	}
+	if len(patch) == 0 {
+		return false, nil
+	}
+	body, err := json.Marshal(patch)
+	if err != nil {
+		return false, errMetadata
+	}
+	if err := k.idle(); err != nil {
+		return false, err
+	}
+	latest, err := k.readFields(route, sys, file, id)
+	if err != nil || !maps.Equal(before, latest) {
+		return false, errMetadata
+	}
+	res, err := k.localRequest(http.MethodPost, route, bytes.NewReader(body))
+	if err != nil {
+		return false, errMetadata
+	}
+	res.Body.Close()
+	if res.StatusCode != 200 {
+		return false, errMetadata
+	}
+	after, err := k.readFields(route, sys, file, id)
+	if err != nil {
+		return false, err
+	}
+	for field, value := range patch {
+		if after[field] != value {
+			return false, errMetadata
+		}
+	}
+	for field, value := range before {
+		if value != "" && after[field] != value {
+			return false, errMetadata
+		}
+	}
+	return true, nil
+}

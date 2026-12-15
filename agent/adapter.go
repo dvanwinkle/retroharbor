@@ -29,11 +29,21 @@ func (s simulator) reload() error { return save(filepath.Join(s.state, "refresh.
 type knulli struct{ endpoint string }
 
 func (k knulli) local(route string) (*http.Response, error) {
+	return k.localRequest(http.MethodGet, route, nil)
+}
+func (k knulli) localRequest(method, route string, body io.Reader) (*http.Response, error) {
 	if k.endpoint == "" {
 		k.endpoint = "http://127.0.0.1:1234"
 	}
 	c := http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return c.Get(k.endpoint + "/" + route)
+	req, err := http.NewRequest(method, k.endpoint+"/"+route, body)
+	if err != nil {
+		return nil, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	return c.Do(req)
 }
 func (k knulli) status() string {
 	r, err := k.local("runningGame")

@@ -107,3 +107,13 @@ Stop the agent and wait for EmulationStation to finish refreshing. Use an approv
 This diagnostic reads the current assignment and verifies each managed game directory against its expected contents and hashes. While idle, it reads the [frontend game index](https://github.com/batocera-linux/batocera-emulationstation/blob/master/es-app/src/services/HttpApi.cpp) for each verified platform. The JSON counts assigned games, verified directories and indexed games. A game counts once if at least one of its files matches both the exact absolute path and system name. An empty assignment, missing match, busy frontend or unsupported response produces a nonzero exit. A platform response is limited to 16 MiB.
 
 No reload, sync, gameplay or deployment report is triggered. Index membership does not prove a game appears under current filters or launches correctly. The route and response format need validation on Scarab.
+
+### Optional native text metadata test
+
+Use a disposable KNULLI installation with a backed-up gamelist, an approved native pairing and one indexed single-file game with a JSON sidecar. Stop the normal agent and avoid games, scraping or metadata editing during the test. This experimental command writes to EmulationStation.
+
+```sh
+./retroharbor-linux-arm64 -adapter knulli -fill-metadata -state ./private -roms /userdata/roms -servers https://games.example.org
+```
+
+The command checks the assigned game against its managed inventory and file hash, verifies the sidecar checksum, then fills empty description, developer, publisher and genre fields. It skips multi-file games and never sends titles, artwork, ratings, favorites or history. Each update is read back before counting it. Zero updates can mean no eligible fields. On error, inspect the gamelist before retrying. Earlier writes can remain in place. The frontend has no atomic edit lock, and persistence across reboot has not been tested. Normal sync leaves native text untouched.

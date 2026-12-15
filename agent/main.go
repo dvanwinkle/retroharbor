@@ -173,7 +173,11 @@ func main() {
 	menu := flag.Bool("check-menu", false, "check assigned game hashes and KNULLI menu index without syncing")
 	inspect := flag.Bool("check-install", false, "inspect an approved assignment against a fresh KNULLI ROM destination without syncing")
 	confirm := flag.Bool("confirm-original-root", false, "bind a legacy identity to its verified original ROM directory and adapter, then exit")
+	fill := flag.Bool("fill-metadata", false, "fill missing KNULLI description, developer, publisher and genre once")
 	flag.Parse()
+	if *fill && (*mode != "knulli" || *menu || *inspect || *confirm || *diagnose || *checkState || *simulate != "" || *name != "" || *rotate || *savePath != "" || *media != "" || *bios != "" || *pause) {
+		log.Fatal("run -fill-metadata separately with -adapter knulli")
+	}
 	if *menu && *inspect {
 		log.Fatal("choose one inspection mode")
 	}
@@ -200,7 +204,7 @@ func main() {
 	if *state == "" || *roms == "" {
 		log.Fatal("set -state and -roms")
 	}
-	if !inspecting && !*confirm {
+	if !inspecting && !*confirm && !*fill {
 		if err := os.MkdirAll(*state, 0700); err != nil {
 			log.Fatal(err)
 		}
@@ -295,11 +299,19 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	if inspecting {
+	if inspecting || *fill {
 		if a.identity.ID == "" || a.identity.Next != "" {
 			log.Fatal("use an enrolled device with no pending rotation")
 		}
 		a.token = a.identity.Token
+		if *fill {
+			n, err := a.fillMetadata(knulli{})
+			fmt.Printf("Verified metadata updates: %d\n", n)
+			if err != nil {
+				log.Fatal(err)
+			}
+			return
+		}
 		if *menu {
 			report, err := a.checkMenu(knulli{})
 			if err != nil {

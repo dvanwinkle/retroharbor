@@ -1,0 +1,113 @@
+package main
+
+import (
+	"crypto/md5"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+)
+
+func TestNativeMetadata(t *testing.T) {
+	for _, scenario := range []string{"fill", "busy", "wrong path", "bad hash", "ignored post", "concurrent edit", "changed history", "edited file"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := sample()
+			data := []byte(`{"title":"Server name","description":"Server text","developer":"Studio","genre":"Puzzle","players":4,"favorite":"false"}`)
+			item := extra{ID: randomKey()[:32], Kind: "json", SHA: checksum(data), Game: f.Game}
+			if scenario == "bad hash" {
+				item.SHA = randomKey()
+			}
+			m := manifest{Revision: 1, Files: []artifact{f}, Assets: []extra{item}}
+			a, _ := testAgent(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "GET" {
+					t.Error("unexpected server write")
+				}
+				switch r.URL.Path {
+				case "/api/v1/agent/manifest":
+					w.Header().Set("Content-Type", "application/json")
+					json.NewEncoder(w).Encode(m)
+				case "/api/v1/agent/assets/" + item.ID:
+					w.Write(data)
+				default:
+					t.Error("unexpected API path")
+				}
+			})
+			inv, err := groups(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = save(filepath.Join(a.state, "inventory.json"), inv); err != nil {
+				t.Fatal(err)
+			}
+			dir := filepath.Join(a.roms.Name(), inv[f.Game].Target)
+			if err = os.MkdirAll(dir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			file := filepath.Join(dir, "Moon.gb")
+			contents := "abcdef"
+			if scenario == "edited file" {
+				contents = "edited"
+			}
+			if err = os.WriteFile(file, []byte(contents), 0600); err != nil {
+				t.Fatal(err)
+			}
+			id := fmt.Sprintf("%x", md5.Sum([]byte(file)))
+			var posted, reads atomic.Int32
+			es := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/runningGame" {
+					if scenario == "busy" && reads.Load() > 0 {
+						w.WriteHeader(200)
+						return
+					}
+					w.WriteHeader(201)
+					fmt.Fprint(w, `{"msg":"NO GAME RUNNING"}`)
+					return
+				}
+				if r.URL.Path != "/systems/gb/games/"+id {
+					t.Error("unexpected frontend route")
+					return
+				}
+				if r.Method == "POST" {
+					posted.Add(1)
+					var patch map[string]string
+					if r.Header.Get("Content-Type") != "application/json" || json.NewDecoder(r.Body).Decode(&patch) != nil || len(patch) != 2 || patch["developer"] != "Studio" || patch["genre"] != "Puzzle" {
+						t.Error("unsafe patch")
+					}
+					return
+				}
+				reads.Add(1)
+				fields := map[string]string{"systemName": "gb", "path": file, "id": id, "name": "Custom", "desc": "Personal", "favorite": "true", "playcount": "8"}
+				if scenario == "concurrent edit" && reads.Load() > 1 {
+					fields["developer"] = "New local value"
+				}
+				if scenario == "wrong path" {
+					fields["path"] = "other"
+				}
+				if posted.Load() > 0 && scenario != "ignored post" {
+					fields["developer"] = "Studio"
+					fields["genre"] = "Puzzle"
+				}
+				if posted.Load() > 0 && scenario == "changed history" {
+					fields["playcount"] = "0"
+				}
+				json.NewEncoder(w).Encode(fields)
+			}))
+			defer es.Close()
+			k := knulli{endpoint: es.URL}
+			n, err := a.fillMetadata(k)
+			wantPost := scenario == "fill" || scenario == "ignored post" || scenario == "changed history"
+			if (err == nil) != (scenario == "fill") || (n == 1) != (scenario == "fill") || (posted.Load() == 1) != wantPost {
+				t.Fatalf("count %d posts %d err %v", n, posted.Load(), err)
+			}
+			if scenario == "fill" {
+				if n, err = a.fillMetadata(k); err != nil || n != 0 || posted.Load() != 1 {
+					t.Fatal("reapplied metadata")
+				}
+			}
+		})
+	}
+}
