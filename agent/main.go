@@ -28,11 +28,12 @@ type agent struct {
 	rate        int64
 	pause       bool
 	*connection
-	state    string
-	roms     *os.Root
-	saves    *os.Root
-	identity identity
-	adapter  frontend
+	state       string
+	roms        *os.Root
+	saves       *os.Root
+	nativeSaves []saveBinding
+	identity    identity
+	adapter     frontend
 }
 
 func randomKey() string { var b [32]byte; cryptoRead(b[:]); return hex.EncodeToString(b[:]) }
@@ -160,6 +161,14 @@ func main() {
 	rotate := flag.Bool("rotate", false, "rotate device token")
 	once := flag.Bool("once", false, "one reconciliation")
 	savePath := flag.String("saves", "", "optional mirrored save directory")
+	var bindings []saveBinding
+	flag.Func("native-save", "explicit KNULLI backup mapping GAME_ID=filename.srm (repeatable)", func(value string) error {
+		binding, err := parseSaveBinding(value)
+		if err == nil {
+			bindings = append(bindings, binding)
+		}
+		return err
+	})
 	media := flag.String("media", "", "optional immutable metadata and artwork directory")
 	bios := flag.String("bios", "", "optional firmware directory")
 	approved := flag.String("allowlist", "", "local platform/filename to SHA-256 JSON file")
@@ -182,6 +191,9 @@ func main() {
 	recoverRevision := flag.Int64("recover-inventory", 0, "explicitly reclaim verified KNULLI folders for the specified assignment revision")
 	storageTest := flag.String("test-persistence", "", "Linux state reboot test. Use start or the printed verification code")
 	flag.Parse()
+	if len(bindings) > 0 && (*mode != "knulli" || *savePath == "" || !directory(strings.TrimRight(*savePath, "/"))) {
+		log.Fatal("native save mappings require -adapter knulli and an existing unlinked -saves directory")
+	}
 	persistenceRequested := false
 	flag.Visit(func(f *flag.Flag) {
 		if f.Name == "test-persistence" {
@@ -298,6 +310,7 @@ func main() {
 	}
 	defer root.Close()
 	a := agent{state: *state, roms: root, adapter: simulator{*state}}
+	a.nativeSaves = bindings
 	a.rate = *rate
 	a.pause = *pause
 	if *rate < 0 || (*rate > 0 && *rate < 1024) {

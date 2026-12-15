@@ -97,3 +97,7 @@ Removed games have no current assignment entry to constrain which folder gets ar
 ## 022 · Require menu evidence for native removals
 
 Extend decision 015 to cover removals. Record the prior managed paths in private state before archiving. The active inventory still controls file operations. Pending removal records only identify index entries to check. Keep them across retries and restarts until a successful index read shows the old paths absent or a new assignment restores the same target. Require valid absolute paths and the expected system for removal checks. An unavailable platform index cannot prove absence. Physical behavior after the last game leaves a system remains unverified.
+
+## 023 · Require explicit flat save mappings on KNULLI
+
+A platform save folder can contain unrelated games and multiple versions with identical names. Require an operator-selected game ID and filename, derive the platform from the validated inventory and reject ambiguous managed stems. Keep the existing mirrored convention by default. Scope duplicate detection to the game and path. Use the existing snapshot queue, hash receipt and separate restore copies. Matching names cannot establish ownership of unmanaged saves.

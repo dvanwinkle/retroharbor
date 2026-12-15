@@ -12,7 +12,6 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
-
 	"syscall"
 	"time"
 )
@@ -34,16 +33,18 @@ func checksum(raw []byte) string { return fmt.Sprintf("%x", sha256.Sum256(raw)) 
 
 // Accept stable, regular saves from a configured tree that mirrors managed ROM directories.
 func (a *agent) capture(q *saveQueue, file string) error {
-	var inv inventory
-	raw, err := os.ReadFile(filepath.Join(a.state, "inventory.json"))
+	inv, err := readInventory(filepath.Join(a.state, "inventory.json"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if err = json.Unmarshal(raw, &inv); err != nil {
-		return err
+	if q.Last == nil {
+		q.Last = map[string]string{}
+	}
+	if len(a.nativeSaves) > 0 {
+		return a.captureNative(inv, q, file)
 	}
 	for game, b := range inv {
 		if !shaRE.MatchString(game) {
@@ -56,6 +57,13 @@ func (a *agent) capture(q *saveQueue, file string) error {
 		if err != nil || !system.IsDir() {
 			return conflict
 		}
+		folder, err := a.saves.Lstat(b.Target)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil || !folder.IsDir() {
+			return conflict
+		}
 		entries, err := fs.ReadDir(a.saves.FS(), b.Target)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
@@ -63,37 +71,39 @@ func (a *agent) capture(q *saveQueue, file string) error {
 		if err != nil {
 			return err
 		}
-		folder, err := a.saves.Lstat(b.Target)
-		if err != nil || !folder.IsDir() {
-			return conflict
-		}
 		for _, entry := range entries {
 			name := entry.Name()
 			if !saveName.MatchString(name) || !entry.Type().IsRegular() {
 				continue
 			}
 			source := path.Join(b.Target, name)
-			item, err := readStable(a.saves, source)
-			if err != nil {
-				return err
-			}
-			if len(item) == 0 {
-				continue
-			}
-			sha := checksum(item)
-			if q.Last[source] == sha {
-				continue
-			}
-			id := randomKey()
-			if err = save(filepath.Join(a.state, id+".pending"), snapshot{game, name, sha, id, item}); err != nil {
-				return err
-			}
-			q.Last[source] = sha
-			q.Pending = append(q.Pending, id)
-			if err = save(file, q); err != nil {
+			if err := a.queueSave(q, file, game, name, source, source); err != nil {
 				return err
 			}
 		}
+	}
+	return nil
+}
+func (a *agent) queueSave(q *saveQueue, file, game, name, source, key string) error {
+	item, err := readStable(a.saves, source)
+	if err != nil {
+		return err
+	}
+	if len(item) == 0 {
+		return nil
+	}
+	sha := checksum(item)
+	if q.Last[key] == sha {
+		return nil
+	}
+	id := randomKey()
+	if err = save(filepath.Join(a.state, id+".pending"), snapshot{game, name, sha, id, item}); err != nil {
+		return err
+	}
+	q.Last[key] = sha
+	q.Pending = append(q.Pending, id)
+	if err = save(file, q); err != nil {
+		return err
 	}
 	return nil
 }
