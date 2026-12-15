@@ -31,3 +31,7 @@ Asset transfers can take place after game publication. Check the local running-g
 ## 006 · Separate destination inspection from deployment
 
 An applied revision on temporary storage cannot establish readiness on the native ROM volume. Use an authenticated manifest GET and read-only local checks for the proposed destination. Treat existing game directories as occupied even when the agent has an inventory for a different location. Never infer ownership or acknowledge a revision from this report.
+
+## 007 · Bind the local inventory to one deployment destination
+
+A server revision belongs to a paired device. Persist a digest of the resolved ROM directory and adapter with its private identity before enrollment. Reject changes locally before normal synchronization, including the already-applied fast path. A read-only inspection remains independent. Existing identities require explicit confirmation of their original settings and verification of any recorded games. This prevents accidental path and adapter changes but does not identify removable media or protect against state tampering. No protocol or database migration is required.

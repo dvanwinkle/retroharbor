@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-type identity struct{ Token, Next, Pin, ID string }
+type identity struct{ Token, Next, Pin, ID, Destination string }
 type heartbeat struct {
 	ID, State         string
 	Revision, Applied int64
@@ -171,7 +171,11 @@ func main() {
 	diagnose := flag.Bool("probe", false, "read-only KNULLI compatibility report")
 	checkState := flag.Bool("check-state", false, "check an existing state directory without pairing or writing")
 	inspect := flag.Bool("check-install", false, "inspect an approved assignment against a fresh KNULLI ROM destination without syncing")
+	confirm := flag.Bool("confirm-original-root", false, "bind a legacy identity to its verified original ROM directory and adapter, then exit")
 	flag.Parse()
+	if *confirm && (*inspect || *diagnose || *checkState || *simulate != "" || *name != "" || *rotate) {
+		log.Fatal("run -confirm-original-root separately")
+	}
 	if *inspect && (*diagnose || *checkState || *simulate != "" || *name != "" || *rotate || *savePath != "" || *media != "" || *bios != "") {
 		log.Fatal("run -check-install separately from other operations")
 	}
@@ -191,7 +195,7 @@ func main() {
 	if *state == "" || *roms == "" {
 		log.Fatal("set -state and -roms")
 	}
-	if !*inspect {
+	if !*inspect && !*confirm {
 		if err := os.MkdirAll(*state, 0700); err != nil {
 			log.Fatal(err)
 		}
@@ -273,6 +277,15 @@ func main() {
 		}
 		return
 	}
+	if !*inspect {
+		if err = a.bindDestination(*mode, *confirm); err != nil {
+			log.Fatal(err)
+		}
+		if *confirm {
+			fmt.Println("Original ROM directory and adapter bound locally")
+			return
+		}
+	}
 	a.connection, err = connect(strings.Split(*origins, ","), *pin, nil)
 	if err != nil {
 		log.Fatal(err)
@@ -299,7 +312,7 @@ func main() {
 			log.Fatal("already enrolled")
 		}
 		if a.identity.Token == "" {
-			a.identity = identity{Token: randomKey(), Pin: *pin}
+			a.identity.Token, a.identity.Pin = randomKey(), *pin
 			if err = a.persist(); err != nil {
 				log.Fatal(err)
 			}

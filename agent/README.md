@@ -83,3 +83,15 @@ Stop the agent first. With an approved identity and an assigned collection, run 
 The agent requests the current manifest even if that revision was acknowledged on temporary storage. It checks EmulationStation status, counts missing or linked platform directories and occupied game destinations, and compares game bytes plus 1 MiB against the free space at the ROM root. The JSON report omits titles, hashes, paths and device identifiers. A nonzero exit means a check failed or the assignment is empty.
 
 This command does not download games, modify the inventory, report deployment status or reload the menu. A pass assumes one filesystem and does not test writability, allocation overhead, add-ons, supported extensions or menu visibility. Do not switch a running installation to a new root by reusing its inventory.
+
+### Keep device state with its original ROM folder
+
+New pairings remember the resolved ROM directory and adapter. Changing either stops synchronization before the agent uses a previous deployment receipt or inventory. For a native test after a simulator run, keep the old state intact, use a fresh private state directory, pair a new device with the native adapter and assign the test collection to it. The read-only `-check-install` command can still inspect another destination.
+
+For pre-upgrade identities, stop the old agent and back up its private state. Only if you can independently confirm the original settings, run the following once with the original paths and adapter.
+
+```sh
+./retroharbor-linux-arm64 -confirm-original-root -state ./private -roms ./roms -adapter sim
+```
+
+This local upgrade checks recorded game folders and hashes, saves the binding and exits. An empty or absent inventory provides no evidence of the original location, so confirmation relies on the operator. If content is incomplete, finish the transfer with the previous binary first. Never use confirmation to switch destinations. A different card mounted at the same path cannot be detected by this check.
