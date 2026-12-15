@@ -54,17 +54,50 @@ func (a *agent) checkPlaying(k knulli, clock func() time.Time) (playReport, erro
 		return r, nil
 	}
 	r.Status = "unmatched"
-	root, err := filepath.Abs(a.roms.Name())
+	id, err := a.verifyRunning(k, current)
+	if err != nil {
+		return playReport{}, err
+	}
+	if id == "" {
+		return r, nil
+	}
+	r.Status = "verified"
+	s, err := a.loadPlay()
+	if errors.Is(err, fs.ErrNotExist) {
+		r.CachedRule = "unavailable"
+		return r, nil
+	}
 	if err != nil {
 		return playReport{}, errRunning
 	}
+	now := clock()
+	switch {
+	case s.Policy.Revision <= 0:
+		r.CachedRule = "unavailable"
+	case now.Unix() < s.Last || now.Unix() < s.Policy.Issued:
+		r.CachedRule = "clock-unreliable"
+	case now.Unix() >= s.Policy.Expires:
+		r.CachedRule = "expired"
+	case s.remaining(id, now) > 0:
+		r.CachedRule = "would-allow"
+	default:
+		r.CachedRule = "would-block"
+	}
+	return r, nil
+}
+
+func (a *agent) verifyRunning(k knulli, current runningGame) (string, error) {
+	root, err := filepath.Abs(a.roms.Name())
+	if err != nil {
+		return "", errRunning
+	}
 	raw, err := os.ReadFile(filepath.Join(a.state, "inventory.json"))
 	if errors.Is(err, fs.ErrNotExist) {
-		return r, nil
+		return "", nil
 	}
 	var inv inventory
 	if err != nil || json.Unmarshal(raw, &inv) != nil || inv == nil {
-		return playReport{}, errRunning
+		return "", errRunning
 	}
 	for id, b := range inv {
 		if !shaRE.MatchString(id) || b.Target != current.SystemName+"/RetroHarbor-"+id {
@@ -76,37 +109,15 @@ func (a *agent) checkPlaying(k knulli, clock func() time.Time) (playReport, erro
 			}
 			info, err := a.roms.Lstat(current.SystemName)
 			if err != nil || !info.IsDir() || f.Game != id || a.check(b.Target, b) != nil {
-				return playReport{}, errRunning
+				return "", errRunning
 			}
 			// Hashing a multi-file game may take long enough for the user to exit.
 			again, err := k.running()
 			if err != nil || again != current {
-				return playReport{}, errRunning
+				return "", errRunning
 			}
-			r.Status = "verified"
-			s, err := a.loadPlay()
-			if errors.Is(err, fs.ErrNotExist) {
-				r.CachedRule = "unavailable"
-				return r, nil
-			}
-			if err != nil {
-				return playReport{}, errRunning
-			}
-			now := clock()
-			switch {
-			case s.Policy.Revision <= 0:
-				r.CachedRule = "unavailable"
-			case now.Unix() < s.Last || now.Unix() < s.Policy.Issued:
-				r.CachedRule = "clock-unreliable"
-			case now.Unix() >= s.Policy.Expires:
-				r.CachedRule = "expired"
-			case s.remaining(id, now) > 0:
-				r.CachedRule = "would-allow"
-			default:
-				r.CachedRule = "would-block"
-			}
-			return r, nil
+			return id, nil
 		}
 	}
-	return r, nil
+	return "", nil
 }

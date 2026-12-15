@@ -55,3 +55,7 @@ A busy status alone does not identify a managed game. For an explicit offline ch
 ## 012 · Check native assignments before staging games
 
 A desktop simulator can create platform folders on an empty volume. On a handheld, a missing platform folder may indicate a wrong mapping or unavailable card. Require real platform directories for native operations, check every new destination before starting transfers and account for partial downloads. Keep per-game atomic publication, hash verification and exclusive rename checks because free space and files may change during transfer.
+
+## 013 · Observe one session independently of enforcement
+
+Explicit foreground observation uses two matching frontend samples per interval and the existing private usage file. Persist completed intervals only, split at UTC midnight and reject gaps over ten seconds or inconsistent clocks. Restarting the observer starts a new interval. Policy synchronization later sends cumulative daily counts so repeated receipts cannot double-charge a day. The simulator shares date splitting but still reserves intervals in advance. A sampled running game does not establish active input or enforce a limit.

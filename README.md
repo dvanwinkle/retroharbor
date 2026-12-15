@@ -66,11 +66,13 @@ Players sign in with their own usernames and passwords. A pending request can be
 
 Assign a freshly approved device to a player before the first deployment. Only approved games can be assigned to that device. Select a matching collection under Devices. Ready requires the device to acknowledge the revision. Disabling a player invalidates sessions and revokes assigned devices without deleting installed content. The current server has a single optional family group and one administrator. Recovery copies are managed centrally by this administrator and restricted to devices assigned to the same player. Unassigned devices share the administrator’s save scope.
 
-### Play rules · simulator only
+### Play rules and experimental session measurement
 
 Expand a player under Family and requests to set school-night and weekend end hours, daily and weekly minutes and rating limits. Schedules use UTC and the week starts Monday. Set a rating in local JSON as a string such as E, E10+, T, M, AO or a PEGI value of 3, 7, 12, 16 or 18. Content without a recognized rating follows the unrated switch. An explicit denial wins over an allow exception. Select cards before editing exceptions. These choices further restrict the catalog already shared with that player. The server checks new requests, approvals, deployments and download access.
 
 The simulator stores the received policy, including its allowed game IDs, for seven days. It rejects new simulated sessions after expiry or backward clock movement and reserves up to five seconds before each interval. A restart can therefore count a few extra seconds. A temporary extension overrides time limits until 15 minutes after the server action and does not override game eligibility. The player total combines reported time today. Limits are enforced separately per device and cannot prevent playing on two offline devices. Clock jumps, lost state, unrestricted launchers and removable storage can bypass controls.
+
+The [KNULLI agent](agent/README.md#measure-one-knulli-session-offline) includes an opt-in foreground session observer. It stores estimated running time locally and reports daily totals on the next normal policy sync. Hardware verification remains pending.
 
 **No real emulator enforcement is claimed.** Policy received means stored, not enforced by KNULLI. A simulated session warns before expiry and exits cooperatively. No emulator is terminated and no frontend is locked down. Real hardware tests remain required.
 

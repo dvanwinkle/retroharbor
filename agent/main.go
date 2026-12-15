@@ -176,9 +176,13 @@ func main() {
 	art := flag.Bool("check-artwork", false, "compare verified PNG assignments with KNULLI images without changing them")
 	fill := flag.Bool("fill-metadata", false, "fill missing KNULLI description, developer, publisher and genre once")
 	playing := flag.Bool("check-playing", false, "verify a running managed KNULLI game and preview cached rules offline")
+	track := flag.Bool("track-play", false, "record one active KNULLI session locally until exit or game change")
 	flag.Parse()
-	if *playing && (*mode != "knulli" || *fill || *art || *menu || *inspect || *confirm || *diagnose || *checkState || *simulate != "" || *name != "" || *rotate || *savePath != "" || *media != "" || *bios != "" || *pause) {
-		log.Fatal("run -check-playing separately with -adapter knulli")
+	if *track && *playing {
+		log.Fatal("choose one play operation")
+	}
+	if (*playing || *track) && (*mode != "knulli" || *fill || *art || *menu || *inspect || *confirm || *diagnose || *checkState || *simulate != "" || *name != "" || *rotate || *savePath != "" || *media != "" || *bios != "" || *pause) {
+		log.Fatal("run the play operation separately with -adapter knulli")
 	}
 	if *fill && (*art || *mode != "knulli" || *menu || *inspect || *confirm || *diagnose || *checkState || *simulate != "" || *name != "" || *rotate || *savePath != "" || *media != "" || *bios != "" || *pause) {
 		log.Fatal("run -fill-metadata separately with -adapter knulli")
@@ -209,7 +213,7 @@ func main() {
 	if *state == "" || *roms == "" {
 		log.Fatal("set -state and -roms")
 	}
-	if !inspecting && !*confirm && !*fill && !*playing {
+	if !inspecting && !*confirm && !*fill && !*playing && !*track {
 		if err := os.MkdirAll(*state, 0700); err != nil {
 			log.Fatal(err)
 		}
@@ -300,9 +304,17 @@ func main() {
 			return
 		}
 	}
-	if *playing {
+	if *playing || *track {
 		if a.identity.ID == "" {
 			log.Fatal("use a paired native installation")
+		}
+		if *track {
+			seconds, err := a.trackPlay(knulli{}, time.Now, time.Sleep)
+			fmt.Printf("Recorded %d seconds locally. No play limits enforced.\n", seconds)
+			if err != nil {
+				log.Fatal(err)
+			}
+			return
 		}
 		report, err := a.checkPlaying(knulli{}, time.Now)
 		if err != nil {

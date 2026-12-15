@@ -108,8 +108,9 @@ func (a *agent) simulate(game string, seconds int) error {
 			n = min(n, left-60)
 		}
 		// Reserve the next interval before play so a crash cannot reset the budget.
-		state.Last = now.Unix() + int64(n)
-		state.Days[now.Format(time.DateOnly)] += n
+		if _, err = state.recordInterval(now, now.Add(time.Duration(n)*time.Second)); err != nil {
+			return err
+		}
 		if err = save(filepath.Join(a.state, "play.json"), state); err != nil {
 			return err
 		}

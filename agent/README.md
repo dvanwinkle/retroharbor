@@ -153,3 +153,15 @@ Enforced is always false. This snapshot cannot block play, measure elapsed playt
 KNULLI and Batocera sync now require existing, non-linked platform directories. Before downloading a batch, the agent checks the assigned platform folders, rejects occupied new destinations and estimates the remaining game bytes across the collection, crediting regular staged partial files. Missing platform folders also block archiving on removal. Check the platform mapping and mounted storage before retrying.
 
 The estimate assumes one ROM filesystem and leaves 1 MiB free. Per-file capacity and hash checks still run. A later failure can leave individual verified games installed without acknowledgment of the full revision.
+
+### Measure one KNULLI session offline
+
+For a supervised test with a paired native device, sync a player policy first. Stop the regular agent, launch a managed test game, then start the foreground observer with the same private state and ROM root.
+
+```sh
+./retroharbor-linux-arm64 -adapter knulli -track-play -state ./private -roms /userdata/roms
+```
+
+After verifying the active game, the observer samples the local frontend every five seconds. It saves daily totals locally while the same game remains active, including time beyond configured limits. It exits on game change, exit, sample failure, unreliable clock or policy expiry. Resume normal sync to report daily seconds through the existing policy acknowledgment. No game name or filename is added to the report.
+
+This estimates running time, including pauses. It can miss short sessions, the final partial interval and time before verification. It cannot distinguish an immediate restart of the same game between samples. No tracking runs by default. This command neither blocks play nor stops an emulator. Physical testing remains pending.
