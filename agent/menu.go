@@ -12,7 +12,7 @@ import (
 )
 
 var systemName = regexp.MustCompile(`^[A-Za-z0-9_+-]{1,80}$`)
-var errIndexPending = errors.New("waiting for the frontend to index assigned games")
+var errIndexPending = errors.New("waiting for the frontend index to reflect game changes")
 var errIndex = errors.New("cannot verify frontend game index")
 
 type menuReport struct {
@@ -35,12 +35,20 @@ func (a *agent) checkMenu(k knulli) (menuReport, error) {
 	if err != nil {
 		return menuReport{}, err
 	}
-	return a.indexReport(k, m.Revision, bundles, true)
+	return a.indexReport(k, m.Revision, bundles, inspectMenu)
 }
+
+type indexMode int
+
+const (
+	inspectMenu indexMode = iota
+	verifyAdded
+	verifyRemoved
+)
 
 // Native sync already verifies each bundle during reconciliation. The
 // independent diagnostic must verify it again before trusting the index.
-func (a *agent) indexReport(k knulli, revision int64, bundles inventory, verify bool) (menuReport, error) {
+func (a *agent) indexReport(k knulli, revision int64, bundles inventory, mode indexMode) (menuReport, error) {
 	root, err := filepath.Abs(a.roms.Name())
 	if err != nil {
 		return menuReport{}, errIndex
@@ -52,7 +60,7 @@ func (a *agent) indexReport(k knulli, revision int64, bundles inventory, verify 
 		if !systemName.MatchString(sys) {
 			return menuReport{}, errIndex
 		}
-		if verify {
+		if mode == inspectMenu {
 			fi, err := a.roms.Lstat(sys)
 			if err != nil || !fi.IsDir() || a.check(b.Target, b) != nil {
 				continue
@@ -71,7 +79,7 @@ func (a *agent) indexReport(k knulli, revision int64, bundles inventory, verify 
 		if err := k.idle(); err != nil {
 			return menuReport{}, err
 		}
-		if err := k.matchIndex(sys, want, found); err != nil {
+		if err := k.matchIndex(sys, want, found, mode); err != nil {
 			return menuReport{}, err
 		}
 	}
@@ -80,7 +88,7 @@ func (a *agent) indexReport(k knulli, revision int64, bundles inventory, verify 
 	return r, nil
 }
 
-func (k knulli) matchIndex(sys string, want map[string]string, found map[string]bool) error {
+func (k knulli) matchIndex(sys string, want map[string]string, found map[string]bool, mode indexMode) error {
 	res, err := k.local("systems/" + sys + "/games")
 	if err != nil {
 		return errIndex
@@ -97,6 +105,10 @@ func (k knulli) matchIndex(sys string, want map[string]string, found map[string]
 	for dec.More() {
 		var game struct{ Path, SystemName string }
 		if dec.Decode(&game) != nil {
+			return errIndex
+		}
+		// A partial or unrelated entry cannot prove that a removed path is absent.
+		if mode == verifyRemoved && (game.SystemName != sys || !filepath.IsAbs(game.Path) || filepath.Clean(game.Path) != game.Path) {
 			return errIndex
 		}
 		if id, ok := want[game.Path]; ok && game.SystemName == sys {
@@ -144,7 +156,7 @@ func (a *agent) refreshNative(k knulli, revision int64, desired inventory) error
 	if len(desired) == 0 {
 		return nil
 	}
-	report, err := a.indexReport(k, revision, desired, false)
+	report, err := a.indexReport(k, revision, desired, verifyAdded)
 	if err != nil {
 		return err
 	}
@@ -152,4 +164,38 @@ func (a *agent) refreshNative(k knulli, revision int64, desired inventory) error
 		return errIndexPending
 	}
 	return nil
+}
+
+// Record old paths before moving any folder. On restart the active inventory
+// may already be empty. This journal never authorizes a filesystem change.
+func (a *agent) pendingRemovals(desired, managed inventory) (inventory, error) {
+	name := filepath.Join(a.state, "native-removals.json")
+	pending, err := readInventory(name)
+	if errors.Is(err, os.ErrNotExist) {
+		pending = inventory{}
+	} else if err != nil {
+		return nil, err
+	}
+	changed := false
+	for id, b := range managed {
+		if _, keep := desired[id]; !keep {
+			if old, ok := pending[id]; ok && old.Target != b.Target {
+				return nil, conflict
+			}
+			pending[id] = b
+			changed = true
+		}
+	}
+	for id, b := range pending {
+		if next, ok := desired[id]; ok && next.Target == b.Target {
+			delete(pending, id)
+			changed = true
+		}
+	}
+	if changed {
+		if err := save(name, pending); err != nil {
+			return nil, err
+		}
+	}
+	return pending, nil
 }

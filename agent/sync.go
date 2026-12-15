@@ -267,6 +267,13 @@ func (a *agent) apply(m manifest) error {
 			return err
 		}
 	}
+	var pending inventory
+	if _, native := a.adapter.(knulli); native {
+		pending, err = a.pendingRemovals(desired, managed)
+		if err != nil {
+			return err
+		}
+	}
 	for key, b := range managed {
 		if _, keep := desired[key]; keep {
 			continue
@@ -299,7 +306,17 @@ func (a *agent) apply(m manifest) error {
 		return err
 	}
 	if k, ok := a.adapter.(knulli); ok {
-		return a.refreshNative(k, m.Revision, desired)
+		if err = a.refreshNative(k, m.Revision, desired); err != nil || len(pending) == 0 {
+			return err
+		}
+		removed, err := a.indexReport(k, m.Revision, pending, verifyRemoved)
+		if err != nil {
+			return err
+		}
+		if removed.Indexed != 0 {
+			return errIndexPending
+		}
+		return save(filepath.Join(a.state, "native-removals.json"), inventory{})
 	}
 	return a.adapter.reload()
 }

@@ -115,3 +115,77 @@ func TestNativeRefreshReceipt(t *testing.T) {
 		}
 	}
 }
+
+func TestRemovalWaitsForIndexAcrossRestarts(t *testing.T) {
+	f := sample()
+	inv, err := groups(manifest{Files: []artifact{f}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, _ := testAgent(t, func(http.ResponseWriter, *http.Request) { t.Error("unexpected transfer") })
+	dir := filepath.Join(a.roms.Name(), inv[f.Game].Target)
+	if err = os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "Moon.gb")
+	if err = os.WriteFile(file, []byte("abcdef"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = save(filepath.Join(a.state, "inventory.json"), inv); err != nil {
+		t.Fatal(err)
+	}
+	var reloads, reads atomic.Int32
+	es := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/runningGame":
+			w.WriteHeader(201)
+			fmt.Fprint(w, `{"msg":"NO GAME RUNNING"}`)
+		case "/reloadgames":
+			reloads.Add(1)
+		case "/systems/gb/games":
+			switch reads.Add(1) {
+			case 1:
+				json.NewEncoder(w).Encode([]runningGame{{file, "gb"}})
+			case 2:
+				fmt.Fprint(w, "[{}]")
+			case 3:
+				fmt.Fprint(w, `[{"systemName":"gb","path":"/other.gb"}]`)
+			default:
+				t.Error("rechecked cleared removal")
+			}
+		default:
+			t.Error("unexpected frontend action")
+		}
+	}))
+	defer es.Close()
+	for _, want := range []error{errIndexPending, errIndex, nil, nil} {
+		restart := agent{state: a.state, roms: a.roms, adapter: knulli{endpoint: es.URL}}
+		if err := restart.apply(manifest{Revision: 2}); err != want {
+			t.Fatalf("got %v want %v", err, want)
+		}
+	}
+	if reloads.Load() != 1 || reads.Load() != 3 {
+		t.Fatal("incorrect reload or index retry count")
+	}
+	archived, err := filepath.Glob(filepath.Join(filepath.Dir(dir), ".removed-*", "Moon.gb"))
+	if err != nil || len(archived) != 1 {
+		t.Fatal("missing or duplicate archive")
+	}
+	if data, err := os.ReadFile(archived[0]); err != nil || string(data) != "abcdef" {
+		t.Fatal("archive changed")
+	}
+}
+
+func TestReassignmentCancelsPendingRemoval(t *testing.T) {
+	a := agent{state: t.TempDir()}
+	inv, err := groups(manifest{Files: []artifact{sample()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pending, err := a.pendingRemovals(nil, inv); err != nil || len(pending) != 1 {
+		t.Fatal("missing removal")
+	}
+	if pending, err := a.pendingRemovals(inv, nil); err != nil || len(pending) != 0 {
+		t.Fatal("reassignment still pending")
+	}
+}

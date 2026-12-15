@@ -93,3 +93,7 @@ Apply the artwork audit's full PNG validation to both newly downloaded and exist
 ## 021 · Validate the full inventory before reconciliation
 
 Removed games have no current assignment entry to constrain which folder gets archived. Verify each recorded target and relative file path against the same artifact mapping used for incoming manifests, require unique staging paths and reject linked journals before processing any entry. Keep the existing content verification before moving directories. Structural validation cannot establish provenance, so private storage and trusted backups remain necessary.
+
+## 022 · Require menu evidence for native removals
+
+Extend decision 015 to cover removals. Record the prior managed paths in private state before archiving. The active inventory still controls file operations. Pending removal records only identify index entries to check. Keep them across retries and restarts until a successful index read shows the old paths absent or a new assignment restores the same target. Require valid absolute paths and the expected system for removal checks. An unavailable platform index cannot prove absence. Physical behavior after the last game leaves a system remains unverified.
