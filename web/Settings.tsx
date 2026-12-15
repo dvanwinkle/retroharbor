@@ -1,0 +1,138 @@
+import { useState } from "react";
+import type { LibraryData } from "./Library";
+import { CopyButton, Pill, useAction, type Api } from "./ui";
+
+const firmwareTones: Record<string, [string, string]> = {
+  verified: ["Verified", "good"],
+  missing: ["Missing", "warn"],
+  conflict: ["Checksum conflict", "bad"],
+  unreadable: ["Unreadable", "bad"],
+};
+
+export function Settings({
+  api,
+  data,
+  onMapped,
+}: {
+  api: Api;
+  data: LibraryData;
+  onMapped: () => void;
+}) {
+  const { run, busy, alert } = useAction();
+  const [saved, setSaved] = useState("");
+  return (
+    <>
+      <section className="head">
+        <div>
+          <h1>Library settings</h1>
+          <p>Server connection, platform names and firmware checks</p>
+        </div>
+      </section>
+      {alert}
+      <section className="panel">
+        <h2>Server connection</h2>
+        {data.endpoint ? (
+          <p className="row">
+            <Pill tone="good">HTTPS</Pill> <code>{data.endpoint}</code>
+            <CopyButton text={data.endpoint} />
+          </p>
+        ) : (
+          <p>
+            Local access only. Set PUBLIC_URL after configuring a trusted HTTPS
+            proxy.
+          </p>
+        )}
+      </section>
+      {data.total > 0 && (
+        <section className="panel">
+          <h2>Platform mappings</h2>
+          <p>
+            Map each imported platform to a display name. Shared names group
+            platforms in filters. Game IDs and collections stay intact.
+          </p>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const f = new FormData(e.currentTarget);
+              const changed = Object.entries(data.mappings).filter(
+                ([source, label]) => String(f.get(source)).trim() !== label,
+              );
+              void run(async () => {
+                for (const [source] of changed)
+                  await api("platforms", { source, label: f.get(source) });
+                setSaved(changed.length ? "Saved." : "No changes to save.");
+                onMapped();
+              });
+            }}
+          >
+            <table className="table">
+              <thead>
+                <tr>
+                  <th scope="col">Folder</th>
+                  <th scope="col">Display name</th>
+                </tr>
+              </thead>
+              <tbody>
+                {Object.entries(data.mappings).map(([source, label]) => (
+                  <tr key={source + ":" + label}>
+                    <th scope="row">
+                      <code>{source}</code>
+                    </th>
+                    <td>
+                      <input
+                        aria-label={"Display name for " + source}
+                        name={source}
+                        maxLength={80}
+                        defaultValue={label}
+                        required
+                      />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <div className="row">
+              <button disabled={busy}>Save mappings</button>
+              <span role="status">{saved}</span>
+            </div>
+          </form>
+        </section>
+      )}
+      <section className="panel">
+        <h2>Firmware checks</h2>
+        {!data.firmware.length ? (
+          <p className="note">
+            Optional. Add checksums in <code>.retroharbor/checksums.json</code>{" "}
+            inside the library and rescan.
+          </p>
+        ) : (
+          <table className="table">
+            <thead>
+              <tr>
+                <th scope="col">Platform</th>
+                <th scope="col">File</th>
+                <th scope="col">State</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.firmware.map((f) => {
+                const [text, tone] = firmwareTones[f.state] ?? [f.state, ""];
+                return (
+                  <tr key={f.platform + "/" + f.name}>
+                    <td>{f.platform}</td>
+                    <td>
+                      <code>{f.name}</code>
+                    </td>
+                    <td>
+                      <Pill tone={tone}>{text}</Pill>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+      </section>
+    </>
+  );
+}

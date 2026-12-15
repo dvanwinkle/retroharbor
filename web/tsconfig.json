@@ -8,5 +8,5 @@
     "target": "ES2022",
     "skipLibCheck": true
   },
-  "include": ["main.tsx", "*.spec.ts"]
+  "include": ["*.tsx", "*.spec.ts"]
 }

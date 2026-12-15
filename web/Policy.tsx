@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
-type Rules = {
+import { Meter, Pill, duration, useAction, type Api } from "./ui";
+
+export type Rules = {
   daily: number;
   weekly: number;
   school: number;
@@ -11,166 +13,332 @@ type Rules = {
   allow: string[];
   deny: string[];
 };
-type Entry = {
+export type Entry = {
   person: number;
   revision: number;
   extension: number;
   rules: Rules;
   devices: { name: string; today: number; policy_received: number }[];
 };
-type Props = {
-  person: number;
-  selected: string[];
-  api: <T>(path: string, body?: unknown) => Promise<T>;
+const defaults: Rules = {
+  daily: 60,
+  weekly: 420,
+  start: 7,
+  school: 20,
+  weekend: 21,
+  esrb: "E",
+  pegi: "3",
+  unknown: false,
+  allow: [],
+  deny: [],
 };
-export function Policy({ person, selected, api }: Props) {
-  const [item, set] = useState<Entry>();
-  const [open, toggle] = useState(false);
-  const [error, fail] = useState("");
-  const [busy, block] = useState(false);
-  async function load() {
-    try {
-      set((await api<Entry[]>("policies")).find((p) => p.person === person));
-    } catch (e) {
-      fail((e as Error).message);
-    }
-  }
+
+export function applyExceptions(
+  rules: Rules,
+  games: string[],
+  mode: "allow" | "deny" | "clear",
+) {
+  const allow = rules.allow.filter((k) => !games.includes(k));
+  const deny = rules.deny.filter((k) => !games.includes(k));
+  if (mode === "allow") allow.push(...games);
+  if (mode === "deny") deny.push(...games);
+  return { ...rules, allow, deny };
+}
+
+let titleCache: Promise<Record<string, string>> | undefined;
+function titles(api: Api) {
+  titleCache ??= api<{ games: { id: string; title: string }[] }>("library")
+    .then((d) => Object.fromEntries(d.games.map((g) => [g.id, g.title])))
+    .catch((e) => {
+      titleCache = undefined;
+      throw e;
+    });
+  return titleCache;
+}
+
+const offset = -new Date().getTimezoneOffset() / 60;
+function clock(hour: number) {
+  const h = ((hour % 24) + 24) % 24;
+  return new Date(
+    2000,
+    0,
+    1,
+    Math.floor(h),
+    Math.round((h % 1) * 60),
+  ).toLocaleTimeString([], {
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+function utc(hour: number) {
+  return hour === 24 ? "Midnight UTC" : clock(hour) + " UTC";
+}
+function localHint(utcHour: number) {
+  return offset ? clock(utcHour + offset) + " your time" : "Same as your time";
+}
+
+const minuteFields = [
+  ["daily", "Daily limit", 1440, [30, 60, 120]],
+  ["weekly", "Weekly limit", 10080, [210, 420, 600]],
+] as const;
+const hourFields = [
+  ["start", "Earliest start", 23],
+  ["school", "Weekday end", 24],
+  ["weekend", "Weekend end", 24],
+] as const;
+const days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+export function Policy({
+  api,
+  person,
+  name,
+  entry,
+  reload,
+}: {
+  api: Api;
+  person: number;
+  name: string;
+  entry?: Entry;
+  reload: () => void;
+}) {
+  const [rules, setRules] = useState<Rules>(entry?.rules ?? defaults);
+  const [names, setNames] = useState<Record<string, string>>({});
+  const [saved, setSaved] = useState("");
+  const { run, busy, alert } = useAction();
+  useEffect(() => setRules(entry?.rules ?? defaults), [entry?.revision]);
+  const exceptions = rules.allow.length + rules.deny.length;
   useEffect(() => {
-    if (!open) return;
-    void load();
-    const t = setInterval(() => void load(), 15000);
-    return () => clearInterval(t);
-  }, [open]);
-  async function update(rules?: Rules) {
-    block(true);
-    fail("");
-    try {
-      await api("policies/" + person + (rules ? "" : "/extend"), rules ?? {});
-      await load();
-    } catch (e) {
-      fail((e as Error).message);
-    } finally {
-      block(false);
-    }
-  }
-  const r = item?.rules;
+    if (exceptions) void titles(api).then(setNames, () => {});
+  }, [exceptions > 0]);
+  const invalid = rules.start >= Math.min(rules.school, rules.weekend);
+  const update = (patch: Partial<Rules>) => {
+    setSaved("");
+    setRules((r) => ({ ...r, ...patch }));
+  };
   return (
-    <details
-      onToggle={(e) => toggle(e.currentTarget.open)}
-      className="settings"
-    >
-      <summary>Play rules {item ? "· revision " + item.revision : ""}</summary>
-      <p>
-        Times are UTC. Daily and weekly budgets apply per device. Only the
-        simulator enforces play time. Server filters apply to new requests and
-        downloads.
-      </p>
-      {error && <p role="alert">{error}</p>}
-      {item?.devices.map((d, i) => (
-        <p key={i}>
-          {d.name} · {Math.floor(d.today / 60)} min today ·{" "}
-          {d.policy_received === item.revision
-            ? "Policy received"
-            : "Awaiting receipt"}
-        </p>
-      ))}
+    <details className="rules">
+      <summary>
+        Play rules {entry ? "· revision " + entry.revision : "· not set up"}
+      </summary>
+      {alert}
       <form
-        key={item?.revision ?? 0}
         onSubmit={(e) => {
           e.preventDefault();
-          const f = new FormData(e.currentTarget);
-          const mode = f.get("list");
-          const allow = [...(r?.allow ?? [])].filter(
-            (k) => mode === "keep" || !selected.includes(k),
-          );
-          const deny = [...(r?.deny ?? [])].filter(
-            (k) => mode === "keep" || !selected.includes(k),
-          );
-          if (mode === "allow") allow.push(...selected);
-          if (mode === "deny") deny.push(...selected);
-          void update({
-            daily: Number(f.get("daily")),
-            weekly: Number(f.get("weekly")),
-            start: Number(f.get("start")),
-            school: Number(f.get("school")),
-            weekend: Number(f.get("weekend")),
-            esrb: String(f.get("esrb")),
-            pegi: String(f.get("pegi")),
-            unknown: f.has("unknown"),
-            allow,
-            deny,
+          if (invalid) return;
+          void run(async () => {
+            await api("policies/" + person, rules);
+            setSaved(
+              "Saved. Devices receive the new rules on their next sync.",
+            );
+            reload();
           });
         }}
       >
-        <div className="bar">
-          {(
-            [
-              ["daily", "Daily minutes", 60, 1440],
-              ["weekly", "Weekly minutes", 420, 10080],
-              ["start", "Start hour", 7, 23],
-              ["school", "Weekday end", 20, 24],
-              ["weekend", "Weekend end", 21, 24],
-            ] as const
-          ).map(([key, label, initial, max]) => (
-            <label key={key}>
-              {label}{" "}
-              <input
-                type="number"
-                required
-                min={0}
-                max={max}
-                name={key}
-                defaultValue={r?.[key] ?? initial}
-              />
-            </label>
+        <fieldset>
+          <legend>Time budgets</legend>
+          <p className="note">
+            Daily and weekly budgets apply on each device separately.
+          </p>
+          {minuteFields.map(([key, label, max, presets]) => (
+            <div className="field" key={key}>
+              <label htmlFor={"rule-" + person + "-" + key}>{label}</label>
+              <span className="row">
+                <input
+                  id={"rule-" + person + "-" + key}
+                  type="number"
+                  required
+                  min={0}
+                  max={max}
+                  value={rules[key]}
+                  onChange={(e) => update({ [key]: Number(e.target.value) })}
+                  aria-describedby={"rule-" + person + "-" + key + "-read"}
+                />
+                <span id={"rule-" + person + "-" + key + "-read"}>
+                  minutes · {duration(rules[key])}
+                </span>
+              </span>
+              <span className="row">
+                {presets.map((m) => (
+                  <button
+                    type="button"
+                    key={m}
+                    className="chip"
+                    aria-pressed={rules[key] === m}
+                    onClick={() => update({ [key]: m })}
+                  >
+                    {duration(m)}
+                  </button>
+                ))}
+              </span>
+            </div>
           ))}
-        </div>
-        <div className="bar">
-          <label>
-            ESRB limit{" "}
-            <select name="esrb" defaultValue={r?.esrb}>
-              {["E", "E10+", "T", "M", "AO"].map((x) => (
-                <option key={x}>{x}</option>
-              ))}
-            </select>
-          </label>
-          <label>
-            PEGI limit{" "}
-            <select name="pegi" defaultValue={r?.pegi}>
-              {["3", "7", "12", "16", "18"].map((x) => (
-                <option key={x}>{x}</option>
-              ))}
-            </select>
-          </label>
-          <label>
-            <input name="unknown" type="checkbox" defaultChecked={r?.unknown} />{" "}
-            Allow unrated games
-          </label>
-        </div>
-        <p>
-          {r?.allow.length ?? 0} allowed · {r?.deny.length ?? 0} denied ·{" "}
-          {selected.length} selected in library
-        </p>
-        <div className="bar">
-          <select aria-label="Selected game exceptions" name="list">
-            <option value="keep">Keep exceptions</option>
-            <option value="allow">Allow selected</option>
-            <option value="deny">Deny selected</option>
-            <option value="clear">Clear selected exceptions</option>
-          </select>
-          <button disabled={busy}>Save rules</button>
-          {item && (
-            <button
-              disabled={busy}
-              type="button"
-              className="quiet"
-              onClick={() => void update()}
-            >
-              Allow 15 minutes now
-            </button>
+        </fieldset>
+        <fieldset>
+          <legend>Schedule · hours in UTC</legend>
+          <p className="note">
+            Devices compare these hours with UTC. Weekdays are Monday to Friday.
+          </p>
+          <div className="hours">
+            {hourFields.map(([key, label, max]) => (
+              <div className="field" key={key}>
+                <label htmlFor={"rule-" + person + "-" + key}>{label}</label>
+                <input
+                  id={"rule-" + person + "-" + key}
+                  type="number"
+                  required
+                  min={key === "start" ? 0 : 1}
+                  max={max}
+                  value={rules[key]}
+                  onChange={(e) => update({ [key]: Number(e.target.value) })}
+                  aria-describedby={"rule-" + person + "-" + key + "-local"}
+                />
+                <small id={"rule-" + person + "-" + key + "-local"}>
+                  {utc(rules[key])} · {localHint(rules[key])}
+                </small>
+              </div>
+            ))}
+          </div>
+          <div className="week" aria-label={"Allowed hours for " + name}>
+            {days.map((d, i) => {
+              const end = i < 5 ? rules.school : rules.weekend;
+              return (
+                <div className="day" key={d}>
+                  <span>{d}</span>
+                  <div
+                    className="track"
+                    title={`${clock(rules.start)}–${clock(end)} UTC`}
+                  >
+                    <b
+                      style={{
+                        left: (rules.start / 24) * 100 + "%",
+                        width:
+                          (Math.max(0, end - rules.start) / 24) * 100 + "%",
+                      }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+            <div className="axis" aria-hidden="true">
+              <span>0</span>
+              <span>6</span>
+              <span>12</span>
+              <span>18</span>
+              <span>24 UTC</span>
+            </div>
+          </div>
+          {invalid && (
+            <p role="alert" className="alert">
+              The earliest start must come before both end hours.
+            </p>
           )}
+        </fieldset>
+        <fieldset>
+          <legend>Ratings</legend>
+          <div className="row">
+            <label>
+              ESRB limit{" "}
+              <select
+                value={rules.esrb}
+                onChange={(e) => update({ esrb: e.target.value })}
+              >
+                {["E", "E10+", "T", "M", "AO"].map((x) => (
+                  <option key={x}>{x}</option>
+                ))}
+              </select>
+            </label>
+            <label>
+              PEGI limit{" "}
+              <select
+                value={rules.pegi}
+                onChange={(e) => update({ pegi: e.target.value })}
+              >
+                {["3", "7", "12", "16", "18"].map((x) => (
+                  <option key={x}>{x}</option>
+                ))}
+              </select>
+            </label>
+            <label className="inline">
+              <input
+                type="checkbox"
+                checked={rules.unknown}
+                onChange={(e) => update({ unknown: e.target.checked })}
+              />{" "}
+              Allow unrated games
+            </label>
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>Game exceptions</legend>
+          {!exceptions ? (
+            <p className="note">
+              None. Tick games in the library and choose Player rules to add
+              some.
+            </p>
+          ) : (
+            <ul className="exceptions">
+              {(
+                [
+                  ...rules.allow.map((id) => [id, "allow"]),
+                  ...rules.deny.map((id) => [id, "deny"]),
+                ] as [string, string][]
+              ).map(([id, kind]) => (
+                <li key={kind + id}>
+                  <Pill tone={kind === "allow" ? "good" : "warn"}>
+                    {kind === "allow" ? "Allowed" : "Blocked"}
+                  </Pill>
+                  <span>{names[id] ?? "Game " + id.slice(0, 8)}</span>
+                  <button
+                    type="button"
+                    className="quiet small"
+                    onClick={() =>
+                      update(applyExceptions(rules, [id], "clear"))
+                    }
+                  >
+                    Remove
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </fieldset>
+        <p className="note">
+          Only the simulator enforces play time. Server filters apply to new
+          requests, approvals, deployments and downloads.
+        </p>
+        <div className="row">
+          <button disabled={busy || invalid}>Save rules</button>
+          <span role="status">{saved}</span>
         </div>
       </form>
     </details>
+  );
+}
+
+export function Usage({ entry }: { entry?: Entry }) {
+  if (!entry?.devices.length) return null;
+  const daily = entry.rules.daily;
+  return (
+    <ul className="usage">
+      {entry.devices.map((d, i) => {
+        const used = Math.floor(d.today / 60);
+        return (
+          <li key={i}>
+            <span>
+              <b>{d.name}</b> · {duration(used)} of {duration(daily)} today
+            </span>
+            <Meter
+              value={daily ? used / daily : 1}
+              label={d.name + " play time today"}
+            />
+            <Pill tone={d.policy_received === entry.revision ? "good" : "warn"}>
+              {d.policy_received === entry.revision
+                ? "Rules received"
+                : "Waiting for device"}
+            </Pill>
+          </li>
+        );
+      })}
+    </ul>
   );
 }

@@ -1,0 +1,759 @@
+import { useEffect, useRef, useState } from "react";
+import { applyExceptions, type Entry } from "./Policy";
+import type { FamilyData } from "./Family";
+import { Cover, Modal, plural, useAction, useConfirm, type Api } from "./ui";
+
+export type Game = {
+  id: string;
+  title: string;
+  platform: string;
+  copies: number;
+  cover: number;
+  shelves: number[];
+  genre?: string;
+  description?: string;
+  year?: number | string;
+  developer?: string;
+  publisher?: string;
+  players?: number | string;
+  rating?: string;
+};
+export type Shelf = { id: number; name: string; games: string[] };
+export type LibraryData = {
+  firmware: { platform: string; name: string; state: string }[];
+  total: number;
+  matched: number;
+  missing: number;
+  duplicates: number;
+  mappings: Record<string, string>;
+  platforms: Record<string, number>;
+  endpoint: string;
+  games: Game[];
+  collections: Shelf[];
+  job: null | { state: string; message: string };
+};
+export type Filters = {
+  query: string;
+  platform: string;
+  shelf: number;
+  health: string;
+  sort: string;
+  page: number;
+};
+export const PAGE = 40;
+export const noFilters: Filters = {
+  query: "",
+  platform: "",
+  shelf: 0,
+  health: "",
+  sort: "title",
+  page: 0,
+};
+
+const statuses = [
+  ["", "All"],
+  ["present", "Available"],
+  ["missing", "Missing"],
+  ["copies", "Duplicates"],
+] as const;
+
+type Props = {
+  api: Api;
+  data: LibraryData;
+  filters: Filters;
+  set: (patch: Partial<Filters>) => void;
+  refresh: () => void;
+  family?: FamilyData;
+  onFamilyChange: () => void;
+};
+
+function pageList(current: number, count: number) {
+  const pages = [...new Set([0, current - 1, current, current + 1, count - 1])]
+    .filter((p) => p >= 0 && p < count)
+    .sort((a, b) => a - b);
+  return pages.flatMap((p, i) =>
+    i && p - pages[i - 1] > 1 ? ["…" + p, p] : [p],
+  );
+}
+
+export function Library({
+  api,
+  data,
+  filters,
+  set,
+  refresh,
+  family,
+  onFamilyChange,
+}: Props) {
+  const { run, busy, alert } = useAction();
+  const [confirmation, confirm] = useConfirm();
+  const [selected, select] = useState<string[]>([]);
+  const [detail, setDetail] = useState<Game>();
+  const [dialog, setDialog] = useState<
+    "collect" | "rules" | "link" | "rename"
+  >();
+  const last = useRef(-1);
+  const job = data.job;
+  const scanning = job?.state === "queued" || job?.state === "running";
+  const systems = [...new Set(Object.values(data.mappings))].sort();
+  const shelf = data.collections.find((c) => c.id === filters.shelf);
+  const visible = data.games;
+  const pages = Math.ceil(data.matched / PAGE);
+  const waiting = family?.waiting ?? [];
+  const active = [
+    filters.query && ["query", "Search: " + filters.query],
+    filters.platform && ["platform", filters.platform],
+    shelf && ["shelf", "Collection: " + shelf.name],
+    filters.health && [
+      "health",
+      statuses.find(([v]) => v === filters.health)?.[1] ?? "",
+    ],
+  ].filter(Boolean) as [keyof Filters, string][];
+  const cleared = { query: "", platform: "", shelf: 0, health: "" };
+
+  useEffect(
+    () => setDetail((d) => d && visible.find((g) => g.id === d.id)),
+    [data],
+  );
+
+  function toggle(index: number, range: boolean) {
+    const id = visible[index].id;
+    const on = !selected.includes(id);
+    const ids =
+      range && last.current >= 0
+        ? visible
+            .slice(
+              Math.min(last.current, index),
+              Math.max(last.current, index) + 1,
+            )
+            .map((g) => g.id)
+        : [id];
+    select((s) =>
+      on ? [...new Set([...s, ...ids])] : s.filter((k) => !ids.includes(k)),
+    );
+    last.current = index;
+  }
+  const allOnPage =
+    visible.length > 0 && visible.every((g) => selected.includes(g.id));
+
+  async function removeFromShelf() {
+    if (!shelf) return;
+    const ok = await confirm({
+      title: "Remove from " + shelf.name + "?",
+      points: [
+        plural(selected.length, "game") + " will leave this collection.",
+        "Game files and other collections stay unchanged.",
+        "Devices keep their games until you reassign the collection.",
+      ],
+      confirm: "Remove games",
+    });
+    if (ok)
+      await run(async () => {
+        await api("collections/" + shelf.id, { remove: selected });
+        select([]);
+        refresh();
+      });
+  }
+
+  return (
+    <>
+      <section className="head">
+        <div>
+          <h1>Game library</h1>
+          <p>
+            {plural(data.total, "game")} · {plural(systems.length, "platform")}{" "}
+            · {plural(data.collections.length, "collection")}
+          </p>
+        </div>
+        <div className="scan">
+          <button
+            disabled={busy || scanning}
+            onClick={() =>
+              void run(async () => {
+                await api("scan", {});
+                refresh();
+              })
+            }
+          >
+            {scanning ? "Scanning…" : job ? "Rescan library" : "Scan library"}
+          </button>
+          <div role="status">{job?.message}</div>
+        </div>
+      </section>
+      {scanning && <progress className="progress" aria-label="Scan progress" />}
+      {alert}
+      {!data.total ? (
+        <section className="empty">
+          <h2>Bring your games aboard</h2>
+          <p>
+            Place your game files in the server’s library folder, organized by
+            platform. For example, use <code>gb/Moon Bay.gb</code>.
+          </p>
+          <p>
+            Scan the library to index your files. Your originals stay untouched.
+          </p>
+        </section>
+      ) : (
+        <>
+          <section className="toolbar" aria-label="Search and filters">
+            <input
+              type="search"
+              maxLength={255}
+              placeholder="Search games"
+              aria-label="Search games"
+              value={filters.query}
+              onChange={(e) => set({ query: e.target.value })}
+            />
+            <select
+              aria-label="Platform"
+              value={filters.platform}
+              onChange={(e) => set({ platform: e.target.value })}
+            >
+              <option value="">All platforms</option>
+              {systems.map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                  {data.platforms?.[s] !== undefined
+                    ? " · " + data.platforms[s]
+                    : ""}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Collection"
+              value={filters.shelf}
+              onChange={(e) => set({ shelf: Number(e.target.value) })}
+            >
+              <option value={0}>All collections</option>
+              {data.collections.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Sort"
+              value={filters.sort}
+              onChange={(e) => set({ sort: e.target.value })}
+            >
+              <option value="title">Title A–Z</option>
+              <option value="platform">Platform</option>
+            </select>
+          </section>
+          <div className="chips" role="group" aria-label="File status">
+            {statuses.map(([value, label]) => (
+              <button
+                key={value}
+                className="chip"
+                aria-pressed={filters.health === value}
+                onClick={() => set({ health: value })}
+              >
+                {label}
+                {value === "missing" && (
+                  <span className="count">{data.missing}</span>
+                )}
+                {value === "copies" && (
+                  <span className="count">{data.duplicates}</span>
+                )}
+              </button>
+            ))}
+          </div>
+          {active.length > 0 && (
+            <div className="chips active" aria-label="Active filters">
+              {active.map(([key, label]) => (
+                <button
+                  key={key}
+                  className="chip removable"
+                  aria-label={"Remove filter " + label}
+                  onClick={() =>
+                    set({ [key]: cleared[key as keyof typeof cleared] })
+                  }
+                >
+                  {label}
+                </button>
+              ))}
+              <button className="chip quiet" onClick={() => set(cleared)}>
+                Clear all
+              </button>
+            </div>
+          )}
+          {shelf && (
+            <div className="shelf">
+              <span>
+                <b>{shelf.name}</b> · collection
+              </span>
+              <button
+                className="quiet small"
+                onClick={() => setDialog("rename")}
+              >
+                Rename
+              </button>
+            </div>
+          )}
+          <div className="hint">
+            <span>
+              {selected.length
+                ? "Shift-click a checkbox to select a range."
+                : "Open a game for details, or tick games to act on several at once."}
+            </span>
+            {visible.length > 0 && (
+              <button
+                className="quiet small"
+                onClick={() =>
+                  select((s) =>
+                    allOnPage
+                      ? s.filter((k) => !visible.some((g) => g.id === k))
+                      : [...new Set([...s, ...visible.map((g) => g.id)])],
+                  )
+                }
+              >
+                {allOnPage ? "Deselect page" : "Select all on page"}
+              </button>
+            )}
+          </div>
+          {!visible.length ? (
+            <section className="empty">
+              <h2>No games match</h2>
+              <p>
+                {active.length
+                  ? "Nothing matches " +
+                    active.map(([, l]) => l).join(", ") +
+                    "."
+                  : "Try another search."}
+              </p>
+              <button onClick={() => set(cleared)}>Clear filters</button>
+            </section>
+          ) : (
+            <ul className="grid" aria-label="Games">
+              {visible.map((g, i) => {
+                const on = selected.includes(g.id);
+                return (
+                  <li key={g.id} className={"card" + (on ? " selected" : "")}>
+                    <button
+                      className="open"
+                      onClick={() => setDetail(g)}
+                      title={g.title}
+                    >
+                      <span className="frame">
+                        {g.cover ? (
+                          <img
+                            className="art"
+                            loading="lazy"
+                            alt=""
+                            src={"/api/v1/covers/" + g.id}
+                          />
+                        ) : (
+                          <Cover id={g.id} />
+                        )}
+                        {!g.copies ? (
+                          <span className="tag missing">Missing</span>
+                        ) : g.copies > 1 ? (
+                          <span className="tag copies">{g.copies} copies</span>
+                        ) : null}
+                      </span>
+                      <b>{g.title}</b>
+                      <small>
+                        {g.platform}
+                        {g.year ? " · " + g.year : ""}
+                      </small>
+                    </button>
+                    <input
+                      type="checkbox"
+                      className="pick"
+                      aria-label={"Select " + g.title}
+                      checked={on}
+                      onChange={() => {}}
+                      onClick={(e) => toggle(i, e.shiftKey)}
+                    />
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {pages > 1 && (
+            <nav className="pager" aria-label="Library pages">
+              <span>
+                {filters.page * PAGE + 1}–
+                {Math.min(data.matched, (filters.page + 1) * PAGE)} of{" "}
+                {data.matched}
+              </span>
+              <div>
+                <button
+                  className="quiet"
+                  disabled={!filters.page}
+                  aria-label="Previous page"
+                  onClick={() => set({ page: filters.page - 1 })}
+                >
+                  ‹
+                </button>
+                {pageList(filters.page, pages).map((p) =>
+                  typeof p === "string" ? (
+                    <span key={p} aria-hidden="true">
+                      …
+                    </span>
+                  ) : (
+                    <button
+                      key={p}
+                      className="quiet"
+                      aria-current={p === filters.page ? "page" : undefined}
+                      aria-label={"Page " + (p + 1)}
+                      onClick={() => set({ page: p })}
+                    >
+                      {p + 1}
+                    </button>
+                  ),
+                )}
+                <button
+                  className="quiet"
+                  disabled={filters.page + 1 >= pages}
+                  aria-label="Next page"
+                  onClick={() => set({ page: filters.page + 1 })}
+                >
+                  ›
+                </button>
+              </div>
+            </nav>
+          )}
+        </>
+      )}
+      <div
+        className="dock"
+        role="region"
+        aria-label="Selected games"
+        hidden={!selected.length}
+      >
+        <b role="status">{selected.length} selected</b>
+        <button onClick={() => setDialog("collect")}>Add to collection</button>
+        {shelf && (
+          <button
+            className="quiet"
+            disabled={busy}
+            onClick={() => void removeFromShelf()}
+          >
+            Remove from {shelf.name}
+          </button>
+        )}
+        <button className="quiet" onClick={() => setDialog("rules")}>
+          Player rules
+        </button>
+        {waiting.length > 0 && selected.length === 1 && (
+          <button className="quiet" onClick={() => setDialog("link")}>
+            Link to request
+          </button>
+        )}
+        <button className="quiet" onClick={() => select([])}>
+          Clear
+        </button>
+      </div>
+      {confirmation}
+      {detail && (
+        <Detail
+          game={detail}
+          collections={data.collections}
+          selected={selected.includes(detail.id)}
+          onToggle={() => toggle(visible.indexOf(detail), false)}
+          onClose={() => setDetail(undefined)}
+        />
+      )}
+      {dialog === "collect" && (
+        <Modal title="Add to collection" onClose={() => setDialog(undefined)}>
+          <p>{plural(selected.length, "game")} selected.</p>
+          {alert}
+          <form
+            className="stack"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const name = new FormData(e.currentTarget).get("name");
+              void run(async () => {
+                const result = await api<{ id: number }>("collections", {
+                  name,
+                  games: selected,
+                });
+                select([]);
+                setDialog(undefined);
+                set({ ...cleared, shelf: result.id });
+                refresh();
+              });
+            }}
+          >
+            <label>
+              New collection
+              <input
+                required
+                name="name"
+                placeholder="Collection name"
+                aria-label="Collection name"
+                maxLength={80}
+              />
+            </label>
+            <button disabled={busy}>Create collection</button>
+          </form>
+          {data.collections.length > 0 && (
+            <form
+              className="stack"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const id = Number(
+                  new FormData(e.currentTarget).get("collection"),
+                );
+                void run(async () => {
+                  await api("collections/" + id, { add: selected });
+                  select([]);
+                  setDialog(undefined);
+                  refresh();
+                });
+              }}
+            >
+              <label>
+                Existing collection
+                <select name="collection" required defaultValue="">
+                  <option value="" disabled>
+                    Choose collection
+                  </option>
+                  {data.collections.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button className="quiet" disabled={busy}>
+                Add games
+              </button>
+              <small>
+                Reassign the collection on a device to send the change.
+              </small>
+            </form>
+          )}
+        </Modal>
+      )}
+      {dialog === "rename" && shelf && (
+        <Modal title="Rename collection" onClose={() => setDialog(undefined)}>
+          {alert}
+          <form
+            className="stack"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const name = new FormData(e.currentTarget).get("name");
+              void run(async () => {
+                await api("collections/" + shelf.id, { name });
+                setDialog(undefined);
+                refresh();
+              });
+            }}
+          >
+            <label>
+              Name
+              <input
+                name="name"
+                required
+                maxLength={80}
+                defaultValue={shelf.name}
+              />
+            </label>
+            <button disabled={busy}>Save name</button>
+          </form>
+        </Modal>
+      )}
+      {dialog === "rules" && (
+        <RulesDialog
+          api={api}
+          people={family?.people ?? []}
+          games={selected}
+          onClose={() => setDialog(undefined)}
+        />
+      )}
+      {dialog === "link" && (
+        <Modal title="Link to request" onClose={() => setDialog(undefined)}>
+          <p>
+            Use{" "}
+            <b>
+              {visible.find((g) => g.id === selected[0])?.title ??
+                "the selected game"}
+            </b>{" "}
+            for every approved request of one title.
+          </p>
+          {alert}
+          <form
+            className="stack"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const offer = Number(new FormData(e.currentTarget).get("offer"));
+              void run(async () => {
+                await api("fulfillment/" + offer, { game: selected[0] });
+                select([]);
+                setDialog(undefined);
+                onFamilyChange();
+              });
+            }}
+          >
+            <label>
+              Waiting title
+              <select name="offer" required defaultValue="">
+                <option value="" disabled>
+                  Choose title
+                </option>
+                {waiting.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.title}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button disabled={busy}>Link game</button>
+          </form>
+        </Modal>
+      )}
+    </>
+  );
+}
+
+function Detail({
+  game,
+  collections,
+  selected,
+  onToggle,
+  onClose,
+}: {
+  game: Game;
+  collections: Shelf[];
+  selected: boolean;
+  onToggle: () => void;
+  onClose: () => void;
+}) {
+  const shelves = collections.filter((c) => game.shelves.includes(c.id));
+  const facts = [
+    ["Platform", game.platform],
+    [
+      "Files",
+      !game.copies
+        ? "Missing"
+        : game.copies > 1
+          ? game.copies + " identical copies"
+          : "Available",
+    ],
+    ["Genre", game.genre],
+    ["Year", game.year],
+    ["Developer", game.developer],
+    ["Publisher", game.publisher],
+    ["Players", game.players],
+    ["Rating", game.rating],
+  ].filter(([, v]) => v !== undefined && v !== null && v !== "");
+  return (
+    <Modal title={game.title} onClose={onClose} className="drawer">
+      {game.cover ? (
+        <img className="art" alt="" src={"/api/v1/covers/" + game.id} />
+      ) : (
+        <Cover id={game.id} />
+      )}
+      {game.description && <p>{game.description}</p>}
+      <dl className="facts">
+        {facts.map(([k, v]) => (
+          <div key={k}>
+            <dt>{k}</dt>
+            <dd>{v}</dd>
+          </div>
+        ))}
+        <div>
+          <dt>Collections</dt>
+          <dd>{shelves.map((s) => s.name).join(", ") || "None"}</dd>
+        </div>
+      </dl>
+      <div className="actions">
+        <button className={selected ? "quiet" : ""} onClick={onToggle}>
+          {selected ? "Deselect" : "Select"}
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+function RulesDialog({
+  api,
+  people,
+  games,
+  onClose,
+}: {
+  api: Api;
+  people: { id: number; name: string }[];
+  games: string[];
+  onClose: () => void;
+}) {
+  const [policies, setPolicies] = useState<Entry[]>();
+  const { run, busy, alert } = useAction();
+  const [done, setDone] = useState("");
+  useEffect(() => {
+    void run(async () => setPolicies(await api<Entry[]>("policies")));
+  }, []);
+  return (
+    <Modal title="Player rules for selected games" onClose={onClose}>
+      <p>
+        Exceptions apply on top of rating limits. An explicit denial wins over
+        an allow.
+      </p>
+      {alert}
+      {!people.length ? (
+        <p>Add a player under Family first.</p>
+      ) : (
+        <form
+          className="stack"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const f = new FormData(e.currentTarget);
+            const person = Number(f.get("person"));
+            const mode = String(f.get("mode")) as "allow" | "deny" | "clear";
+            const entry = policies?.find((p) => p.person === person);
+            if (!entry) return;
+            void run(async () => {
+              await api(
+                "policies/" + person,
+                applyExceptions(entry.rules, games, mode),
+              );
+              setDone(
+                "Saved. Devices receive the new rules on their next sync.",
+              );
+            });
+          }}
+        >
+          <label>
+            Player
+            <select name="person" required defaultValue="">
+              <option value="" disabled>
+                Choose player
+              </option>
+              {people.map((p) => {
+                const ready = policies?.some((x) => x.person === p.id);
+                return (
+                  <option key={p.id} value={p.id} disabled={!ready}>
+                    {p.name}
+                    {policies && !ready ? " · set up play rules first" : ""}
+                  </option>
+                );
+              })}
+            </select>
+          </label>
+          <fieldset>
+            <legend>For {plural(games.length, "selected game")}</legend>
+            {[
+              ["allow", "Always allow"],
+              ["deny", "Always block"],
+              ["clear", "Remove exceptions"],
+            ].map(([value, label], i) => (
+              <label key={value} className="inline">
+                <input
+                  type="radio"
+                  name="mode"
+                  value={value}
+                  defaultChecked={!i}
+                />{" "}
+                {label}
+              </label>
+            ))}
+          </fieldset>
+          <button disabled={busy || !policies}>Save exceptions</button>
+          <p role="status">{done}</p>
+        </form>
+      )}
+    </Modal>
+  );
+}
