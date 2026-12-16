@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import secrets
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -21,6 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import create_engine, event
 from sqlalchemy.exc import IntegrityError
+from starlette.concurrency import run_in_threadpool
 
 from . import (
     assets,
@@ -32,6 +34,7 @@ from . import (
     integrations,
     policy,
     saves,
+    signatures,
 )
 from .library import recover, worker
 
@@ -156,6 +159,36 @@ def create() -> FastAPI:
         return JSONResponse(
             {"detail": "Check the required fields and length limits."}, 422
         )
+
+    @app.middleware("http")
+    async def sign(req: Request, call_next: Any) -> Response:
+        """Check device signatures before any route runs. Protect runs first."""
+        header = req.headers.get("authorization", "")
+        if req.url.path.startswith("/api/v1/agent/") and header.startswith(
+            "Signature "
+        ):
+            # A declared length bounds the body read below; chunked bodies are refused.
+            default = "0" if req.method in ("GET", "HEAD") else ""
+            length = req.headers.get("content-length", default)
+            if not length.isdigit() or int(length) > signatures.BODY_LIMIT:
+                return JSONResponse({"detail": "Send a smaller request"}, 413)
+            body = await req.body()
+            query = req.scope.get("query_string", b"").decode("latin-1")
+            target = req.scope["raw_path"].decode("latin-1") + (
+                "?" + query if query else ""
+            )
+            try:
+                req.scope[signatures.VERIFIED] = await run_in_threadpool(
+                    signatures.verify, db, header, req.method, target, body
+                )
+            except signatures.Rejected as rejected:
+                return JSONResponse(
+                    {"detail": rejected.reason},
+                    401,
+                    headers={"X-Server-Time": str(int(time.time()))},
+                )
+        response: Response = await call_next(req)
+        return response
 
     @app.middleware("http")
     async def protect(req: Request, call_next: Any) -> Response:

@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import Connection, Engine
 
 from .device_listener import DEVICE_SCOPE
+from .signatures import VERIFIED
 
 
 def digest(value: str) -> str:
@@ -25,7 +26,7 @@ class Enrollment(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
     name: str = Field(min_length=1, max_length=60)
     code: str = Field(min_length=10, max_length=32)
-    token: str = Field(pattern="^[0-9a-f]{64}$")
+    key: str = Field(pattern="^[0-9a-f]{64}$")
 
 
 class Heartbeat(BaseModel):
@@ -34,7 +35,10 @@ class Heartbeat(BaseModel):
 
 
 class Rotate(BaseModel):
-    token: str = Field(pattern="^[0-9a-f]{64}$")
+    """A signing device sends a new public key; a legacy device a new token."""
+
+    key: str | None = Field(default=None, pattern="^[0-9a-f]{64}$")
+    token: str | None = Field(default=None, pattern="^[0-9a-f]{64}$")
 
 
 class Report(BaseModel):
@@ -47,12 +51,20 @@ class Assignment(BaseModel):
 
 
 def authorize(c: Connection, req: Request, pending: bool = False) -> Any:
+    verified = req.scope.get(VERIFIED)
     value = req.headers.get("authorization", "")
-    if not re.fullmatch(r"Bearer [0-9a-f]{64}", value):
+    if verified:
+        device = c.exec_driver_sql(
+            "select * from devices where id=?", (verified,)
+        ).first()
+    elif re.fullmatch(r"Bearer [0-9a-f]{64}", value):
+        # Devices paired before signed requests keep their token until re-paired.
+        device = c.exec_driver_sql(
+            "select * from devices where token=? and key is null",
+            (digest(value[7:]),),
+        ).first()
+    else:
         raise HTTPException(401, "Device credentials required")
-    device = c.exec_driver_sql(
-        "select * from devices where token=?", (digest(value[7:]),)
-    ).first()
     if not device or device.state == "revoked":
         raise HTTPException(401, "Device unavailable")
     if not pending and device.state != "approved":
@@ -163,6 +175,14 @@ def register(
             raise HTTPException(403, "HTTPS required")
         with db.begin() as c:
             c.exec_driver_sql("begin immediate")
+            existing = c.exec_driver_sql(
+                "select id,state from devices where key=?", (form.key,)
+            ).first()
+            if existing:
+                # A lost response is retried with the same key and spent code.
+                if existing.state != "pending":
+                    raise HTTPException(409, "Generate a new device key")
+                return {"id": existing.id}
             if (
                 c.exec_driver_sql(
                     "select count(*) from audit where event='invalid pairing' and at>unixepoch()-60"
@@ -179,8 +199,8 @@ def register(
                 raise HTTPException(403, "Invalid or expired pairing code")
             key = secrets.token_hex(16)
             c.exec_driver_sql(
-                "insert into devices(id,name,token,state) values(?,?,?,'pending')",
-                (key, form.name, digest(form.token)),
+                "insert into devices(id,name,key,state) values(?,?,?,'pending')",
+                (key, form.name, form.key),
             )
             c.exec_driver_sql(
                 "insert into audit(event) values(?)", ("enrolled " + key,)
@@ -222,9 +242,21 @@ def register(
         with db.begin() as c:
             c.exec_driver_sql("begin immediate")
             d = authorize(c, req)
-            c.exec_driver_sql(
-                "update devices set token=? where id=?", (digest(form.token), d.id)
-            )
+            if d.key and form.key and not form.token:
+                if c.exec_driver_sql(
+                    "select 1 from devices where key=?", (form.key,)
+                ).first():
+                    raise HTTPException(409, "Generate a new device key")
+                c.exec_driver_sql(
+                    "update devices set key=? where id=?", (form.key, d.id)
+                )
+            elif not d.key and form.token and not form.key:
+                c.exec_driver_sql(
+                    "update devices set token=? where id=?",
+                    (digest(form.token), d.id),
+                )
+            else:
+                raise HTTPException(422, "Rotate with the device's credential type")
             c.exec_driver_sql(
                 "insert into audit(event) values(?)", ("rotated " + d.id,)
             )

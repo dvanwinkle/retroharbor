@@ -1,7 +1,6 @@
 import hashlib
 import http.client
 import json
-import secrets
 import socket
 import ssl
 
@@ -94,7 +93,7 @@ def spki_pin(der):
     return hashlib.sha256(spki).hexdigest()
 
 
-def test_listener_serves_only_device_routes(data, monkeypatch):
+def test_listener_serves_only_device_routes(data, monkeypatch, signer):
     port = free_port()
     monkeypatch.setenv("DEVICE_PORT", str(port))
     with TestClient(
@@ -117,15 +116,14 @@ def test_listener_serves_only_device_routes(data, monkeypatch):
 
         # No PUBLIC_URL is configured, yet the listener's own TLS permits enrollment.
         code = c.post("/api/v1/pairing").json()["code"]
-        token = secrets.token_hex()
-        form = {"name": "Pocket", "code": code, "token": token}
+        device = signer()
+        form = {"name": "Pocket", "code": code, "key": device.public}
         assert c.post("/api/v1/agent/enroll", json=form).status_code == 403
         status, body, _ = device_request(port, "POST", "/api/v1/agent/enroll", form)
         assert status == 200 and body["id"]
-        pending = device_request(
-            port, "GET", manifest, headers={"Authorization": "Bearer " + token}
-        )
-        assert pending[0] == 403
+        device.device = body["id"]
+        signed = {"Authorization": device.header("GET", manifest, b"")}
+        assert device_request(port, "GET", manifest, headers=signed)[0] == 403
     with pytest.raises(OSError):
         device_request(port, "GET", "/health")
 

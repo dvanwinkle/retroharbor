@@ -16,7 +16,9 @@ openssl x509 -in leaf.pem -pubkey -noout | openssl pkey -pubin -outform der | op
 1. Open Devices on the HTTPS site and generate a code. A new code cancels the prior code and expires after five minutes.
 2. Prepare a private state directory (mode 0700) and separate disposable ROM directory. Use the hex digest for PIN. Run the command below and enter the code on standard input.
 3. Compare the full identifier printed by the device with the pending device in the browser before approving. Assign a collection. Reassign to publish later library changes.
-4. Start subsequent runs without the pair and pin flags. The stored identity survives network changes. Use `-once` for one pass, `-rotate` to replace a token, or Revoke access to permanently block new requests. If setup was interrupted after code redemption, try starting without the pair flag before requesting another code.
+4. Start subsequent runs without the pair and pin flags. The stored identity survives network changes. Use `-once` for one pass, `-rotate` to replace the device key, or Revoke access to permanently block new requests. If setup was interrupted after entering the code, run the same pair command again. The agent reuses its key and the server returns the pending device.
+
+New pairings create an Ed25519 signing key in the private state directory and sign every request with a timestamp and single-use nonce ([decision 029](../docs/DECISIONS.md)). The key never leaves the device and the server stores only its public half. A handheld whose clock is wrong adopts the server's time after one rejected request. Identities paired earlier keep their bearer token until re-paired. Agents from v0.1.0-alpha.3 and earlier cannot pair with this server.
 
 ```sh
 /tmp/retroharbor-agent -state ./private -roms ./roms -servers https://games.example.org -pin "$PIN" -pair Pocket

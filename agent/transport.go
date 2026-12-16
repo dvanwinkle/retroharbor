@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -12,14 +13,50 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
 type connection struct {
 	origins []string
 	client  *http.Client
+	// token is an Ed25519 seed when signing, otherwise a legacy bearer token.
 	token   string
+	signing bool
+	device  string
+	// Seconds to add to the local clock, learned from the server after a rejection.
+	skew atomic.Int64
+}
+
+func publicKey(seed string) string {
+	raw, _ := hex.DecodeString(seed)
+	return hex.EncodeToString(ed25519.NewKeyFromSeed(raw).Public().(ed25519.PublicKey))
+}
+
+// Sign the method, request target, time, nonce and body hash (decision 028).
+func (c *connection) signature(method, target string, body []byte) string {
+	raw, _ := hex.DecodeString(c.token)
+	stamp := strconv.FormatInt(time.Now().Unix()+c.skew.Load(), 10)
+	nonce := randomKey()[:32]
+	message := strings.Join([]string{method, target, stamp, nonce, checksum(body)}, "\n")
+	return "Signature " + c.device + " " + stamp + " " + nonce + " " + hex.EncodeToString(ed25519.Sign(ed25519.NewKeyFromSeed(raw), []byte(message)))
+}
+
+// Adopt the server clock when it differs by more than a minute. Handhelds
+// often lack a battery clock, and the time only proves freshness.
+func (c *connection) adjustClock(value string) bool {
+	server, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		return false
+	}
+	skew := server - time.Now().Unix()
+	if delta := skew - c.skew.Load(); delta >= -60 && delta <= 60 {
+		return false
+	}
+	c.skew.Store(skew)
+	return true
 }
 
 func connect(origins []string, pin string, ca *x509.CertPool) (*connection, error) {
@@ -63,31 +100,41 @@ func (c *connection) request(path string, input any, offset int64) (*http.Respon
 		}
 	}
 	for _, origin := range c.origins {
-		req, err := http.NewRequest(method, origin+"/api/v1/agent/"+path, bytes.NewReader(body))
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		if raw, ok := input.([]byte); ok {
-			req.Header.Set("Content-Type", "application/octet-stream")
-			req.Header.Set("X-Content-SHA256", checksum(raw))
-		}
-		if c.token != "" && path != "enroll" {
-			req.Header.Set("Authorization", "Bearer "+c.token)
-		}
-		if offset > 0 {
-			req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
-		}
-		res, err := c.client.Do(req)
-		if err != nil {
-			continue
-		}
-		if res.StatusCode >= 200 && res.StatusCode < 300 {
-			return res, nil
-		}
-		res.Body.Close()
-		if res.StatusCode < 500 {
-			return nil, statusError(res.StatusCode)
+		for attempt := 0; attempt < 2; attempt++ {
+			req, err := http.NewRequest(method, origin+"/api/v1/agent/"+path, bytes.NewReader(body))
+			if err != nil {
+				return nil, err
+			}
+			req.Header.Set("Content-Type", "application/json")
+			if raw, ok := input.([]byte); ok {
+				req.Header.Set("Content-Type", "application/octet-stream")
+				req.Header.Set("X-Content-SHA256", checksum(raw))
+			}
+			if c.token != "" && path != "enroll" {
+				if c.signing {
+					req.Header.Set("Authorization", c.signature(method, req.URL.RequestURI(), body))
+				} else {
+					req.Header.Set("Authorization", "Bearer "+c.token)
+				}
+			}
+			if offset > 0 {
+				req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
+			}
+			res, err := c.client.Do(req)
+			if err != nil {
+				break
+			}
+			if res.StatusCode >= 200 && res.StatusCode < 300 {
+				return res, nil
+			}
+			res.Body.Close()
+			if res.StatusCode == 401 && c.signing && attempt == 0 && c.adjustClock(res.Header.Get("X-Server-Time")) {
+				continue
+			}
+			if res.StatusCode < 500 {
+				return nil, statusError(res.StatusCode)
+			}
+			break
 		}
 	}
 	return nil, errors.New("trusted HTTPS endpoints unavailable")

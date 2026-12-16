@@ -95,7 +95,7 @@ def test_library(folder):
         assert rom.read_bytes() == b"synthetic"
     with sqlite3.connect(folder.parents[1] / "data/app.db") as db:
         assert db.execute("select version_num from alembic_version").fetchone() == (
-            "009",
+            "010",
         )
         db.execute("insert into jobs(state,attempts) values('running',1)")
     with client() as c:
@@ -247,7 +247,7 @@ def test_paging_and_mapping(folder):
         assert result["total"] == 45
 
 
-def test_device_lifecycle(folder, monkeypatch):
+def test_device_lifecycle(folder, monkeypatch, signer):
     import secrets
 
     rom = folder / "Moon.gb"
@@ -267,12 +267,12 @@ def test_device_lifecycle(folder, monkeypatch):
         def pair():
             return c.post("/api/v1/pairing").json()["code"]
 
-        token = secrets.token_hex()
+        device_key = signer()
 
         def enroll(code):
             return c.post(
                 "/api/v1/agent/enroll",
-                json={"name": "Pocket", "code": code, "token": token},
+                json={"name": "Pocket", "code": code, "key": device_key.public},
             )
 
         code = pair()
@@ -281,15 +281,17 @@ def test_device_lifecycle(folder, monkeypatch):
         assert enroll(code).status_code == 403
         code = pair()
         key = enroll(code).json()["id"]
-        assert enroll(code).status_code == 403
+        device_key.device = key
+        assert enroll(code).json()["id"] == key, "retry returns the pending device"
         agent = "/api/v1/agent/"
         device = "/api/v1/devices/" + key + "/"
-        auth = {"Authorization": "Bearer " + token}
-        assert c.get(agent + "manifest", headers=auth).status_code == 403
+        assert c.get(agent + "manifest", auth=device_key).status_code == 403
         assert c.post(device + "access/approve").is_success
         assert (
             c.post(
-                agent + "heartbeat", headers=auth, json={"version": "1", "free": 1000}
+                agent + "heartbeat",
+                auth=device_key,
+                json={"version": "1", "free": 1000},
             ).json()["id"]
             == key
         )
@@ -299,38 +301,50 @@ def test_device_lifecycle(folder, monkeypatch):
             ]
             == 1
         )
-        manifest = c.get(agent + "manifest", headers=auth)
+        manifest = c.get(agent + "manifest", auth=device_key)
         assert (
             c.get(
                 agent + "manifest",
-                headers={**auth, "If-None-Match": manifest.headers["etag"]},
+                headers={"If-None-Match": manifest.headers["etag"]},
+                auth=device_key,
             ).status_code
             == 304
         )
         target = agent + "files/" + manifest.json()["files"][0]["id"]
         assert c.get(target).status_code == 401
-        assert c.get(agent + "files/unknown", headers=auth).status_code == 404
-        data = c.get(target, headers={**auth, "Range": "bytes=3-6"})
+        assert c.get(agent + "files/unknown", auth=device_key).status_code == 404
+        data = c.get(target, headers={"Range": "bytes=3-6"}, auth=device_key)
         assert data.status_code == 206 and data.content == b"3456"
-        assert c.get(target, headers={**auth, "Range": "bytes=30-"}).status_code == 416
+        assert (
+            c.get(target, headers={"Range": "bytes=30-"}, auth=device_key).status_code
+            == 416
+        )
         assert c.get("/api/v1/devices").json()[0]["applied"] == 0
         for _ in range(2):
             assert c.post(
                 agent + "report",
-                headers=auth,
+                auth=device_key,
                 json={"revision": 1, "status": "applied"},
             ).is_success
         assert c.get("/api/v1/devices").json()[0]["applied"] == 1
         import hashlib
 
         upload = agent + "saves/" + game + "/" + secrets.token_hex() + "?name=Moon.sav"
-        headers = {**auth, "x-content-sha256": hashlib.sha256(b"good").hexdigest()}
-        assert c.post(upload, headers=headers, content=b"go").status_code == 422
+        headers = {"x-content-sha256": hashlib.sha256(b"good").hexdigest()}
+        assert (
+            c.post(upload, headers=headers, auth=device_key, content=b"go").status_code
+            == 422
+        )
         assert not c.get("/api/v1/saves").json()["versions"]
         for _ in range(2):
-            assert c.post(upload, headers=headers, content=b"good").is_success
+            assert c.post(
+                upload, headers=headers, auth=device_key, content=b"good"
+            ).is_success
         assert len(c.get("/api/v1/saves").json()["versions"]) == 1
-        assert c.post(upload, headers=headers, content=b"bad").status_code == 422
+        assert (
+            c.post(upload, headers=headers, auth=device_key, content=b"bad").status_code
+            == 422
+        )
         assert c.get("/api/v1/saves").json()["versions"][0]["size"] == 4
         snapshot = c.get("/api/v1/saves").json()["versions"][0]["id"]
         with sqlite3.connect(folder.parents[1] / "data/app.db") as db:
@@ -346,32 +360,37 @@ def test_device_lifecycle(folder, monkeypatch):
         restore_url = f"/api/v1/saves/{snapshot}/restore/{key}"
         first = c.post(restore_url).json()["id"]
         for _ in range(2):
-            assert c.post(agent + f"restores/{first}/ack", headers=auth).is_success
+            assert c.post(agent + f"restores/{first}/ack", auth=device_key).is_success
         pending = c.post(restore_url).json()["id"]
         rom.unlink()
         rom.symlink_to(folder.parents[1] / "data/app.db")
-        assert c.get(target, headers=auth).status_code == 409
+        assert c.get(target, auth=device_key).status_code == 409
         assert c.post(device + "assign", json={"collection": None}).is_success
-        assert c.get(target, headers=auth).status_code == 404
+        assert c.get(target, auth=device_key).status_code == 404
         assert (
-            c.post(agent + f"restores/{pending}/ack", headers=auth).status_code == 404
+            c.post(agent + f"restores/{pending}/ack", auth=device_key).status_code
+            == 404
         )
         assert c.get("/api/v1/saves").json()["restores"][0]["state"] == "queued"
         assert (
             c.post(
                 agent + "report",
-                headers=auth,
+                auth=device_key,
                 json={"revision": 1, "status": "applied"},
             ).status_code
             == 409
         )
-        new = secrets.token_hex()
-        assert c.post(agent + "rotate", headers=auth, json={"token": new}).is_success
-        assert c.get(agent + "manifest", headers=auth).status_code == 401
-        auth = {"Authorization": "Bearer " + new}
-        assert c.get(agent + "manifest", headers=auth).is_success
+        new = signer()
+        new.device = key
+        legacy = {"token": secrets.token_hex()}
+        assert c.post(agent + "rotate", auth=device_key, json=legacy).status_code == 422
+        assert c.post(
+            agent + "rotate", auth=device_key, json={"key": new.public}
+        ).is_success
+        assert c.get(agent + "manifest", auth=device_key).status_code == 401
+        assert c.get(agent + "manifest", auth=new).is_success
         assert c.post(device + "access/revoke").is_success
-        assert c.get(agent + "manifest", headers=auth).status_code == 401
+        assert c.get(agent + "manifest", auth=new).status_code == 401
         assert c.post(device + "access/approve").status_code == 409
 
 

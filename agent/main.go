@@ -17,7 +17,8 @@ import (
 	"time"
 )
 
-type identity struct{ Token, Next, Pin, ID, Destination string }
+// Scheme "ed25519" means Token and Next are signing seeds. Empty means legacy bearer tokens.
+type identity struct{ Token, Next, Pin, ID, Destination, Scheme string }
 type heartbeat struct {
 	ID, State         string
 	Revision, Applied int64
@@ -64,6 +65,9 @@ func save(path string, value any) error {
 	}
 	return os.Rename(file.Name(), path)
 }
+func (a *agent) useCredential(secret string) {
+	a.token, a.signing, a.device = secret, a.identity.Scheme == "ed25519", a.identity.ID
+}
 func (a *agent) persist() error { return save(filepath.Join(a.state, "identity.json"), a.identity) }
 func (a *agent) ping() (heartbeat, error) {
 	var disk syscall.Statfs_t
@@ -84,18 +88,22 @@ func (a *agent) rotate() error {
 			return err
 		}
 	}
-	a.token = a.identity.Next
+	a.useCredential(a.identity.Next)
 	if _, err := a.ping(); err != nil {
-		a.token = a.identity.Token
+		a.useCredential(a.identity.Token)
 		if !errors.Is(err, statusError(401)) {
 			return err
 		}
-		if err = a.call("rotate", map[string]string{"token": a.identity.Next}, &struct{}{}); err != nil {
+		next := map[string]string{"token": a.identity.Next}
+		if a.signing {
+			next = map[string]string{"key": publicKey(a.identity.Next)}
+		}
+		if err = a.call("rotate", next, &struct{}{}); err != nil {
 			return err
 		}
 	}
 	a.identity.Token = a.identity.Next
-	a.token = a.identity.Next
+	a.useCredential(a.identity.Next)
 	a.identity.Next = ""
 	return a.persist()
 }
@@ -443,7 +451,7 @@ func main() {
 		if a.identity.ID == "" || a.identity.Next != "" {
 			log.Fatal("use an enrolled device with no pending rotation")
 		}
-		a.token = a.identity.Token
+		a.useCredential(a.identity.Token)
 		if recovering {
 			count, err := a.recoverInventory(*recoverRevision)
 			if err != nil {
@@ -509,8 +517,9 @@ func main() {
 		if a.identity.ID != "" {
 			log.Fatal("already enrolled")
 		}
-		if a.identity.Token == "" {
-			a.identity.Token, a.identity.Pin = randomKey(), *pin
+		if a.identity.Token == "" || a.identity.Scheme == "" {
+			// New and unfinished pairings always use a signing key.
+			a.identity.Token, a.identity.Pin, a.identity.Scheme = randomKey(), *pin, "ed25519"
 			if err = a.persist(); err != nil {
 				log.Fatal(err)
 			}
@@ -521,7 +530,7 @@ func main() {
 			log.Fatal("missing code")
 		}
 		var enrolled struct{ ID string }
-		err = a.call("enroll", map[string]string{"code": reader.Text(), "token": a.identity.Token, "name": *name}, &enrolled)
+		err = a.call("enroll", map[string]string{"code": reader.Text(), "key": publicKey(a.identity.Token), "name": *name}, &enrolled)
 		if err != nil {
 			log.Fatal(err)
 		}
@@ -531,7 +540,7 @@ func main() {
 		}
 		log.Print("Approve device ", enrolled.ID)
 	}
-	a.token = a.identity.Token
+	a.useCredential(a.identity.Token)
 	if a.token == "" {
 		log.Fatal("pair first")
 	}
