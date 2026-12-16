@@ -14,6 +14,8 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import Connection, Engine
 
+from .device_listener import DEVICE_SCOPE
+
 
 def digest(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
@@ -123,7 +125,12 @@ def download(req: Request, root: Path, row: Any) -> Response:
 
 
 def register(
-    admin: APIRouter, api: APIRouter, db: Engine, root: Path, public: str
+    admin: APIRouter,
+    api: APIRouter,
+    db: Engine,
+    root: Path,
+    public: str,
+    lan: bool = False,
 ) -> None:
     @admin.get("/devices")
     def devices() -> list[dict[str, Any]]:
@@ -137,8 +144,10 @@ def register(
 
     @admin.post("/pairing")
     def pair() -> dict[str, str]:
-        if not public:
-            raise HTTPException(409, "Configure HTTPS before pairing.")
+        if not public and not lan:
+            raise HTTPException(
+                409, "Configure HTTPS or the device port before pairing."
+            )
         code = secrets.token_hex(6)
         with db.begin() as c:
             c.exec_driver_sql("delete from pairing")
@@ -149,8 +158,8 @@ def register(
         return {"code": code}
 
     @api.post("/agent/enroll")
-    def enroll(form: Enrollment) -> dict[str, str]:
-        if not public:
+    def enroll(req: Request, form: Enrollment) -> dict[str, str]:
+        if not public and not req.scope.get(DEVICE_SCOPE):
             raise HTTPException(403, "HTTPS required")
         with db.begin() as c:
             c.exec_driver_sql("begin immediate")

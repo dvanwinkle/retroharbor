@@ -22,7 +22,17 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import create_engine, event
 from sqlalchemy.exc import IntegrityError
 
-from . import assets, catalog, devices, family, integrations, policy, saves
+from . import (
+    assets,
+    catalog,
+    device_listener,
+    devices,
+    family,
+    identity,
+    integrations,
+    policy,
+    saves,
+)
 from .library import recover, worker
 
 
@@ -67,6 +77,10 @@ def create() -> FastAPI:
         or urlsplit(public).fragment
     ):
         raise ValueError("PUBLIC_URL must be an HTTPS origin")
+    port_setting = os.getenv("DEVICE_PORT", "")
+    if port_setting and not (port_setting.isdigit() and 0 < int(port_setting) < 65536):
+        raise ValueError("DEVICE_PORT must be a TCP port number")
+    device_port = int(port_setting) if port_setting else None
     db = create_engine(f"sqlite:///{data}/app.db", connect_args={"timeout": 15})
 
     @event.listens_for(db, "connect")
@@ -74,7 +88,7 @@ def create() -> FastAPI:
         conn.execute("pragma foreign_keys=on")
 
     @asynccontextmanager
-    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         data.mkdir(mode=0o700, parents=True, exist_ok=True)
         with (data / "lock").open("w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -87,16 +101,27 @@ def create() -> FastAPI:
                 cfg.attributes["connection"] = c
                 command.upgrade(cfg, "head")
                 recover(c)
+            key, cert = identity.ensure(data)
+            state["fingerprint"] = identity.fingerprint(cert.read_bytes())
             stop = Event()
             thread = Thread(target=worker, args=(db, root, mapping, stop), daemon=True)
             thread.start()
+            listener = None
             try:
+                if device_port:
+                    listener = await device_listener.start(
+                        application, device_port, key, cert
+                    )
                 yield
             finally:
+                if listener:
+                    listener[0].should_exit = True
+                    await listener[1]
                 stop.set()
                 thread.join()
                 db.dispose()
 
+    state: dict[str, str] = {}
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None)
     api = APIRouter(prefix="/api/v1")
     hasher = PasswordHasher()
@@ -134,21 +159,26 @@ def create() -> FastAPI:
 
     @app.middleware("http")
     async def protect(req: Request, call_next: Any) -> Response:
-        if req.url.path != "/health" and (
-            req.headers.get("host") not in [urlsplit(o).netloc for o in origins]
-            or (
-                req.method != "GET"
-                and not (
-                    public
-                    and req.url.path.startswith(
-                        ("/api/v1/agent/", "/api/v1/integrations/")
+        # The device listener admits only device routes and refuses browser headers.
+        if (
+            not req.scope.get(device_listener.DEVICE_SCOPE)
+            and (req.url.path != "/health")
+            and (
+                req.headers.get("host") not in [urlsplit(o).netloc for o in origins]
+                or (
+                    req.method != "GET"
+                    and not (
+                        public
+                        and req.url.path.startswith(
+                            ("/api/v1/agent/", "/api/v1/integrations/")
+                        )
+                        and "origin" not in req.headers
+                        and "cookie" not in req.headers
                     )
-                    and "origin" not in req.headers
-                    and "cookie" not in req.headers
-                )
-                and (
-                    req.headers.get("origin") not in origins
-                    or req.headers.get("x-requested-with") != "web"
+                    and (
+                        req.headers.get("origin") not in origins
+                        or req.headers.get("x-requested-with") != "web"
+                    )
                 )
             )
         ):
@@ -267,6 +297,11 @@ def create() -> FastAPI:
 
     catalog.register(private, db, public)
 
+    @private.get("/identity")
+    def server_identity() -> dict[str, Any]:
+        """What provisioning gives a handheld so it can trust this server on the LAN."""
+        return {"fingerprint": state["fingerprint"], "port": device_port}
+
     @private.post("/theme")
     def choose_theme(form: Look) -> dict[str, str]:
         """Set the household look, shown to everyone including the sign-in page."""
@@ -328,7 +363,7 @@ def create() -> FastAPI:
     integrations.register(api, db, public)
     policy.register(private, api, db)
     family.register(private, api, db, member, hasher)
-    devices.register(private, api, db, root, public)
+    devices.register(private, api, db, root, public, device_port is not None)
     assets.register(private, api, db, root)
     saves.register(private, api, db)
     api.include_router(private)

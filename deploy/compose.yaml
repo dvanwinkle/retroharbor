@@ -3,6 +3,8 @@ services:
     build: ..
     ports:
       - "127.0.0.1:8000:8000"
+      # Handhelds connect here over the server's own TLS identity.
+      - "8443:8443"
     environment:
       PUBLIC_URL: "${PUBLIC_URL:-}"
       PLATFORMS: "${PLATFORMS:-}"

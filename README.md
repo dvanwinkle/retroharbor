@@ -29,6 +29,10 @@ Use a single process. No telemetry, external database or metadata account is req
 
 After local setup, set **PUBLIC_URL** to a single HTTPS origin such as `https://games.example.org` and recreate the container. Terminate TLS with a valid certificate on a trusted same-host proxy. Preserve the original Host header including any nonstandard port, forward all paths to the loopback listener, enforce HTTPS and limit request sizes. Block direct external access to port 8000. The configured origin replaces local browser origins and enables Secure cookies. Sign in again over HTTPS. Browser calls use same-origin cookies and an X-Requested-With header. An isolated Caddy TLS proxy test covers sign-in and origin checks. Public DNS and tunnels still require site-specific validation. Keep this preview private.
 
+### Handheld listener preview
+
+Set **DEVICE_PORT** to serve handhelds directly on the LAN over the server's own TLS identity ([decision 028](docs/DECISIONS.md)). The container sets 8443 and Compose publishes it. On first start the server creates a private key and long-lived certificate under `identity/` in the state volume. Devices pin that key, so back up the state volume and never replace the key: a new key disconnects every paired handheld. The listener serves only device routes and refuses requests carrying browser origins or cookies. Pairing codes work through it without **PUBLIC_URL**. Administrators can read the fingerprint from `/api/v1/identity`. Provisioning that hands it to a handheld is still in progress, so the current agent still needs an operator-configured HTTPS origin.
+
 ## Development
 
 See [contributing](CONTRIBUTING.md), [decisions](docs/DECISIONS.md), [security](SECURITY.md) and the [original brief](docs/PRODUCT_BRIEF.md). The original working title was RetroNest. Verified version tags beginning with v trigger GHCR builds for AMD64 and ARM64 and a GitHub prerelease. No stable release yet. Licensed under [AGPL-3.0-only](LICENSE).
