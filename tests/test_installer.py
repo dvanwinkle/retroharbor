@@ -70,9 +70,9 @@ def device(tmp_path):
         incoming = userdata / "system" / "retroharbor" / ".incoming-agent"
         incoming.write_text(AGENT)
 
-    def run(extra=None):
+    def run(extra=None, *more):
         result = subprocess.run(
-            ["sh", str(SCRIPT), SERVER, PIN, "Living Room"],
+            ["sh", str(SCRIPT), SERVER, PIN, "Living Room", *more],
             input=CODE + "\n",
             capture_output=True,
             text=True,
@@ -146,6 +146,28 @@ def test_pairs_again_for_another_server(device):
     kept = [p for p in state.iterdir() if p.name.startswith("identity.json.")]
     assert [p.read_text() for p in kept] == [old], "previous pairing kept aside"
     assert "-server-identity -pair" in (calls / "agent").read_text()
+
+
+def test_fresh_pairs_again_and_restarts_the_agent(device):
+    _, calls, env, upload, run = device
+    upload()
+    assert run()[0] == 0
+    pidfile = Path(env["RH_RUNDIR"]) / "retroharbor-agent.pid"
+    first = pidfile.read_text()
+    upload()
+    code, steps = run(None, "fresh")
+    assert code == 0 and steps[3] == ["pairing", "ok", ""]
+    state = Path(env["RH_MOUNT"]) / "state"
+    assert [p for p in state.iterdir() if p.name.startswith("identity.json.")]
+    assert (calls / "agent").read_text().count("-pair") == 2
+    assert pidfile.read_text() != first, "the running agent was replaced"
+    try:
+        os.kill(int(first), 0)
+        time.sleep(0.5)
+        os.kill(int(first), 0)
+        raise AssertionError("the old agent is still running")
+    except ProcessLookupError:
+        pass
 
 
 def test_boot_mounts_state_once(device):

@@ -107,10 +107,10 @@ class Handheld:
         process.exit(status)
 
     async def install(self, process, args):
-        server, pin, name = args
+        server, pin, name, *rest = args
         code = (await process.stdin.readline()).strip()
         self.installs.append({"server": server, "pin": pin, "name": name})
-        paired = self.paired.get(pin)
+        paired = None if rest == ["fresh"] else self.paired.get(pin)
         for step in ("check", "install", "storage"):
             if self.fail_at == step:
                 process.stdout.write(
@@ -243,9 +243,14 @@ def test_setting_up_again_finds_the_same_device(setup):
     assert again["steps"][6]["detail"] == "Already paired"
     assert (again["device"], again["approved"]) == (first["device"], True)
     c.post(f"/api/v1/devices/{first['device']}/access/revoke", json={})
-    revoked = start(c, password=DEVICE_PASSWORD)
-    assert revoked["state"] == "failed"
-    assert "revoked" in revoked["steps"][6]["detail"]
+    runs = len(handheld.installs)
+    again = start(c, password=DEVICE_PASSWORD)
+    assert again["state"] == "done", again
+    assert len(handheld.installs) == runs + 2, "the installer ran again, fresh"
+    assert again["device"] != first["device"] and again["approved"] is False
+    devices = {d["id"]: d["state"] for d in c.get("/api/v1/devices").json()}
+    assert devices[again["device"]] == "pending", "the administrator approves again"
+    assert devices[first["device"]] == "revoked"
 
 
 def test_asks_for_a_password_when_the_default_fails(setup):
@@ -259,7 +264,7 @@ def test_asks_for_a_password_when_the_default_fails(setup):
 
 def test_stops_before_installing_when_a_game_is_running(setup):
     c, handheld, _ = setup
-    handheld.probe["Frontend"] = "busy"
+    handheld.probe["Frontend"] = "busy-or-unknown"
     job = start(c, password=DEVICE_PASSWORD)
     probe = job["steps"][2]
     assert (job["state"], probe["state"]) == ("failed", "failed")

@@ -1,11 +1,12 @@
 #!/bin/sh
 # Install the RetroHarbor agent on a KNULLI handheld (decision 028).
-# Run as root: install.sh SERVER PIN NAME, with the pairing code on stdin.
+# Run as root: install.sh SERVER PIN NAME [fresh], with the pairing code on
+# stdin. "fresh" pairs again even if already paired, as after a revoke.
 # Expects the agent binary uploaded beside it as .incoming-agent. Prints one
 # "STEP <name> ok|fail <reason>" line per step and stops at the first failure.
 # Never touches ROMs or saves and never reboots.
 set -u
-SERVER=$1 PIN=$2 NAME=$3
+SERVER=$1 PIN=$2 NAME=$3 FRESH=${4:-}
 USERDATA=${RH_USERDATA:-/userdata}
 MOUNT=${RH_MOUNT:-/run/retroharbor}
 RUNDIR=${RH_RUNDIR:-/run}
@@ -75,10 +76,10 @@ step storage ok ""
 
 paired() { grep -q '"ID":"[0-9a-f]' "$STATE/identity.json" 2>/dev/null; }
 ours() { grep -q "\"Pin\":\"$PIN\"" "$STATE/identity.json" 2>/dev/null; }
-if paired && ours; then
+if paired && ours && [ "$FRESH" != fresh ]; then
 	step pairing ok "Already paired"
 else
-	# An identity for another server, or an unfinished one, is kept aside.
+	# An identity for another server, a revoked or an unfinished one is kept aside.
 	if [ -e "$STATE/identity.json" ]; then
 		mv "$STATE/identity.json" "$STATE/identity.json.$(date +%s)" ||
 			fail pairing "Could not set aside the previous pairing"
@@ -121,5 +122,7 @@ esac
 SERVICE
 chmod 755 "$SERVICES/retroharbor_agent"
 knulli-services enable retroharbor_agent >/dev/null 2>&1
+# Restart so a running agent picks up the new binary and pairing.
+"$SERVICES/retroharbor_agent" stop >/dev/null 2>&1
 "$SERVICES/retroharbor_agent" start >/dev/null 2>&1 || fail agent "Could not start the agent"
 step agent ok ""

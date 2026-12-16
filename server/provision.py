@@ -221,19 +221,30 @@ class Job:
         origin = self.origin or device_origin(
             conn.get_extra_info("sockname"), self.port
         )
-        line = " ".join(
-            shlex.quote(part)
-            for part in (
-                "sh",
-                f"{REMOTE}/install.sh",
-                origin,
-                self.fingerprint,
-                self.form.name,
-            )
+        try:
+            state = await self.run_installer(conn, origin, code)
+            if state == "revoked":
+                # The handheld still holds a revoked pairing: pair it afresh,
+                # which the administrator approves like any new device.
+                self.mark("pairing", "running", "Pairing again after a revoke")
+                state = await self.run_installer(conn, origin, code, fresh=True)
+        finally:
+            await self.command(conn, "agent", f"rm -f {REMOTE}/install.sh")
+        if state is None or state == "revoked":
+            raise Failed("pairing", "The handheld did not report a usable device.")
+        self.finish("done", device=self.device)
+
+    async def run_installer(
+        self, conn: Any, origin: str, code: str, fresh: bool = False
+    ) -> str | None:
+        """Run the installer and return the state of the device it reports."""
+        args = ["sh", f"{REMOTE}/install.sh", origin, self.fingerprint, self.form.name]
+        process = await conn.create_process(
+            " ".join(shlex.quote(a) for a in args + (["fresh"] if fresh else []))
         )
-        process = await conn.create_process(line)
         process.stdin.write(code + "\n")
         process.stdin.write_eof()
+        self.device = ""
         async for raw in process.stdout:
             parts = raw.rstrip("\n").split(" ", 3)
             if (
@@ -249,22 +260,13 @@ class Job:
                 else:
                     raise Failed(parts[1], detail or "The installer stopped.")
         await process.wait(check=False)
-        await self.command(conn, "agent", f"rm -f {REMOTE}/install.sh")
         if any(s["state"] != "ok" for s in self.steps):
             raise Failed("agent", "The installer stopped without finishing.")
         with self.db.connect() as c:
-            state = c.exec_driver_sql(
+            state: str | None = c.exec_driver_sql(
                 "select state from devices where id=?", (self.device,)
             ).scalar()
-        if state == "revoked":
-            raise Failed(
-                "pairing",
-                "This handheld's access was revoked. Setting it up again "
-                "after a revoke is not supported yet.",
-            )
-        if state is None:
-            raise Failed("pairing", "The handheld did not report a device.")
-        self.finish("done", device=self.device)
+        return state
 
 
 def register(
