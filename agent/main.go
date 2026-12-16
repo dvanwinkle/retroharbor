@@ -18,7 +18,8 @@ import (
 )
 
 // Scheme "ed25519" means Token and Next are signing seeds. Empty means legacy bearer tokens.
-type identity struct{ Token, Next, Pin, ID, Destination, Scheme string }
+// Trust "pin" means the server presents its own identity and only the pin is checked.
+type identity struct{ Token, Next, Pin, ID, Destination, Scheme, Trust string }
 type heartbeat struct {
 	ID, State         string
 	Revision, Applied int64
@@ -163,6 +164,7 @@ func (a *agent) tick() error {
 func main() {
 	origins := flag.String("servers", "", "comma-separated trusted HTTPS origins")
 	pin := flag.String("pin", "", "trusted TLS public key digest")
+	serverIdentity := flag.Bool("server-identity", false, "with -pair, trust the server's own key by pin alone, without a certificate authority")
 	state := flag.String("state", "", "private persistent state directory")
 	roms := flag.String("roms", "", "ROM destination")
 	name := flag.String("pair", "", "device name, read single-use code from stdin")
@@ -443,7 +445,10 @@ func main() {
 		}
 		return
 	}
-	a.connection, err = connect(strings.Split(*origins, ","), *pin, nil)
+	if *serverIdentity && (*name == "" || a.identity.ID != "") {
+		log.Fatal("use -server-identity only when pairing")
+	}
+	a.connection, err = connect(strings.Split(*origins, ","), *pin, nil, *serverIdentity || a.identity.Trust == "pin")
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -520,6 +525,9 @@ func main() {
 		if a.identity.Token == "" || a.identity.Scheme == "" {
 			// New and unfinished pairings always use a signing key.
 			a.identity.Token, a.identity.Pin, a.identity.Scheme = randomKey(), *pin, "ed25519"
+			if *serverIdentity {
+				a.identity.Trust = "pin"
+			}
 			if err = a.persist(); err != nil {
 				log.Fatal(err)
 			}

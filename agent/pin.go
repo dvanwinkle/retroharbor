@@ -17,7 +17,7 @@ func (a *agent) replacePin(origins []string, old, next string, roots *x509.CertP
 	if a.identity.Token == "" || a.identity.ID == "" || a.identity.Next != "" || a.identity.Pin != old || !shaRE.MatchString(old) || !shaRE.MatchString(next) || old == next {
 		return errors.New("require a paired identity, matching old pin, distinct new pin and no pending token rotation")
 	}
-	c, err := connect(origins, next, roots)
+	c, err := connect(origins, next, roots, a.identity.Trust == "pin")
 	if err != nil {
 		return err
 	}

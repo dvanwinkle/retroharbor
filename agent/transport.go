@@ -59,7 +59,9 @@ func (c *connection) adjustClock(value string) bool {
 	return true
 }
 
-func connect(origins []string, pin string, ca *x509.CertPool) (*connection, error) {
+// With pinOnly the pinned key is the whole trust decision: the server's own
+// identity has no certificate authority or hostname (decision 028).
+func connect(origins []string, pin string, ca *x509.CertPool, pinOnly bool) (*connection, error) {
 	for _, origin := range origins {
 		u, err := url.Parse(origin)
 		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || origin != "https://"+u.Host {
@@ -69,7 +71,10 @@ func connect(origins []string, pin string, ca *x509.CertPool) (*connection, erro
 	if _, err := hex.DecodeString(pin); err != nil || len(pin) != 64 || len(origins) == 0 {
 		return nil, errors.New("provide the trusted proxy SPKI SHA-256 in hex")
 	}
-	cfg := &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: ca, VerifyConnection: func(s tls.ConnectionState) error {
+	cfg := &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: ca, InsecureSkipVerify: pinOnly, VerifyConnection: func(s tls.ConnectionState) error {
+		if len(s.PeerCertificates) == 0 {
+			return errors.New("untrusted server key")
+		}
 		h := sha256.Sum256(s.PeerCertificates[0].RawSubjectPublicKeyInfo)
 		if hex.EncodeToString(h[:]) != pin {
 			return errors.New("untrusted server key")

@@ -23,7 +23,7 @@ func testAgent(t *testing.T, handler http.HandlerFunc) (*agent, *httptest.Server
 	roots := x509.NewCertPool()
 	roots.AddCert(s.Certificate())
 	pin := fmt.Sprintf("%x", sha256.Sum256(s.Certificate().RawSubjectPublicKeyInfo))
-	c, err := connect([]string{"https://127.0.0.1:1", s.URL}, pin, roots)
+	c, err := connect([]string{"https://127.0.0.1:1", s.URL}, pin, roots, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,12 +124,12 @@ func TestTrustAndIntegrity(t *testing.T) {
 	if a.apply(manifest{Revision: 1, Files: []artifact{f}}) == nil {
 		t.Fatal("checksum mismatch accepted")
 	}
-	bad, _ := connect([]string{s.URL}, randomKey(), a.client.Transport.(*http.Transport).TLSClientConfig.RootCAs)
+	bad, _ := connect([]string{s.URL}, randomKey(), a.client.Transport.(*http.Transport).TLSClientConfig.RootCAs, false)
 	bad.token = randomKey()
 	if _, err := bad.request("manifest", nil, 0); err == nil || requests.Load() != 2 {
 		t.Fatal("credentials leaked")
 	}
-	if _, err := connect([]string{"http://example.org"}, randomKey(), nil); err == nil {
+	if _, err := connect([]string{"http://example.org"}, randomKey(), nil, false); err == nil {
 		t.Fatal("HTTP accepted")
 	}
 	for _, p := range []string{"../bad", "/bad", "gb/../bad", "gb/x\\y"} {
