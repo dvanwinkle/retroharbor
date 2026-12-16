@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 import http.client
 import json
+import pwd
 import shlex
 import socket
 import sqlite3
@@ -254,6 +255,18 @@ def test_sets_up_a_handheld(setup):
     assert dump.count("provision ") >= len(provision.STEPS), "each step audited"
     assert all(DEVICE_PASSWORD not in command for command in handheld.commands)
     assert job["approved"] is False
+
+
+def test_sets_up_as_a_container_user_with_no_name(setup, monkeypatch):
+    c, _, _ = setup
+    for name in ("LOGNAME", "USER", "LNAME", "USERNAME"):
+        monkeypatch.delenv(name, raising=False)
+
+    def nameless(uid):
+        raise KeyError(uid)
+
+    monkeypatch.setattr(pwd, "getpwuid", nameless)
+    assert start(c, password=DEVICE_PASSWORD)["state"] == "done"
 
 
 def test_setting_up_again_finds_the_same_device(setup):

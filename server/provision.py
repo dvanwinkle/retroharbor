@@ -12,6 +12,7 @@ import hashlib
 import ipaddress
 import json
 import logging
+import os
 import re
 import secrets
 import shlex
@@ -168,6 +169,9 @@ class Job:
     async def session(self) -> None:
         self.mark("connect", "running")
         password = self.form.password or DEFAULT_PASSWORD
+        # asyncssh reads the local username even when one is given, and a
+        # container user with no account name has none.
+        os.environ.setdefault("USER", "retroharbor")
         try:
             conn = await asyncssh.connect(
                 self.form.address,
@@ -177,6 +181,7 @@ class Job:
                 known_hosts=None,
                 client_keys=None,
                 agent_path=None,
+                config=[],
                 preferred_auth="password,keyboard-interactive",
                 connect_timeout=10,
             )
