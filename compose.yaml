@@ -2,7 +2,7 @@
 version: "3.8"
 services:
   retroharbor:
-    image: ghcr.io/dvanwinkle/retroharbor@sha256:9df4c02bf836232df791de0f5adb73165a31bc9ca8af612c1e757a4465f19011
+    image: ghcr.io/dvanwinkle/retroharbor@sha256:1701b8121037341b3b7d7865289c0b8b0ddcc06b9bb4c3a9dee80c1b6872ecb6
     environment:
       PUBLIC_URL: "${RETROHARBOR_INTERNAL_URL:-}"
       PLATFORMS: "${PLATFORMS:-}"
