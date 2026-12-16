@@ -342,7 +342,7 @@ def test_checks_inputs_and_prerequisites(setup, monkeypatch):
     monkeypatch.setattr(provision, "SSH_PORT", free_port())
     unreachable = start(c, password=DEVICE_PASSWORD)
     assert unreachable["state"] == "failed"
-    assert "Could not reach" in unreachable["steps"][0]["detail"]
+    assert "Turn on SSH" in unreachable["steps"][0]["detail"]
     (tmp_path / "device-files" / "install.sh").unlink()
     missing = c.post(
         "/api/v1/devices/provision", json={"address": "127.0.0.1", "name": "Pocket"}
@@ -366,3 +366,17 @@ def test_requires_the_device_port(tmp_path, monkeypatch):
         )
         assert response.status_code == 409
         assert c.get("/api/v1/devices/provision/unknown").status_code == 404
+
+
+@pytest.mark.parametrize(
+    ("error", "says"),
+    [
+        (ConnectionRefusedError(), "Turn on SSH"),
+        (TimeoutError(), "cannot reach 192.0.2.20"),
+        (OSError(65, "No route to host"), "cannot reach 192.0.2.20"),
+        (socket.gaierror(), "No device called 192.0.2.20"),
+        (asyncssh.ConnectionLost("Connection lost"), "Connection lost"),
+    ],
+)
+def test_says_why_the_handheld_was_not_reached(error, says):
+    assert says in provision.unreachable(error, "192.0.2.20")

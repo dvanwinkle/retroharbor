@@ -11,9 +11,11 @@ import asyncio
 import hashlib
 import ipaddress
 import json
+import logging
 import re
 import secrets
 import shlex
+import socket
 import warnings
 from pathlib import Path
 from threading import Lock, Thread
@@ -74,6 +76,25 @@ class Failed(Exception):
     def __init__(self, step: str, reason: str, state: str = "failed") -> None:
         super().__init__(reason)
         self.step, self.reason, self.state = step, reason, state
+
+
+log = logging.getLogger(__name__)
+
+
+def unreachable(error: BaseException, address: str) -> str:
+    """Say why the SSH connection failed, so the fix is clear."""
+    if isinstance(error, ConnectionRefusedError):
+        return (
+            "The handheld refused the connection. Turn on SSH in its network settings."
+        )
+    if isinstance(error, socket.gaierror):
+        return f"No device called {address} was found. Use the IP address the handheld shows."
+    if isinstance(error, asyncssh.Error):
+        return f"The handheld's SSH ended the connection: {error.reason}"
+    return (
+        f"This server cannot reach {address}. If it runs in Docker or on another "
+        "network, check that it can reach the handheld's network."
+    )
 
 
 def digest(value: str) -> str:
@@ -165,11 +186,9 @@ class Job:
                 "The handheld refused the login. Enter its root password.",
                 "needs-password",
             ) from None
-        except OSError, asyncssh.Error:
-            raise Failed(
-                "connect",
-                "Could not reach the handheld. Check the address and that SSH is on.",
-            ) from None
+        except (OSError, asyncssh.Error) as error:
+            log.warning("SSH to %s failed: %r", self.form.address, error)
+            raise Failed("connect", unreachable(error, self.form.address)) from None
         async with conn:
             host_key = conn.get_server_host_key()
             fingerprint = host_key.get_fingerprint() if host_key else ""
