@@ -117,3 +117,95 @@ test("create admin, import, search, collect and sign back in", async ({
   await expect(page.getByText("Server unavailable")).toBeVisible();
   await page.context().setOffline(false);
 });
+
+test("set up a handheld over SSH", async ({ page }) => {
+  // Server tests drive real SSH. Here the setup API is simulated to cover
+  // every state the screen can show.
+  const names = [
+    "connect",
+    "upload",
+    "probe",
+    "check",
+    "install",
+    "storage",
+    "pairing",
+    "agent",
+  ];
+  const job = (state: string, states: string[], detail = "") => ({
+    state,
+    host_key: "SHA256:synthetic",
+    device: state === "done" ? "0".repeat(32) : null,
+    steps: names.map((name, i) => ({
+      name,
+      state: states[i] ?? "pending",
+      detail: states[i] === "failed" ? detail : "",
+    })),
+  });
+  const starts: Record<string, string>[] = [];
+  let script: object[] = [];
+  let polls = 0;
+  await page.route("**/api/v1/identity", (route) =>
+    route.fulfill({ json: { fingerprint: "a".repeat(64), port: 8443 } }),
+  );
+  await page.route("**/api/v1/devices/provision", (route) => {
+    starts.push(route.request().postDataJSON());
+    polls = 0;
+    return route.fulfill({ status: 202, json: { id: "job" + starts.length } });
+  });
+  await page.route("**/api/v1/devices/provision/*", (route) =>
+    route.fulfill({ json: script[Math.min(polls++, script.length - 1)] }),
+  );
+  const check = async () => {
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    ).toBe(true);
+    expect(
+      (await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id),
+    ).toEqual([]);
+  };
+
+  await page.goto("http://127.0.0.1:8000");
+  await page.getByLabel("Username").fill("player");
+  await page.getByLabel("Password").fill("synthetic test password");
+  await page.getByText("Sign in", { exact: true }).click();
+  await page.getByRole("link", { name: /^Devices/ }).click();
+  await page.getByLabel("Handheld address").fill("192.0.2.20");
+  await page.getByLabel("Name", { exact: true }).fill("Living Room");
+  await check();
+
+  script = [
+    job("running", ["running"]),
+    job("needs-password", ["failed"], "The handheld refused the login."),
+  ];
+  await page.getByRole("button", { name: "Set up" }).click();
+  await expect(page.getByText(/refused the default login/)).toBeVisible();
+  expect(starts[0]).toEqual({ address: "192.0.2.20", name: "Living Room" });
+  await check();
+
+  script = [
+    job("running", ["ok", "running"]),
+    job("failed", ["ok", "ok", "failed"], "Close any running game first."),
+  ];
+  await page.getByLabel("Root password").fill("synthetic handheld password");
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByText("Close any running game first.")).toBeVisible();
+  expect(starts[1].password).toBe("synthetic handheld password");
+  await check();
+
+  script = [
+    job(
+      "done",
+      names.map(() => "ok"),
+    ),
+  ];
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByText(/Approve Living Room below/)).toBeVisible();
+  expect(starts[2].password).toBeUndefined();
+  await check();
+  await page.setViewportSize({ width: 375, height: 812 });
+  await check();
+  await page.getByRole("button", { name: "Set up another" }).click();
+  await expect(page.getByLabel("Handheld address")).toHaveValue("");
+});

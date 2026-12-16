@@ -10,6 +10,7 @@ import {
   usePoll,
   type Api,
 } from "./ui";
+import { AddHandheld } from "./Setup";
 
 export type Device = {
   id: string;
@@ -99,8 +100,18 @@ export function Devices({ api, collections, people, remote, onChange }: Props) {
       {alert}
       {error && <p role="alert">{error}</p>}
       {confirmation}
-      <section className="panel">
-        <h2>Pair a handheld</h2>
+      <AddHandheld
+        api={api}
+        onDone={() => {
+          void load();
+          onChange();
+        }}
+      />
+      <details className="panel more">
+        <summary>Pair manually with a code</summary>
+        <p className="note">
+          For an agent you installed yourself behind an HTTPS proxy.
+        </p>
         {!remote ? (
           <p>Finish HTTPS setup in Settings before pairing.</p>
         ) : code && remaining ? (
@@ -126,7 +137,7 @@ export function Devices({ api, collections, people, remote, onChange }: Props) {
             {code ? "Generate a new code" : "Generate pairing code"}
           </button>
         )}
-      </section>
+      </details>
       {!list && <Skeleton count={2} />}
       {pending.map((d) => (
         <article
@@ -275,10 +286,7 @@ export function Devices({ api, collections, people, remote, onChange }: Props) {
       {list && !pending.length && !approved.length && (
         <section className="empty">
           <h2>No devices yet</h2>
-          <p>
-            Install the agent on a handheld, then pair it with a code from this
-            page.
-          </p>
+          <p>Add a handheld above to install the agent and pair it.</p>
         </section>
       )}
       {revoked.length > 0 && (

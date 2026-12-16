@@ -750,6 +750,40 @@ dialog.drawer {
   color: inherit;
   font-weight: 700;
 }
+.checklist {
+  list-style: none;
+  padding: 0;
+  margin: 12px 0;
+  max-width: 34rem;
+  display: grid;
+  gap: 4px;
+}
+.checklist li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 10px;
+  border-left: 4px solid var(--sunk);
+  color: var(--mute);
+}
+.checklist small {
+  white-space: nowrap;
+}
+.checklist .running {
+  border-color: #e3a52a;
+  color: inherit;
+  font-weight: 700;
+}
+.checklist .ok {
+  border-color: var(--accent);
+  color: inherit;
+}
+.checklist .failed {
+  border-color: var(--bad);
+  background: var(--bad-bg);
+  color: var(--bad);
+  font-weight: 700;
+}
 .pairing {
   display: flex;
   flex-wrap: wrap;
