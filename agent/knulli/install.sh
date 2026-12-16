@@ -74,9 +74,15 @@ mkdir -p "$STATE" && chmod 700 "$MOUNT" "$STATE" || fail storage "Could not crea
 step storage ok ""
 
 paired() { grep -q '"ID":"[0-9a-f]' "$STATE/identity.json" 2>/dev/null; }
-if paired; then
+ours() { grep -q "\"Pin\":\"$PIN\"" "$STATE/identity.json" 2>/dev/null; }
+if paired && ours; then
 	step pairing ok "Already paired"
 else
+	# An identity for another server, or an unfinished one, is kept aside.
+	if [ -e "$STATE/identity.json" ]; then
+		mv "$STATE/identity.json" "$STATE/identity.json.$(date +%s)" ||
+			fail pairing "Could not set aside the previous pairing"
+	fi
 	# The code travels on stdin so it never appears in a process listing. The
 	# single pass fails while the device awaits approval, which is expected.
 	printf '%s\n' "$CODE" | "$AGENT" -adapter knulli -state "$STATE" -roms "$USERDATA/roms" \

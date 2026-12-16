@@ -25,14 +25,15 @@ echo "$*" >>"$RH_CALLS/agent"
 all="$*"
 state=""
 while [ $# -gt 0 ]; do
-  case "$1" in -state) state=$2; shift ;; -pair) pair=1 ;; esac
+  case "$1" in -state) state=$2; shift ;; -pin) pin=$2; shift ;; -pair) pair=1 ;; esac
   shift
 done
 if [ -n "${pair:-}" ]; then
   read -r code
   [ "$code" = "$EXPECTED_CODE" ] || exit 2
   [ -n "${FAIL_PAIRING:-}" ] && exit 1
-  printf '{"ID":"0123456789abcdef0123456789abcdef"}' >"$state/identity.json"
+  [ -e "$state/identity.json" ] && exit 3
+  printf '{"Pin":"%s","ID":"0123456789abcdef0123456789abcdef"}' "$pin" >"$state/identity.json"
   exit 1
 fi
 case "$all" in *-check-state*) exit 0 ;; esac
@@ -126,6 +127,21 @@ def test_rerun_keeps_identity_and_image(device):
     assert code == 0
     assert steps[3] == ["pairing", "ok", "Already paired"]
     assert (calls / "dd").read_text() == dd_calls, "existing image reused"
+
+
+def test_pairs_again_for_another_server(device):
+    _, calls, env, upload, run = device
+    state = Path(env["RH_MOUNT"]) / "state"
+    state.mkdir(parents=True)
+    old = '{"Pin":"' + "b" * 64 + '","ID":"' + "f" * 32 + '"}'
+    (state / "identity.json").write_text(old)
+    upload()
+    code, steps = run()
+    assert code == 0 and steps[3] == ["pairing", "ok", ""]
+    assert json.loads((state / "identity.json").read_text())["Pin"] == PIN
+    kept = [p for p in state.iterdir() if p.name.startswith("identity.json.")]
+    assert [p.read_text() for p in kept] == [old], "previous pairing kept aside"
+    assert "-server-identity -pair" in (calls / "agent").read_text()
 
 
 def test_stops_with_a_reason(device):
