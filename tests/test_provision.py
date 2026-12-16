@@ -44,7 +44,7 @@ class Handheld:
             "Frontend": "idle",
         }
         self.fail_at = None
-        self.commands, self.installs = [], []
+        self.commands, self.installs, self.paired = [], [], {}
         self.loop = asyncio.new_event_loop()
         self.port = 0
         ready = threading.Event()
@@ -110,6 +110,7 @@ class Handheld:
         server, pin, name = args
         code = (await process.stdin.readline()).strip()
         self.installs.append({"server": server, "pin": pin, "name": name})
+        paired = self.paired.get(pin)
         for step in ("check", "install", "storage"):
             if self.fail_at == step:
                 process.stdout.write(
@@ -117,8 +118,11 @@ class Handheld:
                 )
                 return 1
             process.stdout.write(f"STEP {step} ok \n")
-        device = await asyncio.to_thread(enroll, server, pin, name, code)
-        process.stdout.write("STEP pairing ok \nSTEP agent ok \n")
+        device = paired or await asyncio.to_thread(enroll, server, pin, name, code)
+        self.paired[pin] = device
+        detail = "Already paired" if paired else ""
+        process.stdout.write(f"STEP pairing ok {detail}\nDEVICE {device}\n")
+        process.stdout.write("STEP agent ok \n")
         self.installs[-1]["device"] = device
         return 0
 
@@ -227,6 +231,21 @@ def test_sets_up_a_handheld(setup):
     assert DEVICE_PASSWORD not in dump, "passwords are never stored"
     assert dump.count("provision ") >= len(provision.STEPS), "each step audited"
     assert all(DEVICE_PASSWORD not in command for command in handheld.commands)
+    assert job["approved"] is False
+
+
+def test_setting_up_again_finds_the_same_device(setup):
+    c, handheld, _ = setup
+    first = start(c, password=DEVICE_PASSWORD)
+    c.post(f"/api/v1/devices/{first['device']}/access/approve", json={})
+    again = start(c, password=DEVICE_PASSWORD)
+    assert again["state"] == "done", again
+    assert again["steps"][6]["detail"] == "Already paired"
+    assert (again["device"], again["approved"]) == (first["device"], True)
+    c.post(f"/api/v1/devices/{first['device']}/access/revoke", json={})
+    revoked = start(c, password=DEVICE_PASSWORD)
+    assert revoked["state"] == "failed"
+    assert "revoked" in revoked["steps"][6]["detail"]
 
 
 def test_asks_for_a_password_when_the_default_fails(setup):

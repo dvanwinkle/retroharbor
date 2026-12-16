@@ -7,6 +7,7 @@ type Job = {
   steps: Step[];
   host_key: string | null;
   device: string | null;
+  approved?: boolean;
 };
 
 const labels: Record<string, string> = {
@@ -198,8 +199,10 @@ export function AddHandheld({ api, onDone }: { api: Api; onDone: () => void }) {
           {state === "done" && (
             <>
               <p role="status">
-                <Pill tone="good">Ready</Pill> Approve {form.name} below to
-                finish.
+                <Pill tone="good">Ready</Pill>{" "}
+                {job?.status?.approved
+                  ? form.name + " was already approved and is syncing again."
+                  : "Approve " + form.name + " below to finish."}
               </p>
               {job?.status?.host_key && (
                 <details className="more">

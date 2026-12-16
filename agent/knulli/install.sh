@@ -99,6 +99,8 @@ else
 	paired || fail pairing "Pairing failed. See $HOME_DIR/pairing.log"
 	step pairing ok ""
 fi
+# Tells the server which device record this handheld holds.
+printf 'DEVICE %s\n' "$(sed -n 's/.*"ID":"\([0-9a-f]*\)".*/\1/p' "$STATE/identity.json")"
 
 cat >"$SERVICES/retroharbor_agent" <<SERVICE
 #!/bin/sh

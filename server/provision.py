@@ -40,6 +40,7 @@ REMOTE = "/userdata/system/retroharbor"
 SSH_PORT = 22
 # KNULLI ships this published root password. It is tried first and never stored.
 DEFAULT_PASSWORD = "linux"
+DEVICE_ID = re.compile(r"[0-9a-f]{32}")
 HOSTNAME = re.compile(r"(?=.{1,253}$)([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.?)+")
 
 
@@ -96,6 +97,7 @@ class Job:
         self.db, self.key, self.form, self.files = db, key, form, files
         self.fingerprint, self.port, self.origin = fingerprint, port, origin
         self.steps = [{"name": s, "state": "pending", "detail": ""} for s in STEPS]
+        self.device = ""
 
     def mark(self, step: str, state: str, detail: str = "") -> None:
         for entry in self.steps:
@@ -234,6 +236,12 @@ class Job:
         process.stdin.write_eof()
         async for raw in process.stdout:
             parts = raw.rstrip("\n").split(" ", 3)
+            if (
+                len(parts) == 2
+                and parts[0] == "DEVICE"
+                and DEVICE_ID.fullmatch(parts[1])
+            ):
+                self.device = parts[1]
             if len(parts) >= 3 and parts[0] == "STEP" and parts[1] in STEPS:
                 detail = parts[3] if len(parts) > 3 else ""
                 if parts[2] == "ok":
@@ -245,11 +253,18 @@ class Job:
         if any(s["state"] != "ok" for s in self.steps):
             raise Failed("agent", "The installer stopped without finishing.")
         with self.db.connect() as c:
-            device = c.exec_driver_sql(
-                "select id from devices where name=? and state='pending' order by rowid desc",
-                (self.form.name,),
+            state = c.exec_driver_sql(
+                "select state from devices where id=?", (self.device,)
             ).scalar()
-        self.finish("done", device=device or "")
+        if state == "revoked":
+            raise Failed(
+                "pairing",
+                "This handheld's access was revoked. Setting it up again "
+                "after a revoke is not supported yet.",
+            )
+        if state is None:
+            raise Failed("pairing", "The handheld did not report a device.")
+        self.finish("done", device=self.device)
 
 
 def register(
@@ -305,6 +320,12 @@ def register(
                 "select state,steps,host_key,device from provisioning where id=?",
                 (key,),
             ).first()
+            approved = (
+                row
+                and c.exec_driver_sql(
+                    "select state from devices where id=?", (row.device,)
+                ).scalar()
+            )
         if not row:
             raise HTTPException(404, "Unknown setup")
         return {
@@ -312,6 +333,7 @@ def register(
             "steps": json.loads(row.steps),
             "host_key": row.host_key,
             "device": row.device,
+            "approved": approved == "approved",
         }
 
 

@@ -79,7 +79,11 @@ def device(tmp_path):
             env={**env, **(extra or {})},
             timeout=30,
         )
-        steps = [line.split(" ", 3)[1:] for line in result.stdout.splitlines()]
+        lines = result.stdout.splitlines()
+        steps = [line.split(" ", 3)[1:] for line in lines if line.startswith("STEP ")]
+        assert any(line == "DEVICE " + "0123456789abcdef" * 2 for line in lines) or (
+            result.returncode != 0
+        ), "a finished install reports its device"
         return result.returncode, steps
 
     yield userdata, calls, env, upload, run
