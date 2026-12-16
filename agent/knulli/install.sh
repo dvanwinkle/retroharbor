@@ -50,9 +50,18 @@ cat >"$SERVICES/retroharbor_state" <<SERVICE
 # Mount the ext4 image that holds RetroHarbor agent state.
 IMAGE="$IMAGE"
 MOUNT="$MOUNT"
+LOCK="$RUNDIR/retroharbor-state.lock"
 mounted() { grep -q " \$MOUNT ext4 " "$MOUNTS"; }
 case "\$1" in
 start)
+	# Boot can start this twice at once; a second mount of the image corrupts it.
+	tries=0
+	until mkdir "\$LOCK" 2>/dev/null; do
+		tries=\$((tries + 1))
+		[ \$tries -lt 60 ] || exit 1
+		sleep 1
+	done
+	trap 'rmdir "\$LOCK"' EXIT
 	mounted && exit 0
 	mkdir -p "\$MOUNT" && chmod 700 "\$MOUNT"
 	e2fsck -p "\$IMAGE" >/dev/null 2>&1

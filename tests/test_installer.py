@@ -14,7 +14,7 @@ STUBS = {
     "dd": 'for a; do case "$a" in of=*) : >"${a#of=}" ;; esac; done',
     "mkfs.ext4": "",
     "e2fsck": "",
-    "mount": 'mkdir -p "$4" && echo "x $4 ext4 rw 0 0" >>"$RH_PROC_MOUNTS"',
+    "mount": 'sleep "${MOUNT_DELAY:-0}"; mkdir -p "$4" && echo "x $4 ext4 rw 0 0" >>"$RH_PROC_MOUNTS"',
     "umount": "",
     "knulli-services": "",
 }
@@ -142,6 +142,21 @@ def test_pairs_again_for_another_server(device):
     kept = [p for p in state.iterdir() if p.name.startswith("identity.json.")]
     assert [p.read_text() for p in kept] == [old], "previous pairing kept aside"
     assert "-server-identity -pair" in (calls / "agent").read_text()
+
+
+def test_state_mounts_once_when_started_twice(device):
+    userdata, calls, env, upload, run = device
+    upload()
+    assert run()[0] == 0
+    service = userdata / "system" / "services" / "retroharbor_state"
+    subprocess.run([str(service), "stop"], env=env, check=True)
+    Path(env["RH_PROC_MOUNTS"]).write_text("")
+    (calls / "mount").write_text("")
+    # A slow mount widens the window two boot-time starts would race through.
+    slow = {**env, "MOUNT_DELAY": "1"}
+    starts = [subprocess.Popen([str(service), "start"], env=slow) for _ in range(2)]
+    assert [p.wait(timeout=30) for p in starts] == [0, 0]
+    assert len((calls / "mount").read_text().splitlines()) == 1
 
 
 def test_stops_with_a_reason(device):
