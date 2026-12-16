@@ -147,7 +147,9 @@ test("set up a handheld over SSH", async ({ page }) => {
   await page.route("**/api/v1/identity", (route) =>
     route.fulfill({ json: { fingerprint: "a".repeat(64), port: 8443 } }),
   );
+  let proxied = true;
   await page.route("**/api/v1/devices/provision", (route) => {
+    if (proxied) return route.fulfill({ status: 404, body: "" });
     starts.push(route.request().postDataJSON());
     polls = 0;
     return route.fulfill({ status: 202, json: { id: "job" + starts.length } });
@@ -174,6 +176,13 @@ test("set up a handheld over SSH", async ({ page }) => {
   await page.getByLabel("Handheld address").fill("192.0.2.20");
   await page.getByLabel("Name", { exact: true }).fill("Living Room");
   await check();
+
+  await page.getByRole("button", { name: "Set up" }).click();
+  await expect(
+    page.getByText(/did not answer this request \(HTTP 404\)/),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Dismiss" }).click();
+  proxied = false;
 
   script = [
     job("running", ["running"]),

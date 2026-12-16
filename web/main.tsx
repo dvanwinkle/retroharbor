@@ -36,7 +36,15 @@ async function api<T>(path: string, body?: unknown): Promise<T> {
         }
       : {},
   );
-  const result = await r.json();
+  let result;
+  try {
+    result = await r.json();
+  } catch {
+    // A proxy or tunnel in front of the server answered instead of it.
+    throw Error(
+      `The server did not answer this request (HTTP ${r.status}). If RetroHarbor is behind a proxy or tunnel, check that it passes /api/v1/${path} through.`,
+    );
+  }
   if (!r.ok)
     throw Error(
       typeof result.detail === "string"
