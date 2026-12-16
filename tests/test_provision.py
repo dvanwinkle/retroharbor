@@ -1,0 +1,299 @@
+import asyncio
+import hashlib
+import http.client
+import json
+import shlex
+import socket
+import sqlite3
+import ssl
+import threading
+import time
+import warnings
+
+import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from fastapi.testclient import TestClient
+
+from server import provision
+from server.main import create
+
+warnings.filterwarnings("ignore", message="DSA is deprecated")
+import asyncssh  # noqa: E402
+
+URL = "http://localhost:8000"
+AUTH = {"name": "player", "password": "synthetic test password"}
+REMOTE = "/userdata/system/retroharbor"
+DEVICE_PASSWORD = "synthetic-handheld-secret"
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class Handheld:
+    """A fake KNULLI handheld reachable over real SSH and SFTP."""
+
+    def __init__(self, root, password):
+        self.root, self.password = root, password
+        self.probe = {
+            "OS": "linux",
+            "Architecture": "arm64",
+            "ROMDirectory": True,
+            "Frontend": "idle",
+        }
+        self.fail_at = None
+        self.commands, self.installs = [], []
+        self.loop = asyncio.new_event_loop()
+        self.port = 0
+        ready = threading.Event()
+        threading.Thread(target=self.serve, args=(ready,), daemon=True).start()
+        ready.wait(10)
+
+    def serve(self, ready):
+        asyncio.set_event_loop(self.loop)
+        handheld = self
+
+        class Server(asyncssh.SSHServer):
+            def begin_auth(self, username):
+                return True
+
+            def password_auth_supported(self):
+                return True
+
+            def validate_password(self, username, password):
+                return username == "root" and password == handheld.password
+
+        async def start():
+            server = await asyncssh.create_server(
+                Server,
+                "127.0.0.1",
+                0,
+                server_host_keys=[asyncssh.generate_private_key("ssh-ed25519")],
+                sftp_factory=lambda chan: asyncssh.SFTPServer(
+                    chan, chroot=str(self.root)
+                ),
+                process_factory=self.handle,
+                gss_host=None,  # Skip a slow local hostname lookup.
+            )
+            self.port = server.get_port()
+            ready.set()
+
+        self.loop.run_until_complete(start())
+        self.loop.run_forever()
+
+    def local(self, path):
+        return self.root / path.lstrip("/")
+
+    async def handle(self, process):
+        command = process.command
+        self.commands.append(command)
+        status = 0
+        if command == f"mkdir -p {REMOTE} && chmod 700 {REMOTE}":
+            self.local(REMOTE).mkdir(parents=True, exist_ok=True)
+        elif command == f"cd {REMOTE} && sha256sum .incoming-agent install.sh":
+            for name in (".incoming-agent", "install.sh"):
+                data = self.local(f"{REMOTE}/{name}").read_bytes()
+                process.stdout.write(f"{hashlib.sha256(data).hexdigest()}  {name}\n")
+        elif command.endswith("/.incoming-agent -probe"):
+            process.stdout.write(json.dumps(self.probe) + "\n")
+        elif command.startswith(f"sh {REMOTE}/install.sh "):
+            status = await self.install(process, shlex.split(command)[2:])
+        elif command == f"rm -f {REMOTE}/install.sh":
+            self.local(f"{REMOTE}/install.sh").unlink(missing_ok=True)
+        else:
+            status = 127
+        process.exit(status)
+
+    async def install(self, process, args):
+        server, pin, name = args
+        code = (await process.stdin.readline()).strip()
+        self.installs.append({"server": server, "pin": pin, "name": name})
+        for step in ("check", "install", "storage"):
+            if self.fail_at == step:
+                process.stdout.write(
+                    f"STEP {step} fail Could not mount the state image\n"
+                )
+                return 1
+            process.stdout.write(f"STEP {step} ok \n")
+        device = await asyncio.to_thread(enroll, server, pin, name, code)
+        process.stdout.write("STEP pairing ok \nSTEP agent ok \n")
+        self.installs[-1]["device"] = device
+        return 0
+
+    def close(self):
+        self.loop.call_soon_threadsafe(self.loop.stop)
+
+
+def enroll(server, pin, name, code):
+    """Enroll as the real agent would: over the LAN listener, trusting the pin."""
+    context = ssl.create_default_context()
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    host, port = server.removeprefix("https://").rsplit(":", 1)
+    conn = http.client.HTTPSConnection(host, int(port), context=context, timeout=5)
+    try:
+        conn.connect()
+        from cryptography import x509
+        from cryptography.hazmat.primitives import serialization
+
+        spki = (
+            x509.load_der_x509_certificate(conn.sock.getpeercert(binary_form=True))
+            .public_key()
+            .public_bytes(
+                serialization.Encoding.DER,
+                serialization.PublicFormat.SubjectPublicKeyInfo,
+            )
+        )
+        assert hashlib.sha256(spki).hexdigest() == pin, "pin must match the server"
+        key = Ed25519PrivateKey.generate().public_key().public_bytes_raw().hex()
+        body = json.dumps({"name": name, "code": code, "key": key})
+        conn.request(
+            "POST",
+            "/api/v1/agent/enroll",
+            body=body,
+            headers={"Content-Type": "application/json"},
+        )
+        response = conn.getresponse()
+        assert response.status == 200, response.read()
+        return json.loads(response.read())["id"]
+    finally:
+        conn.close()
+
+
+@pytest.fixture
+def setup(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("LIBRARY_DIR", str(tmp_path / "roms"))
+    monkeypatch.delenv("PUBLIC_URL", raising=False)
+    monkeypatch.delenv("DEVICE_URL", raising=False)
+    (tmp_path / "roms").mkdir()
+    files = tmp_path / "device-files"
+    files.mkdir()
+    (files / "retroharbor-linux-arm64").write_bytes(b"synthetic agent binary")
+    (files / "install.sh").write_text("#!/bin/sh\n")
+    monkeypatch.setenv("DEVICE_FILES", str(files))
+    monkeypatch.setenv("DEVICE_PORT", str(free_port()))
+    device_root = tmp_path / "handheld"
+    device_root.mkdir()
+    handheld = Handheld(device_root, DEVICE_PASSWORD)
+    monkeypatch.setattr(provision, "SSH_PORT", handheld.port)
+    client = TestClient(
+        create(), base_url=URL, headers={"Origin": URL, "X-Requested-With": "web"}
+    )
+    with client as c:
+        c.post("/api/v1/auth/setup", json=AUTH)
+        yield c, handheld, tmp_path
+    handheld.close()
+
+
+def wait(c, key):
+    for _ in range(200):
+        job = c.get(f"/api/v1/devices/provision/{key}").json()
+        if job["state"] != "running":
+            return job
+        time.sleep(0.05)
+    raise AssertionError("setup did not finish")
+
+
+def start(c, **form):
+    response = c.post(
+        "/api/v1/devices/provision",
+        json={"address": "127.0.0.1", "name": "Living Room", **form},
+    )
+    assert response.status_code == 202, response.json()
+    return wait(c, response.json()["id"])
+
+
+def test_sets_up_a_handheld(setup):
+    c, handheld, tmp_path = setup
+    job = start(c, password=DEVICE_PASSWORD)
+    assert job["state"] == "done", job
+    assert [s["state"] for s in job["steps"]] == ["ok"] * len(provision.STEPS)
+    assert job["host_key"].startswith("SHA256:")
+    install = handheld.installs[0]
+    identity = c.get("/api/v1/identity").json()
+    assert install["server"] == f"https://127.0.0.1:{identity['port']}"
+    assert install["pin"] == identity["fingerprint"]
+    assert job["device"] == install["device"]
+    pending = [d for d in c.get("/api/v1/devices").json() if d["id"] == job["device"]]
+    assert pending[0]["state"] == "pending", "the administrator still approves"
+    uploaded = tmp_path / "handheld" / REMOTE.lstrip("/") / ".incoming-agent"
+    assert uploaded.read_bytes() == b"synthetic agent binary"
+    assert not (uploaded.parent / "install.sh").exists(), "installer cleaned up"
+    with sqlite3.connect(tmp_path / "data" / "app.db") as db:
+        dump = "\n".join(db.iterdump())
+    assert DEVICE_PASSWORD not in dump, "passwords are never stored"
+    assert dump.count("provision ") >= len(provision.STEPS), "each step audited"
+    assert all(DEVICE_PASSWORD not in command for command in handheld.commands)
+
+
+def test_asks_for_a_password_when_the_default_fails(setup):
+    c, handheld, _ = setup
+    job = start(c)
+    assert job["state"] == "needs-password"
+    assert job["steps"][0]["state"] == "failed"
+    assert not handheld.commands
+    assert start(c, password=DEVICE_PASSWORD)["state"] == "done"
+
+
+def test_stops_before_installing_when_a_game_is_running(setup):
+    c, handheld, _ = setup
+    handheld.probe["Frontend"] = "busy"
+    job = start(c, password=DEVICE_PASSWORD)
+    probe = job["steps"][2]
+    assert (job["state"], probe["state"]) == ("failed", "failed")
+    assert "running game" in probe["detail"]
+    assert not handheld.installs
+
+
+def test_reports_where_the_installer_stopped(setup):
+    c, handheld, _ = setup
+    handheld.fail_at = "storage"
+    job = start(c, password=DEVICE_PASSWORD)
+    storage = next(s for s in job["steps"] if s["name"] == "storage")
+    assert job["state"] == "failed"
+    assert storage == {
+        "name": "storage",
+        "state": "failed",
+        "detail": "Could not mount the state image",
+    }
+    assert not c.get("/api/v1/devices").json()
+
+
+def test_checks_inputs_and_prerequisites(setup, monkeypatch):
+    c, _, tmp_path = setup
+    for form in (
+        {"address": "127.0.0.1; reboot", "name": "Pocket"},
+        {"address": "127.0.0.1", "name": "Pocket'; reboot"},
+        {"address": "", "name": "Pocket"},
+    ):
+        assert c.post("/api/v1/devices/provision", json=form).status_code == 422
+    monkeypatch.setattr(provision, "SSH_PORT", free_port())
+    unreachable = start(c, password=DEVICE_PASSWORD)
+    assert unreachable["state"] == "failed"
+    assert "Could not reach" in unreachable["steps"][0]["detail"]
+    (tmp_path / "device-files" / "install.sh").unlink()
+    missing = c.post(
+        "/api/v1/devices/provision", json={"address": "127.0.0.1", "name": "Pocket"}
+    )
+    assert missing.status_code == 409
+
+
+def test_requires_the_device_port(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("LIBRARY_DIR", str(tmp_path / "roms"))
+    monkeypatch.delenv("PUBLIC_URL", raising=False)
+    monkeypatch.delenv("DEVICE_PORT", raising=False)
+    (tmp_path / "roms").mkdir()
+    with TestClient(
+        create(), base_url=URL, headers={"Origin": URL, "X-Requested-With": "web"}
+    ) as c:
+        c.post("/api/v1/auth/setup", json=AUTH)
+        response = c.post(
+            "/api/v1/devices/provision",
+            json={"address": "127.0.0.1", "name": "Pocket"},
+        )
+        assert response.status_code == 409
+        assert c.get("/api/v1/devices/provision/unknown").status_code == 404

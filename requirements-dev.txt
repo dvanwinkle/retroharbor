@@ -5,6 +5,7 @@ anyio==4.16.0
 argon2-cffi==25.1.0
 argon2-cffi-bindings==26.2.0
 ast_serialize==0.13.1
+asyncssh==2.24.2
 certifi==2026.11.20
 cffi==2.1.1
 click==8.5.1

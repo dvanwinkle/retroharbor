@@ -33,6 +33,7 @@ from . import (
     identity,
     integrations,
     policy,
+    provision,
     saves,
     signatures,
 )
@@ -84,6 +85,16 @@ def create() -> FastAPI:
     if port_setting and not (port_setting.isdigit() and 0 < int(port_setting) < 65536):
         raise ValueError("DEVICE_PORT must be a TCP port number")
     device_port = int(port_setting) if port_setting else None
+    device_files = Path(os.getenv("DEVICE_FILES", "device")).absolute()
+    # Where handhelds reach the device port, when it differs from the address
+    # the server uses to reach them, such as behind container port mapping.
+    device_url = os.getenv("DEVICE_URL", "").rstrip("/") or None
+    if device_url and (
+        not device_url.startswith("https://")
+        or not urlsplit(device_url).hostname
+        or urlsplit(device_url).path
+    ):
+        raise ValueError("DEVICE_URL must be an HTTPS origin")
     db = create_engine(f"sqlite:///{data}/app.db", connect_args={"timeout": 15})
 
     @event.listens_for(db, "connect")
@@ -104,6 +115,7 @@ def create() -> FastAPI:
                 cfg.attributes["connection"] = c
                 command.upgrade(cfg, "head")
                 recover(c)
+                provision.recover(c)
             key, cert = identity.ensure(data)
             state["fingerprint"] = identity.fingerprint(cert.read_bytes())
             stop = Event()
@@ -397,6 +409,7 @@ def create() -> FastAPI:
     policy.register(private, api, db)
     family.register(private, api, db, member, hasher)
     devices.register(private, api, db, root, public, device_port is not None)
+    provision.register(private, db, device_files, device_port, device_url, state)
     assets.register(private, api, db, root)
     saves.register(private, api, db)
     api.include_router(private)
