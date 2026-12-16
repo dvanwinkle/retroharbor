@@ -1,0 +1,160 @@
+import json
+import os
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+
+SCRIPT = Path(__file__).parents[1] / "agent" / "knulli" / "install.sh"
+SERVER, PIN, CODE = "https://192.0.2.10:8443", "a" * 64, "0123456789ab"
+
+# Stand-ins for KNULLI tools. Each records its arguments for assertions.
+STUBS = {
+    "dd": 'for a; do case "$a" in of=*) : >"${a#of=}" ;; esac; done',
+    "mkfs.ext4": "",
+    "e2fsck": "",
+    "mount": 'mkdir -p "$4" && echo "x $4 ext4 rw 0 0" >>"$RH_PROC_MOUNTS"',
+    "umount": "",
+    "knulli-services": "",
+}
+
+# A fake agent: pairs by writing an identity, otherwise idles like a daemon.
+AGENT = """#!/bin/sh
+echo "$*" >>"$RH_CALLS/agent"
+all="$*"
+state=""
+while [ $# -gt 0 ]; do
+  case "$1" in -state) state=$2; shift ;; -pair) pair=1 ;; esac
+  shift
+done
+if [ -n "${pair:-}" ]; then
+  read -r code
+  [ "$code" = "$EXPECTED_CODE" ] || exit 2
+  [ -n "${FAIL_PAIRING:-}" ] && exit 1
+  printf '{"ID":"0123456789abcdef0123456789abcdef"}' >"$state/identity.json"
+  exit 1
+fi
+case "$all" in *-check-state*) exit 0 ;; esac
+exec sleep 30
+"""
+
+
+@pytest.fixture
+def device(tmp_path):
+    userdata = tmp_path / "userdata"
+    for folder in ("roms", "system/services", "system/retroharbor"):
+        (userdata / folder).mkdir(parents=True)
+    stubs, calls = tmp_path / "bin", tmp_path / "calls"
+    stubs.mkdir()
+    calls.mkdir()
+    for name, body in STUBS.items():
+        path = stubs / name
+        path.write_text(f'#!/bin/sh\necho "$*" >>"$RH_CALLS/{name}"\n{body}\n')
+        path.chmod(0o755)
+    env = {
+        "PATH": f"{stubs}:{os.environ['PATH']}",
+        "RH_USERDATA": str(userdata),
+        "RH_MOUNT": str(tmp_path / "run" / "retroharbor"),
+        "RH_RUNDIR": str(tmp_path / "run"),
+        "RH_PROC_MOUNTS": str(tmp_path / "mounts"),
+        "RH_LOG": str(tmp_path / "agent.log"),
+        "RH_CALLS": str(calls),
+        "EXPECTED_CODE": CODE,
+    }
+    (tmp_path / "mounts").touch()
+    (tmp_path / "run").mkdir()
+
+    def upload():
+        incoming = userdata / "system" / "retroharbor" / ".incoming-agent"
+        incoming.write_text(AGENT)
+
+    def run(extra=None):
+        result = subprocess.run(
+            ["sh", str(SCRIPT), SERVER, PIN, "Living Room"],
+            input=CODE + "\n",
+            capture_output=True,
+            text=True,
+            env={**env, **(extra or {})},
+            timeout=30,
+        )
+        steps = [line.split(" ", 3)[1:] for line in result.stdout.splitlines()]
+        return result.returncode, steps
+
+    yield userdata, calls, env, upload, run
+    pidfile = tmp_path / "run" / "retroharbor-agent.pid"
+    if pidfile.exists():
+        subprocess.run(["kill", pidfile.read_text().strip()], check=False)
+
+
+def test_installs_pairs_and_starts(device):
+    userdata, calls, env, upload, run = device
+    upload()
+    code, steps = run()
+    assert code == 0, steps
+    assert [s[:2] for s in steps] == [
+        ["check", "ok"],
+        ["install", "ok"],
+        ["storage", "ok"],
+        ["pairing", "ok"],
+        ["agent", "ok"],
+    ]
+    home = userdata / "system" / "retroharbor"
+    assert (home / "state.img").exists() and not (home / ".incoming-agent").exists()
+    state = Path(env["RH_MOUNT"]) / "state"
+    assert state.stat().st_mode & 0o777 == 0o700
+    assert json.loads((state / "identity.json").read_text())["ID"]
+    services = userdata / "system" / "services"
+    for name in ("retroharbor_state", "retroharbor_agent"):
+        assert os.access(services / name, os.X_OK)
+    enabled = (calls / "knulli-services").read_text().split("\n")
+    assert enabled[:2] == ["enable retroharbor_state", "enable retroharbor_agent"]
+    agent_calls = (calls / "agent").read_text()
+    assert CODE not in agent_calls, "the code must not appear in arguments"
+    assert "-server-identity -pair Living Room" in agent_calls
+    assert f"-servers {SERVER}" in agent_calls.splitlines()[-1]
+    assert set(os.listdir(userdata / "roms")) == set(), "ROMs untouched"
+
+
+def test_rerun_keeps_identity_and_image(device):
+    userdata, calls, _, upload, run = device
+    upload()
+    assert run()[0] == 0
+    dd_calls = (calls / "dd").read_text()
+    upload()
+    code, steps = run()
+    assert code == 0
+    assert steps[3] == ["pairing", "ok", "Already paired"]
+    assert (calls / "dd").read_text() == dd_calls, "existing image reused"
+
+
+def test_stops_with_a_reason(device):
+    userdata, _, _, upload, run = device
+    code, steps = run()
+    assert code == 1 and steps[-1][:2] == ["install", "fail"]
+    upload()
+    code, steps = run({"FAIL_PAIRING": "1"})
+    assert code == 1 and steps[-1][:2] == ["pairing", "fail"]
+    assert not (userdata / "system" / "services" / "retroharbor_agent").exists()
+    (userdata / "roms").rmdir()
+    code, steps = run()
+    assert code == 1 and steps == [["check", "fail", "No KNULLI ROM folder found"]]
+
+
+def test_agent_service_stops_cleanly(device):
+    userdata, _, env, upload, run = device
+    upload()
+    assert run()[0] == 0
+    service = userdata / "system" / "services" / "retroharbor_agent"
+    pidfile = Path(env["RH_RUNDIR"]) / "retroharbor-agent.pid"
+    pid = int(pidfile.read_text())
+    os.kill(pid, 0)
+    subprocess.run([str(service), "stop"], env=env, check=True)
+    assert not pidfile.exists()
+    for _ in range(50):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.05)
+    raise AssertionError("agent still running")

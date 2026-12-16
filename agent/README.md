@@ -18,6 +18,8 @@ openssl x509 -in leaf.pem -pubkey -noout | openssl pkey -pubin -outform der | op
 3. Compare the full identifier printed by the device with the pending device in the browser before approving. Assign a collection. Reassign to publish later library changes.
 4. Start subsequent runs without the pair and pin flags. The stored identity survives network changes. Use `-once` for one pass, `-rotate` to replace the device key, or Revoke access to permanently block new requests. If setup was interrupted after entering the code, run the same pair command again. The agent reuses its key and the server returns the pending device.
 
+When pairing with a RetroHarbor server's own LAN listener rather than a proxy, add `-server-identity`. The agent then trusts the pinned key alone, because the server's identity has no certificate authority or hostname. The choice is stored with the identity. Provisioning sets it automatically.
+
 New pairings create an Ed25519 signing key in the private state directory and sign every request with a timestamp and single-use nonce ([decision 029](../docs/DECISIONS.md)). The key never leaves the device and the server stores only its public half. A handheld whose clock is wrong adopts the server's time after one rejected request. Identities paired earlier keep their bearer token until re-paired. Agents from v0.1.0-alpha.3 and earlier cannot pair with this server.
 
 ```sh
@@ -31,6 +33,10 @@ To simulate a running game, create a file called running in the state directory.
 Copy the ARM64 binary to a private executable location on persistent storage. First validate the OS release, mount options, CA bundle, permission bits, case sensitivity and free space. Use `-adapter knulli` only with a test copy of the ROM tree. It expects local EmulationStation on loopback port 1234, GET /runningGame returning HTTP 201 with msg NO GAME RUNNING when idle, and GET /reloadgames returning 200. Other status responses defer or fail the operation. These assumptions come from [upstream Batocera code](https://github.com/batocera-linux/batocera-emulationstation/blob/master/es-app/src/services/HttpServerThread.cpp). Idle and running status were checked on one H700. Reload remains unverified. No startup service is installed. Do not enable unattended installation on a real library yet.
 
 Hardware checklist for #7: verify architecture and persistence across boot, run while playing and confirm no installation, test an idle multi-disc install and frontend reload, verify favorite/history retention, interrupt a transfer, revoke and confirm denial, then archive managed games while checking unrelated checksums. Record the exact firmware build and redacted results. [docs/KNULLI_TEST.md](../docs/KNULLI_TEST.md) orders these steps with stop points.
+
+### Installer
+
+`knulli/install.sh` performs the on-device part of provisioning (decision 028). Run it as root with the server origin, pin and device name as arguments and the pairing code on standard input, after uploading the agent beside it as `.incoming-agent`. It checks for the ROM folder, ext4 tools, `knulli-services` and 128 MiB free. It then installs the agent, creates a 64 MiB ext4 state image on the card if none exists, adds boot services that mount it at /run/retroharbor and run the agent, pairs once and starts the agent. Each step prints `STEP <name> ok|fail <reason>` and the script stops at the first failure. Re-running it keeps an existing image and identity. It never touches ROMs or saves and never reboots. The container ships it with both agent binaries in /app/device.
 
 ## Save protection preview
 
