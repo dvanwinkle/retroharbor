@@ -272,6 +272,18 @@ def test_stops_before_installing_when_a_game_is_running(setup):
     assert not handheld.installs
 
 
+@pytest.mark.parametrize(
+    "frontend, reason",
+    [("unreachable", "not responding"), ("unrecognized", "does not recognise")],
+)
+def test_names_why_the_menu_is_not_ready(setup, frontend, reason):
+    c, handheld, _ = setup
+    handheld.probe["Frontend"] = frontend
+    job = start(c, password=DEVICE_PASSWORD)
+    assert reason in job["steps"][2]["detail"]
+    assert not handheld.installs
+
+
 def test_reports_where_the_installer_stopped(setup):
     c, handheld, _ = setup
     handheld.fail_at = "storage"

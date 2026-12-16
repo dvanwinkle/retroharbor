@@ -41,6 +41,14 @@ SSH_PORT = 22
 # KNULLI ships this published root password. It is tried first and never stored.
 DEFAULT_PASSWORD = "linux"
 DEVICE_ID = re.compile(r"[0-9a-f]{32}")
+# Why the handheld's menu is not ready, keyed by the agent probe's Frontend.
+FRONTEND_PROBLEMS = {
+    "busy-or-unknown": "Close any running game and return to the menu.",
+    "unreachable": "The handheld's menu is not responding. Wait until it has "
+    "finished starting, then try again.",
+    None: "The handheld's menu gave an answer RetroHarbor does not recognise. "
+    "Check that KNULLI is up to date.",
+}
 HOSTNAME = re.compile(r"(?=.{1,253}$)([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.?)+")
 
 
@@ -208,8 +216,11 @@ class Job:
             )
         if not probe.get("ROMDirectory"):
             raise Failed("probe", "No KNULLI ROM folder found.")
-        if probe.get("Frontend") != "idle":
-            raise Failed("probe", "Close any running game and return to the menu.")
+        frontend = probe.get("Frontend")
+        if frontend != "idle":
+            raise Failed(
+                "probe", FRONTEND_PROBLEMS.get(frontend, FRONTEND_PROBLEMS[None])
+            )
         self.mark("probe", "ok")
 
         code = secrets.token_hex(6)
