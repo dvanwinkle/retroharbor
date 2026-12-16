@@ -50,32 +50,17 @@ cat >"$SERVICES/retroharbor_state" <<SERVICE
 # Mount the ext4 image that holds RetroHarbor agent state.
 IMAGE="$IMAGE"
 MOUNT="$MOUNT"
-LOCK="$RUNDIR/retroharbor-state.lock"
 mounted() { grep -q " \$MOUNT ext4 " "$MOUNTS"; }
-mount_once() {
-	mounted && return 0
+case "\$1" in
+start)
+	mounted && exit 0
 	mkdir -p "\$MOUNT" && chmod 700 "\$MOUNT"
 	e2fsck -p "\$IMAGE" >/dev/null 2>&1
 	if [ \$? -ge 4 ]; then
 		echo "RetroHarbor state image needs manual repair"
-		return 1
+		exit 1
 	fi
 	mount -o loop,nosuid,nodev,noexec "\$IMAGE" "\$MOUNT"
-}
-case "\$1" in
-start)
-	# Boot can start this twice at once; a second mount of the image corrupts it.
-	# The lock is released explicitly: exit traps differ between shells.
-	tries=0
-	until mkdir "\$LOCK" 2>/dev/null; do
-		tries=\$((tries + 1))
-		[ \$tries -lt 60 ] || exit 1
-		sleep 1
-	done
-	mount_once
-	result=\$?
-	rmdir "\$LOCK"
-	exit \$result
 	;;
 stop) mounted && sync && umount "\$MOUNT" ;;
 status) mounted && echo "RetroHarbor state mounted" || echo "RetroHarbor state not mounted" ;;
@@ -115,7 +100,14 @@ PIDFILE="$RUNDIR/retroharbor-agent.pid"
 running() { [ -f "\$PIDFILE" ] && kill -0 "\$(cat "\$PIDFILE")" 2>/dev/null; }
 case "\$1" in
 start)
-	"$SERVICES/retroharbor_state" start || exit 1
+	# Boot starts services in parallel. Only retroharbor_state mounts the
+	# image, because a second mount of it corrupts it, so wait for that.
+	tries=0
+	until grep -q " $MOUNT ext4 " "$MOUNTS"; do
+		tries=\$((tries + 1))
+		[ \$tries -lt 60 ] || exit 1
+		sleep 1
+	done
 	running && exit 0
 	nohup "$AGENT" -adapter knulli -state "$STATE" -roms "$USERDATA/roms" -servers "$SERVER" >>"$LOG" 2>&1 &
 	echo \$! >"\$PIDFILE"

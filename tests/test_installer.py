@@ -148,19 +148,30 @@ def test_pairs_again_for_another_server(device):
     assert "-server-identity -pair" in (calls / "agent").read_text()
 
 
-def test_state_mounts_once_when_started_twice(device):
+def test_boot_mounts_state_once(device):
     userdata, calls, env, upload, run = device
     upload()
     assert run()[0] == 0
-    service = userdata / "system" / "services" / "retroharbor_state"
-    subprocess.run([str(service), "stop"], env=env, check=True)
+    services = userdata / "system" / "services"
+    for name in ("retroharbor_agent", "retroharbor_state"):
+        subprocess.run([str(services / name), "stop"], env=env, check=True)
     Path(env["RH_PROC_MOUNTS"]).write_text("")
     (calls / "mount").write_text("")
-    # A slow mount widens the window two boot-time starts would race through.
+    (calls / "agent").write_text("")
+    # KNULLI starts enabled services in parallel. The agent starts first and
+    # the mount is slow, so the agent has to wait for it.
     slow = {**env, "MOUNT_DELAY": "1"}
-    starts = [subprocess.Popen([str(service), "start"], env=slow) for _ in range(2)]
-    assert [p.wait(timeout=30) for p in starts] == [0, 0]
+    agent = subprocess.Popen([str(services / "retroharbor_agent"), "start"], env=slow)
+    time.sleep(0.3)
+    assert not (calls / "agent").read_text(), "the agent waits for its state"
+    state = subprocess.Popen([str(services / "retroharbor_state"), "start"], env=slow)
+    assert [p.wait(timeout=30) for p in (agent, state)] == [0, 0]
     assert len((calls / "mount").read_text().splitlines()) == 1
+    for _ in range(50):
+        if (calls / "agent").read_text():
+            break
+        time.sleep(0.1)
+    assert "-servers" in (calls / "agent").read_text(), "the agent started"
 
 
 def test_stops_with_a_reason(device):
