@@ -2,10 +2,14 @@
 version: "3.8"
 services:
   retroharbor:
-    image: ghcr.io/dvanwinkle/retroharbor@sha256:3885571c100299857f4e61035d93a05be0d2aea9cbb41132a432b9f00e7093f0
+    image: ghcr.io/dvanwinkle/retroharbor@sha256:9df4c02bf836232df791de0f5adb73165a31bc9ca8af612c1e757a4465f19011
     environment:
       PUBLIC_URL: "${RETROHARBOR_INTERNAL_URL:-}"
       PLATFORMS: "${PLATFORMS:-}"
+      # Handheld setup stays off until the LAN device port is published and
+      # RETROHARBOR_DEVICE_URL names the address handhelds use (decision 028).
+      DEVICE_PORT: "${RETROHARBOR_DEVICE_PORT:-}"
+      DEVICE_URL: "${RETROHARBOR_DEVICE_URL:-}"
     volumes:
       - state:/data
       - "${RETROHARBOR_LIBRARY_SOURCE:-preview-library}:/library:ro"
