@@ -129,6 +129,8 @@ def test_listener_serves_only_device_routes(data, monkeypatch, signer):
 
 
 def test_listener_is_off_by_default_and_validated(data, monkeypatch):
+    # The Swarm stack passes an empty value when the port is not configured.
+    monkeypatch.setenv("DEVICE_PORT", "")
     with TestClient(create(), base_url=URL) as c:
         c.post(
             "/api/v1/auth/setup",
