@@ -18,6 +18,7 @@ import warnings
 from pathlib import Path
 from threading import Lock, Thread
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -221,6 +222,24 @@ class Job:
             raise Failed(
                 "probe", FRONTEND_PROBLEMS.get(frontend, FRONTEND_PROBLEMS[None])
             )
+        origin = self.origin or device_origin(
+            conn.get_extra_info("sockname"), self.port
+        )
+        # Nothing is installed until the handheld can reach the device port:
+        # a wrong DEVICE_URL or a firewall would otherwise fail at pairing.
+        health = shlex.quote(origin + "/health")
+        reply = await conn.run(
+            f"curl -sk --max-time 5 -o /dev/null -w '%{{http_code}}' {health}",
+            check=False,
+            timeout=30,
+        )
+        if str(reply.stdout).strip() != "200":
+            raise Failed(
+                "probe",
+                f"The handheld cannot reach this server at {origin}. Make sure "
+                f"port {urlsplit(origin).port} is open to the handheld's network, "
+                "or set DEVICE_URL to the address handhelds should use.",
+            )
         self.mark("probe", "ok")
 
         code = secrets.token_hex(6)
@@ -229,9 +248,6 @@ class Job:
             c.exec_driver_sql(
                 "insert into pairing values(?,unixepoch()+300)", (digest(code),)
             )
-        origin = self.origin or device_origin(
-            conn.get_extra_info("sockname"), self.port
-        )
         try:
             state = await self.run_installer(conn, origin, code)
             if state == "revoked":

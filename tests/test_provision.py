@@ -8,6 +8,7 @@ import sqlite3
 import ssl
 import threading
 import time
+import urllib.request
 import warnings
 
 import pytest
@@ -44,6 +45,7 @@ class Handheld:
             "Frontend": "idle",
         }
         self.fail_at = None
+        self.firewalled = False
         self.commands, self.installs, self.paired = [], [], {}
         self.loop = asyncio.new_event_loop()
         self.port = 0
@@ -96,6 +98,12 @@ class Handheld:
             for name in (".incoming-agent", "install.sh"):
                 data = self.local(f"{REMOTE}/{name}").read_bytes()
                 process.stdout.write(f"{hashlib.sha256(data).hexdigest()}  {name}\n")
+        elif command.startswith(
+            "curl -sk --max-time 5 -o /dev/null -w '%{http_code}' "
+        ):
+            code = await asyncio.to_thread(self.fetch, shlex.split(command)[-1])
+            process.stdout.write(code)
+            status = 0 if code != "000" else 7
         elif command.endswith("/.incoming-agent -probe"):
             process.stdout.write(json.dumps(self.probe) + "\n")
         elif command.startswith(f"sh {REMOTE}/install.sh "):
@@ -105,6 +113,18 @@ class Handheld:
         else:
             status = 127
         process.exit(status)
+
+    def fetch(self, url):
+        """Answer like curl -w '%{http_code}', reaching the real server."""
+        if self.firewalled:
+            return "000"
+        insecure = ssl.create_default_context()
+        insecure.check_hostname, insecure.verify_mode = False, ssl.CERT_NONE
+        try:
+            with urllib.request.urlopen(url, context=insecure, timeout=5) as reply:
+                return str(reply.status)
+        except OSError:
+            return "000"
 
     async def install(self, process, args):
         server, pin, name, *rest = args
@@ -219,6 +239,8 @@ def test_sets_up_a_handheld(setup):
     install = handheld.installs[0]
     identity = c.get("/api/v1/identity").json()
     assert install["server"] == f"https://127.0.0.1:{identity['port']}"
+    checked = [cmd for cmd in handheld.commands if cmd.startswith("curl ")]
+    assert checked and checked[0].endswith(f"{install['server']}/health")
     assert install["pin"] == identity["fingerprint"]
     assert job["device"] == install["device"]
     pending = [d for d in c.get("/api/v1/devices").json() if d["id"] == job["device"]]
@@ -282,6 +304,17 @@ def test_names_why_the_menu_is_not_ready(setup, frontend, reason):
     job = start(c, password=DEVICE_PASSWORD)
     assert reason in job["steps"][2]["detail"]
     assert not handheld.installs
+
+
+def test_stops_when_the_handheld_cannot_reach_the_server(setup):
+    c, handheld, _ = setup
+    handheld.firewalled = True
+    job = start(c, password=DEVICE_PASSWORD)
+    probe = job["steps"][2]
+    assert (job["state"], probe["state"]) == ("failed", "failed")
+    port = c.get("/api/v1/identity").json()["port"]
+    assert f"cannot reach this server at https://127.0.0.1:{port}" in probe["detail"]
+    assert not handheld.installs, "nothing installed"
 
 
 def test_reports_where_the_installer_stopped(setup):
