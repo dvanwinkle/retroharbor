@@ -9,3 +9,8 @@ def test_swarm_stack_keeps_handheld_setup_off_by_default():
     lines = [line.strip() for line in STACK.read_text().splitlines()]
     assert 'DEVICE_PORT: "${RETROHARBOR_DEVICE_PORT:-}"' in lines
     assert 'DEVICE_URL: "${RETROHARBOR_DEVICE_URL:-}"' in lines
+
+
+def test_swarm_stack_publishes_no_host_ports():
+    # A LAN proxy owns host port 8443; a second publisher blocks the app task.
+    assert "ports:" not in STACK.read_text()
