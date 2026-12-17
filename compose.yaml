@@ -2,7 +2,7 @@
 version: "3.8"
 services:
   retroharbor:
-    image: ghcr.io/dvanwinkle/retroharbor@sha256:8ba796e7399b1b1b8d1c4e9d79866c9a194ae5a14f85b804d6d0653d459a9a89
+    image: ghcr.io/dvanwinkle/retroharbor@sha256:b3133d39a9d9b2c1ed16d01d2251b50e7986c4d2083a3dc6cfa779922de2930d
     environment:
       PUBLIC_URL: "${RETROHARBOR_INTERNAL_URL:-}"
       PLATFORMS: "${PLATFORMS:-}"
@@ -10,13 +10,6 @@ services:
       # RETROHARBOR_DEVICE_URL names the address handhelds use (decision 028).
       DEVICE_PORT: "${RETROHARBOR_DEVICE_PORT:-}"
       DEVICE_URL: "${RETROHARBOR_DEVICE_URL:-}"
-    ports:
-      # The LAN device port, on the placement node only. Nothing listens on it
-      # until RETROHARBOR_DEVICE_PORT is 8443. Never route it through a tunnel.
-      - target: 8443
-        published: 8443
-        protocol: tcp
-        mode: host
     volumes:
       - state:/data
       - "${RETROHARBOR_LIBRARY_SOURCE:-preview-library}:/library:ro"
@@ -35,9 +28,8 @@ services:
       restart_policy:
         condition: on-failure
         delay: 5s
-    # The web port is not published. Attach a verified private proxy route
-    # separately only after claiming the administrator account from a trusted
-    # session.
+    # No published port. Attach a verified private proxy route separately
+    # only after claiming the administrator account from a trusted session.
 volumes:
   state:
   preview-library:
