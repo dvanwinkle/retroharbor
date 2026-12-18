@@ -44,6 +44,7 @@ class Rotate(BaseModel):
 class Report(BaseModel):
     revision: int = Field(gt=0, lt=2**63)
     status: Literal["downloading", "deferred", "applied", "failed"]
+    detail: str = Field(default="", max_length=1000)
 
 
 class Assignment(BaseModel):
@@ -139,7 +140,7 @@ def download(req: Request, root: Path, row: Any) -> Response:
 def assign_collection(c: Connection, key: str, collection: int | None) -> int:
     """Replace a device's desired files with a collection's and queue a sync."""
     rev = c.exec_driver_sql(
-        "update devices set revision=revision+1,report='queued',collection=? where id=? and state='approved' returning revision",
+        "update devices set revision=revision+1,report='queued',report_detail='',collection=? where id=? and state='approved' returning revision",
         (collection, key),
     ).scalar()
     if rev is None:
@@ -206,7 +207,7 @@ def register(
             return [
                 dict(row._mapping)
                 for row in c.exec_driver_sql(
-                    "select id,person,name,state,seen,version,free,revision,applied,report,coalesce(seen>unixepoch()-90,0) online from devices order by name"
+                    "select id,person,name,state,seen,version,free,revision,applied,report,report_detail,coalesce(seen>unixepoch()-90,0) online from devices order by name"
                 )
             ]
 
@@ -379,8 +380,15 @@ def register(
             if form.revision != d.revision:
                 raise HTTPException(409, "Refresh manifest")
             if d.applied != d.revision:
+                # Shown to the owner as plain text: one short printable line.
+                detail = "".join(ch for ch in form.detail if ch.isprintable())
                 c.exec_driver_sql(
-                    "update devices set report=?, applied=case when ?='applied' then revision else applied end where id=?",
-                    (form.status, form.status, d.id),
+                    "update devices set report=?,report_detail=?,applied=case when ?='applied' then revision else applied end where id=?",
+                    (
+                        form.status,
+                        detail[:240] if form.status == "failed" else "",
+                        form.status,
+                        d.id,
+                    ),
                 )
             return {"ok": True}

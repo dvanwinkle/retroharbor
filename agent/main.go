@@ -148,8 +148,12 @@ func (a *agent) tick() error {
 	if err = a.call("manifest", nil, &m); err != nil {
 		return err
 	}
-	report := func(status string) error {
-		return a.call("report", map[string]any{"revision": m.Revision, "status": status}, &struct{}{})
+	report := func(status string, detail ...string) error {
+		body := map[string]any{"revision": m.Revision, "status": status}
+		if len(detail) > 0 {
+			body["detail"] = detail[0]
+		}
+		return a.call("report", body, &struct{}{})
 	}
 	if err = report("downloading"); err != nil {
 		return err
@@ -158,7 +162,7 @@ func (a *agent) tick() error {
 		if errors.Is(err, errBusy) || errors.Is(err, errIndexPending) {
 			return report("deferred")
 		}
-		_ = report("failed")
+		_ = report("failed", err.Error())
 		return err
 	}
 	if k, ok := a.adapter.(knulli); ok && a.autoFill {

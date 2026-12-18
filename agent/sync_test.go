@@ -248,9 +248,12 @@ func TestKnulliLateLaunch(t *testing.T) {
 		case "/api/v1/agent/manifest":
 			json.NewEncoder(w).Encode(manifest{Revision: 1, Files: []artifact{f}})
 		case "/api/v1/agent/report":
-			var report struct{ Status string }
+			var report struct{ Status, Detail string }
 			if err := json.NewDecoder(r.Body).Decode(&report); err != nil {
 				t.Error(err)
+			}
+			if (report.Detail != "") != (report.Status == "failed") {
+				t.Error("a failed report carries its reason, others none")
 			}
 			reports <- report.Status
 			fmt.Fprint(w, "{}")

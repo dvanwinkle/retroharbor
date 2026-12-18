@@ -24,6 +24,7 @@ export type Device = {
   revision: number;
   applied: number;
   report: string;
+  report_detail: string;
 };
 type Props = {
   api: Api;
@@ -53,7 +54,12 @@ function Sync({ d }: { d: Device }) {
         ))}
       </ol>
       {d.report === "failed" && (
-        <Pill tone="bad">Last attempt failed. The device will retry.</Pill>
+        <>
+          <Pill tone="bad">Last attempt failed. The device will retry.</Pill>
+          {d.report_detail && (
+            <p className="note">The handheld said: {d.report_detail}</p>
+          )}
+        </>
       )}
       {d.report === "deferred" && (
         <Pill tone="warn">Deferred until the device is idle</Pill>

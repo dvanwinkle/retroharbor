@@ -224,9 +224,10 @@ test("set up a handheld over SSH", async ({ page }) => {
           seen: null,
           free: 0,
           online: 0,
-          revision: 0,
-          applied: 0,
-          report: "",
+          revision: 2,
+          applied: 1,
+          report: "failed",
+          report_detail: "native platform directory is missing",
         },
       ],
     }),
@@ -236,6 +237,9 @@ test("set up a handheld over SSH", async ({ page }) => {
   ).toBeVisible({
     timeout: 10000,
   });
+  await expect(
+    page.getByText("The handheld said: native platform directory is missing"),
+  ).toBeVisible();
   await check();
   await page.setViewportSize({ width: 375, height: 812 });
   await check();

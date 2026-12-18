@@ -95,7 +95,7 @@ def test_library(folder):
         assert rom.read_bytes() == b"synthetic"
     with sqlite3.connect(folder.parents[1] / "data/app.db") as db:
         assert db.execute("select version_num from alembic_version").fetchone() == (
-            "013",
+            "014",
         )
         db.execute("insert into jobs(state,attempts) values('running',1)")
     with client() as c:
@@ -329,12 +329,22 @@ def test_device_lifecycle(folder, monkeypatch, signer):
             == 416
         )
         assert c.get("/api/v1/devices").json()[0]["applied"] == 0
+        reason = "native platform directory is missing\x1b[31m" + "!" * 300
+        assert c.post(
+            agent + "report",
+            auth=device_key,
+            json={"revision": 1, "status": "failed", "detail": reason},
+        ).is_success
+        shown = c.get("/api/v1/devices").json()[0]["report_detail"]
+        assert shown.startswith("native platform directory is missing[31m!")
+        assert len(shown) == 240, "printable and short"
         for _ in range(2):
             assert c.post(
                 agent + "report",
                 auth=device_key,
                 json={"revision": 1, "status": "applied"},
             ).is_success
+        assert c.get("/api/v1/devices").json()[0]["report_detail"] == ""
         assert c.get("/api/v1/devices").json()[0]["applied"] == 1
         (folder / "Star.gb").write_bytes(b"another synthetic game")
         c.post("/api/v1/scan")
