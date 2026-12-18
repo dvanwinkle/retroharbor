@@ -7,13 +7,10 @@ import (
 	"log"
 	"os"
 	"path"
-	"regexp"
 	"time"
 )
 
 type extra struct{ ID, Kind, Game, Name, SHA string }
-
-var biosName = regexp.MustCompile("^[A-Za-z0-9_-]{1,40}/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}\\.(bin|rom|bios)$")
 
 func (a *agent) extras(items []extra) error {
 	for _, item := range items {
@@ -25,16 +22,22 @@ func (a *agent) extras(items []extra) error {
 		dest := path.Join(item.Game, item.SHA, "game."+item.Kind)
 		switch item.Kind {
 		case "bios":
-			if !biosName.MatchString(item.Name) {
+			if !biosPath.MatchString(item.Name) || !fs.ValidPath(item.Name) {
 				return conflict
 			}
-			if a.bios == nil || a.allow[item.Name] != item.SHA {
-				log.Print("Skipping firmware outside the local allowlist")
+			if a.bios == nil {
+				continue
+			}
+			if !a.biosAllowed(item.Name, item.SHA, nil) {
+				log.Print("Skipping firmware this device does not list: ", item.Name)
 				continue
 			}
 			root = a.bios
-			dest = path.Base(item.Name)
+			dest = item.Name
 			limit = 32 << 20
+			if err := directories(root, path.Dir(dest)); err != nil {
+				return err
+			}
 		case "png", "json":
 			if root == nil {
 				continue
@@ -53,6 +56,11 @@ func (a *agent) extras(items []extra) error {
 				return conflict
 			}
 			original, err := root.ReadFile(dest)
+			if item.Kind == "bios" && (err != nil || checksum(original) != item.SHA) {
+				// Never replace firmware already on the device.
+				log.Print("Keeping existing firmware: ", item.Name)
+				continue
+			}
 			if err != nil || checksum(original) != item.SHA || (item.Kind == "png" && !validArtwork(original)) {
 				return conflict
 			}
@@ -68,6 +76,10 @@ func (a *agent) extras(items []extra) error {
 		r.Body.Close()
 		if err != nil || int64(len(body)) > limit || checksum(body) != item.SHA || (item.Kind == "png" && !validArtwork(body)) {
 			return errors.New("asset verification failed")
+		}
+		if item.Kind == "bios" && !a.biosAllowed(item.Name, item.SHA, body) {
+			log.Print("Skipping firmware that does not match this device's checksum: ", item.Name)
+			continue
 		}
 		if err = a.adapter.idle(); err != nil {
 			return err

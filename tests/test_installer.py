@@ -118,7 +118,19 @@ def test_installs_pairs_and_starts(device):
     assert CODE not in agent_calls, "the code must not appear in arguments"
     assert "-server-identity -pair Living Room" in agent_calls
     assert f"-servers {SERVER}" in agent_calls.splitlines()[-1]
+    assert "-bios" not in (services / "retroharbor_agent").read_text(), "no BIOS folder"
     assert set(os.listdir(userdata / "roms")) == set(), "ROMs untouched"
+
+
+def test_installs_firmware_only_into_the_bios_folder(device):
+    userdata, calls, _, upload, run = device
+    (userdata / "bios").mkdir()
+    upload()
+    code, steps = run()
+    assert code == 0, steps
+    service = (userdata / "system" / "services" / "retroharbor_agent").read_text()
+    assert f'-servers "{SERVER}" -bios {userdata / "bios"} ' in service
+    assert os.listdir(userdata / "bios") == [], "the installer copies no firmware"
 
 
 def test_rerun_keeps_identity_and_image(device):

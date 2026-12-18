@@ -8,6 +8,9 @@
 set -u
 SERVER=$1 PIN=$2 NAME=$3 FRESH=${4:-}
 USERDATA=${RH_USERDATA:-/userdata}
+# Firmware goes only where KNULLI keeps it; the agent checks KNULLI's own list.
+BIOS_ARG=
+[ -d "$USERDATA/bios" ] && BIOS_ARG=" -bios $USERDATA/bios"
 MOUNT=${RH_MOUNT:-/run/retroharbor}
 RUNDIR=${RH_RUNDIR:-/run}
 MOUNTS=${RH_PROC_MOUNTS:-/proc/mounts}
@@ -110,7 +113,7 @@ start)
 		sleep 1
 	done
 	running && exit 0
-	nohup "$AGENT" -adapter knulli -state "$STATE" -roms "$USERDATA/roms" -servers "$SERVER" >>"$LOG" 2>&1 &
+	nohup "$AGENT" -adapter knulli -state "$STATE" -roms "$USERDATA/roms" -servers "$SERVER"$BIOS_ARG >>"$LOG" 2>&1 &
 	echo \$! >"\$PIDFILE"
 	;;
 stop)

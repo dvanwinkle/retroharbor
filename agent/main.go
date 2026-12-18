@@ -27,6 +27,7 @@ type heartbeat struct {
 type agent struct {
 	media, bios *os.Root
 	allow       map[string]string
+	knownBios   map[string]map[string]bool
 	rate        int64
 	pause       bool
 	*connection
@@ -351,8 +352,12 @@ func main() {
 		defer a.media.Close()
 	}
 	if *bios != "" {
-		raw, readErr := os.ReadFile(*approved)
-		if readErr != nil || json.Unmarshal(raw, &a.allow) != nil {
+		if *mode == "knulli" && *approved == "" {
+			list, readErr := os.ReadFile(knulliBiosList)
+			if a.knownBios = knownBios(list); readErr != nil || len(a.knownBios) == 0 {
+				log.Fatal("KNULLI's BIOS list is missing or unreadable")
+			}
+		} else if raw, readErr := os.ReadFile(*approved); readErr != nil || json.Unmarshal(raw, &a.allow) != nil {
 			log.Fatal("provide trusted local firmware allowlist")
 		}
 		a.bios, err = os.OpenRoot(*bios)
