@@ -242,3 +242,47 @@ test("set up a handheld over SSH", async ({ page }) => {
   await page.getByRole("button", { name: "Set up another" }).click();
   await expect(page.getByLabel("Handheld address")).toHaveValue("");
 });
+
+test("review game details from IGDB", async ({ page }) => {
+  // Server tests cover the IGDB lookup itself; here its answers are simulated.
+  const chosen: object[] = [];
+  const status = (review: boolean) => ({
+    configured: true,
+    running: false,
+    error: "",
+    counts: review ? { matched: 3, review: 1 } : { matched: 4 },
+    review: review
+      ? [
+          {
+            game: "a".repeat(64),
+            title: "Star (USA)",
+            platform: "Game Boy",
+            candidates: [
+              { id: 2, name: "Star Quest", year: 1991 },
+              { id: 3, name: "Star Run", year: null },
+            ],
+          },
+        ]
+      : [],
+  });
+  await page.route("**/api/v1/igdb", (route) =>
+    route.fulfill({ json: status(chosen.length === 0) }),
+  );
+  await page.route("**/api/v1/igdb/review/*", (route) => {
+    chosen.push(route.request().postDataJSON());
+    return route.fulfill({ json: { state: "matched" } });
+  });
+  await page.goto("http://127.0.0.1:8000");
+  await page.getByLabel("Username").fill("player");
+  await page.getByLabel("Password").fill("synthetic test password");
+  await page.getByText("Sign in", { exact: true }).click();
+  await page.getByRole("link", { name: /^Settings/ }).click();
+  await expect(page.getByText("1 to review")).toBeVisible();
+  expect(
+    (await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id),
+  ).toEqual([]);
+  await page.getByRole("button", { name: "Star Quest (1991)" }).click();
+  await expect(page.getByText("4 matched")).toBeVisible();
+  await expect(page.getByText("Star (USA)")).toHaveCount(0);
+  expect(chosen).toEqual([{ match: 2 }]);
+});

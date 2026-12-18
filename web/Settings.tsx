@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Igdb } from "./Igdb";
 import type { LibraryData } from "./Library";
 import { applyLook, CopyButton, looks, Pill, useAction, type Api } from "./ui";
 
@@ -30,7 +31,9 @@ export function Settings({
       <section className="head">
         <div>
           <h1>Settings</h1>
-          <p>Look, server connection, platform names and firmware</p>
+          <p>
+            Look, server connection, platform names, game details and firmware
+          </p>
         </div>
       </section>
       {alert}
@@ -150,6 +153,7 @@ export function Settings({
           </form>
         </section>
       )}
+      <Igdb api={api} onChanged={onMapped} />
       <section className="panel">
         <h2>Firmware</h2>
         <p className="note">

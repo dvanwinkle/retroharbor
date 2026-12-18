@@ -1,0 +1,380 @@
+"""Optional game metadata and covers from IGDB, with the owner's own Twitch
+developer credentials. Sidecar files always win over IGDB."""
+
+import hashlib
+import json
+import logging
+import re
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import UTC, datetime
+from pathlib import Path
+from threading import Lock, Thread
+from typing import Any, Literal
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import Connection, Engine
+
+from .assets import Metadata, valid_png
+
+TOKEN_URL = "https://id.twitch.tv/oauth2/token"
+API = "https://api.igdb.com/v4/"
+COVER = "https://images.igdb.com/igdb/image/upload/t_cover_big/{}.png"
+log = logging.getLogger(__name__)
+PAUSE = 0.26  # IGDB allows four requests a second.
+
+# Library folder names that differ from IGDB's platform slugs.
+SLUGS = {
+    "genesis": "genesis-slash-megadrive",
+    "megadrive": "genesis-slash-megadrive",
+    "mastersystem": "sms",
+    "psx": "ps",
+    "pcengine": "turbografx16--1",
+    "tg16": "turbografx16--1",
+    "pcenginecd": "turbografx-16-slash-pc-engine-cd",
+    "dreamcast": "dc",
+    "gamecube": "ngc",
+    "sega32x": "sega32",
+    "ngp": "neo-geo-pocket",
+    "ngpc": "neo-geo-pocket-color",
+    "wswan": "wonderswan",
+    "wswanc": "wonderswan-color",
+    "atarist": "atari-st",
+    "neogeo": "neogeoaes",
+}
+
+
+class Failed(Exception):
+    pass
+
+
+def http(
+    url: str, body: bytes | None = None, headers: dict[str, str] | None = None
+) -> bytes:
+    request = urllib.request.Request(url, data=body, headers=headers or {})
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(request, timeout=20) as response:
+                return bytes(response.read(4 << 20))
+        except urllib.error.HTTPError as exc:
+            if exc.code == 429 and attempt < 2:
+                time.sleep(1 + attempt)
+                continue
+            if exc.code in (400, 401, 403):
+                raise Failed("IGDB refused the credentials.") from None
+            raise Failed(f"IGDB answered {exc.code}.") from None
+        except (urllib.error.URLError, TimeoutError) as exc:
+            raise Failed("Could not reach IGDB.") from exc
+    raise Failed("IGDB is busy. Try again later.")
+
+
+def clean(title: str) -> str:
+    """A filename's title without region and release tags."""
+    title = re.sub(r"\s*[\(\[][^\)\]]*[\)\]]", "", title)
+    return re.sub(r"\s+", " ", title.replace("_", " ")).strip()
+
+
+def same(a: str, b: str) -> bool:
+    def norm(s: str) -> str:
+        s = s.lower().replace("&", "and")
+        s = re.sub(r"^the |, the$", "", s)
+        return re.sub(r"[^a-z0-9]", "", s)
+
+    return norm(a) == norm(b)
+
+
+class Client:
+    def __init__(self, client_id: str, secret: str):
+        self.client_id, self.secret = client_id, secret
+        self.token, self.expires = "", 0.0
+
+    def authorize(self) -> None:
+        query = urllib.parse.urlencode(
+            {
+                "client_id": self.client_id,
+                "client_secret": self.secret,
+                "grant_type": "client_credentials",
+            }
+        )
+        try:
+            reply = json.loads(http(TOKEN_URL + "?" + query, b""))
+            self.token = str(reply["access_token"])
+            self.expires = time.time() + int(reply["expires_in"]) - 60
+        except (KeyError, ValueError, TypeError) as exc:
+            raise Failed("IGDB sent an unexpected answer.") from exc
+
+    def query(self, endpoint: str, body: str) -> list[dict[str, Any]]:
+        if time.time() >= self.expires:
+            self.authorize()
+        time.sleep(PAUSE)
+        raw = http(
+            API + endpoint,
+            body.encode(),
+            {
+                "Client-ID": self.client_id,
+                "Authorization": "Bearer " + self.token,
+                "Accept": "application/json",
+            },
+        )
+        try:
+            result = json.loads(raw)
+        except ValueError as exc:
+            raise Failed("IGDB sent an unexpected answer.") from exc
+        if not isinstance(result, list):
+            raise Failed("IGDB sent an unexpected answer.")
+        return [r for r in result if isinstance(r, dict)]
+
+
+def quoted(text: str) -> str:
+    return '"' + text.replace("\\", " ").replace('"', " ") + '"'
+
+
+def details(client: Client, game: int) -> tuple[bytes, bytes | None]:
+    rows = client.query(
+        "games",
+        "fields name,summary,first_release_date,genres.name,cover.image_id,"
+        "involved_companies.developer,involved_companies.publisher,"
+        "involved_companies.company.name,multiplayer_modes.offlinemax;"
+        f" where id = {int(game)};",
+    )
+    if not rows:
+        raise Failed("IGDB no longer has that game.")
+    g = rows[0]
+    companies = [c for c in g.get("involved_companies", []) if isinstance(c, dict)]
+
+    def company(role: str) -> str:
+        for c in companies:
+            if c.get(role) and isinstance(c.get("company"), dict):
+                return str(c["company"].get("name", ""))[:160]
+        return ""
+
+    released = g.get("first_release_date")
+    players = max(
+        [1]
+        + [
+            int(m.get("offlinemax") or 1)
+            for m in g.get("multiplayer_modes", [])
+            if isinstance(m, dict)
+        ]
+    )
+    genres = [x.get("name", "") for x in g.get("genres", []) if isinstance(x, dict)]
+    meta = Metadata(
+        title=str(g.get("name") or "")[:160] or "Unknown",
+        description=str(g.get("summary") or "")[:4000],
+        genre=str(genres[0] if genres else "")[:80],
+        players=min(players, 128),
+        year=datetime.fromtimestamp(released, UTC).year
+        if isinstance(released, int)
+        else None,
+        developer=company("developer"),
+        publisher=company("publisher"),
+    )
+    cover = None
+    image = (
+        g.get("cover", {}).get("image_id") if isinstance(g.get("cover"), dict) else None
+    )
+    if isinstance(image, str) and re.fullmatch(r"[A-Za-z0-9_]{1,40}", image):
+        body = http(COVER.format(image))
+        cover = body if valid_png(body) else None
+    return meta.model_dump_json().encode(), cover
+
+
+def store(c: Connection, game: str, meta: bytes, cover: bytes | None) -> None:
+    """Keep IGDB data unless a sidecar supplies that kind."""
+    for kind, body in (("json", meta), ("png", cover)):
+        if body is None:
+            continue
+        c.exec_driver_sql(
+            "insert into media values(?,?,?,?,?) on conflict(game,kind) do update "
+            "set name=excluded.name,sha=excluded.sha,body=excluded.body "
+            "where media.name like 'igdb.%'",
+            (game, kind, "igdb." + kind, hashlib.sha256(body).hexdigest(), body),
+        )
+
+
+def credentials(c: Connection) -> tuple[str, str] | None:
+    rows: dict[str, str] = dict(
+        c.exec_driver_sql(
+            "select key,value from settings where key in ('igdb_id','igdb_secret')"
+        ).all()
+    )
+    if "igdb_id" in rows and "igdb_secret" in rows:
+        return rows["igdb_id"], rows["igdb_secret"]
+    return None
+
+
+def match(db: Engine, client: Client) -> None:
+    """Look up every game that has no sidecar metadata and no answer yet."""
+    with db.connect() as c:
+        games = c.exec_driver_sql(
+            """select g.id,g.title,(select path from files f where f.game=g.id limit 1) path from games g
+            where not exists(select 1 from media m where m.game=g.id and m.kind='json' and m.name not like 'igdb.%')
+            and not exists(select 1 from igdb i where i.game=g.id)
+            order by path"""
+        ).all()
+    folders = {g.id: Path(g.path or "").parts[0] if g.path else "" for g in games}
+    slugs = {f: SLUGS.get(f, f) for f in folders.values() if f}
+    platforms: dict[str, int] = {}
+    if slugs:
+        wanted = ",".join(quoted(s) for s in sorted(set(slugs.values())))
+        for row in client.query(
+            "platforms", f"fields id,slug; where slug = ({wanted}); limit 500;"
+        ):
+            platforms[str(row.get("slug"))] = int(row["id"])
+    for g in games:
+        title = clean(g.title)
+        platform = platforms.get(slugs.get(folders[g.id], ""))
+        where = f" where platforms = ({platform});" if platform else ""
+        found = client.query(
+            "games",
+            f"search {quoted(title)}; fields id,name,first_release_date;{where} limit 5;",
+        )
+        candidates: list[dict[str, Any]] = [
+            {
+                "id": int(r["id"]),
+                "name": str(r.get("name", ""))[:160],
+                "year": datetime.fromtimestamp(r["first_release_date"], UTC).year
+                if isinstance(r.get("first_release_date"), int)
+                else None,
+            }
+            for r in found
+            if isinstance(r.get("id"), int)
+        ]
+        exact = [x for x in candidates if same(x["name"], title)]
+        with db.begin() as c:
+            if len(exact) == 1:
+                meta, cover = details(client, exact[0]["id"])
+                store(c, g.id, meta, cover)
+                state, chosen = "matched", exact[0]["id"]
+            else:
+                state, chosen = ("review" if candidates else "none"), None
+            c.exec_driver_sql(
+                "insert or replace into igdb(game,state,match,candidates) values(?,?,?,?)",
+                (g.id, state, chosen, json.dumps(candidates)),
+            )
+
+
+class Credentials(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    client_id: str = Field(pattern=r"^[A-Za-z0-9]{8,64}$")
+    client_secret: str = Field(pattern=r"^[A-Za-z0-9]{8,128}$")
+
+
+class Choice(BaseModel):
+    match: int | None = Field(default=None, gt=0)
+
+
+def register(admin: APIRouter, db: Engine) -> None:
+    busy = Lock()
+    last: dict[str, str] = {"error": ""}
+
+    def client() -> Client:
+        with db.connect() as c:
+            found = credentials(c)
+        if not found:
+            raise HTTPException(409, "Add IGDB credentials first.")
+        return Client(*found)
+
+    @admin.get("/igdb")
+    def status() -> dict[str, Any]:
+        with db.connect() as c:
+            counts: dict[str, int] = dict(
+                c.exec_driver_sql(
+                    "select state,count(*) from igdb group by state"
+                ).all()
+            )
+            review = [
+                {
+                    "game": r.game,
+                    "title": r.title,
+                    "platform": r.platform,
+                    "candidates": json.loads(r.candidates),
+                }
+                for r in c.exec_driver_sql(
+                    "select i.game,g.title,g.platform,i.candidates from igdb i join games g on g.id=i.game where i.state='review' order by g.platform,g.title limit 200"
+                )
+            ]
+            configured = credentials(c) is not None
+        return {
+            "configured": configured,
+            "running": busy.locked(),
+            "error": last["error"],
+            "counts": counts,
+            "review": review,
+        }
+
+    @admin.post("/igdb/credentials")
+    def save(form: Credentials) -> dict[str, bool]:
+        try:
+            Client(form.client_id, form.client_secret).authorize()
+        except Failed as exc:
+            raise HTTPException(400, str(exc)) from None
+        with db.begin() as c:
+            for key, value in (
+                ("igdb_id", form.client_id),
+                ("igdb_secret", form.client_secret),
+            ):
+                c.exec_driver_sql(
+                    "insert or replace into settings values(?,?)", (key, value)
+                )
+        return {"ok": True}
+
+    @admin.post("/igdb/forget")
+    def forget() -> dict[str, bool]:
+        with db.begin() as c:
+            c.exec_driver_sql(
+                "delete from settings where key in ('igdb_id','igdb_secret')"
+            )
+        return {"ok": True}
+
+    @admin.post("/igdb/match", status_code=202)
+    def start() -> dict[str, bool]:
+        igdb = client()
+        if not busy.acquire(blocking=False):
+            raise HTTPException(409, "IGDB lookup is already running.")
+
+        def work() -> None:
+            try:
+                last["error"] = ""
+                match(db, igdb)
+            except Failed as exc:
+                last["error"] = str(exc)
+            except Exception:
+                log.exception("IGDB lookup failed")
+                last["error"] = "IGDB lookup failed. Check the server log."
+            finally:
+                busy.release()
+
+        Thread(target=work, daemon=True).start()
+        return {"ok": True}
+
+    @admin.post("/igdb/review/{game}")
+    def choose(game: str, form: Choice) -> dict[str, Literal["matched", "none"]]:
+        with db.connect() as c:
+            row = c.exec_driver_sql(
+                "select candidates from igdb where game=? and state='review'", (game,)
+            ).first()
+        if not row:
+            raise HTTPException(404, "Nothing to review for that game.")
+        if form.match is None:
+            with db.begin() as c:
+                c.exec_driver_sql(
+                    "update igdb set state='none',match=null where game=?", (game,)
+                )
+            return {"state": "none"}
+        if form.match not in [x["id"] for x in json.loads(row.candidates)]:
+            raise HTTPException(400, "Choose one of the listed games.")
+        try:
+            meta, cover = details(client(), form.match)
+        except Failed as exc:
+            raise HTTPException(502, str(exc)) from None
+        with db.begin() as c:
+            store(c, game, meta, cover)
+            c.exec_driver_sql(
+                "update igdb set state='matched',match=? where game=?",
+                (form.match, game),
+            )
+        return {"state": "matched"}

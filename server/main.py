@@ -31,6 +31,7 @@ from . import (
     devices,
     family,
     identity,
+    igdb,
     integrations,
     policy,
     provision,
@@ -412,6 +413,7 @@ def create() -> FastAPI:
     provision.register(private, db, device_files, device_port, device_url, state)
     assets.register(private, api, db, root)
     saves.register(private, api, db)
+    igdb.register(private, db)
     api.include_router(private)
     app.include_router(api)
     if Path("web/dist").is_dir():

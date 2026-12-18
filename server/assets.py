@@ -29,6 +29,15 @@ class Metadata(BaseModel):
     publisher: str = Field(default="", max_length=160)
 
 
+def valid_png(body: bytes) -> bool:
+    """A PNG header within the size and dimension limits for covers."""
+    return (
+        33 <= len(body) <= 2**21
+        and body.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+        and all(0 < x <= 2048 for x in struct.unpack(">II", body[16:24]))
+    )
+
+
 class Provider(Protocol):
     def load(self, path: Path) -> dict[str, bytes]: ...
 
@@ -54,13 +63,7 @@ class Local:
                 if kind == "json":
                     body = Metadata.model_validate_json(body).model_dump_json().encode()
                 else:
-                    if (
-                        len(body) < 33
-                        or not body.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
-                        or not all(
-                            0 < x <= 2048 for x in struct.unpack(">II", body[16:24])
-                        )
-                    ):
+                    if not valid_png(body):
                         raise ValueError
                 result[kind] = body
             except FileNotFoundError:

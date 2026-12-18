@@ -23,7 +23,7 @@ Stop with `docker compose -f deploy/compose.yaml down`. Keep the state volume. B
 
 Scans recurse, skip links and hash supported files with SHA-256. Unchanged files reuse a stat-based cache. Identical bytes on the same platform share a card. Changed content or a changed platform name creates a new identity. Missing games retain memberships. An empty scan after a populated import fails closed. Archives are opaque. See [formats](server/library.py). UTF-8 M3U playlists and CUE sheets can group discs and tracks. Use relative paths without parent segments, at most 128 entries and 128 KiB per descriptor. Missing tracks or invalid descriptors abort the scan and preserve the prior snapshot. Standalone BIN, IMG, WAV and FLAC files are indexed as potential tracks only. Canonical metadata and collection ordering are pending. Collection edits reach a device when you reassign it. The current grid uses generated art.
 
-Use a single process. No telemetry, external database or metadata account is required. Keep setup on a trusted loopback host. Any local user with access before setup could claim the administrator account. No password reset is available yet.
+Use a single process. No telemetry, external database or metadata account is required; IGDB lookups happen only after you add credentials. Keep setup on a trusted loopback host. Any local user with access before setup could claim the administrator account. No password reset is available yet.
 
 ### Reverse proxy preview
 
@@ -61,6 +61,8 @@ To reproduce verification, build with `docker build -t retroharbor:test .` and r
 ### Optional local metadata and firmware
 
 Beside a game such as Moon.gb, place Moon.gb.json with a title and optional description, year, developer, publisher, genre and player count (players). A neighboring Moon.gb.png supplies a cover. Use UTF-8 JSON up to 64 KiB and PNG up to 2 MiB with dimensions at most 2048 on each axis. Rescan to import. The latest imported metadata stays available if the sidecar disappears. Keep a backup of edited sidecars. Reassign a collection to send changes.
+
+Optionally, Settings can fill in details and covers from IGDB for games without sidecars. It uses your own free Twitch developer app (create one at dev.twitch.tv/console and enter its Client ID and secret), and IGDB is free for non-commercial use. The server stores the secret in its database and never shows it again. Look up new games matches each title, without region tags, on its platform. A single exact name match is applied; anything else waits for you to pick a game or choose none of these. Sidecars always win, including ones added later.
 
 Firmware is opt-in. Put your authorized BIOS files under .retroharbor/bios inside the library, laid out like the handheld's BIOS folder, such as scph5501.bin or dc/dc_boot.bin (up to three levels, 32 MiB per file), and rescan. Every assigned handheld is offered them, and each one decides: a KNULLI handheld installs a file only when its own BIOS list (knulli-systems) names that path with a matching MD5, and never replaces a file already there. Optionally add SHA-256 values in a JSON object at .retroharbor/checksums.json, keyed by the same paths. A listed file whose checksum differs is not offered. Settings shows each file as offered, verified, conflicting, missing or unreadable.
 
