@@ -303,7 +303,7 @@ func TestKnulliLateLaunch(t *testing.T) {
 	a.adapter = knulli{endpoint: es.URL}
 	for i, want := range []string{"deferred", "failed", "deferred", "failed", "applied"} {
 		// Each poll starts fresh like a separate -once invocation.
-		a = &agent{state: a.state, roms: a.roms, adapter: a.adapter, connection: a.connection, identity: a.identity}
+		a = &agent{state: a.state, roms: a.roms, adapter: a.adapter, connection: a.connection, identity: a.identity, autoFill: true}
 		err := a.tick()
 		if (err != nil) != (want == "failed") || len(reports) != 2 || <-reports != "downloading" || <-reports != want || downloads.Load() != 1 || int(reloads.Load()) != min(i, 2) {
 			t.Fatalf("expected %s, err=%v downloads=%d reloads=%d", want, err, downloads.Load(), reloads.Load())

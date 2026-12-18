@@ -113,7 +113,7 @@ start)
 		sleep 1
 	done
 	running && exit 0
-	nohup "$AGENT" -adapter knulli -state "$STATE" -roms "$USERDATA/roms" -servers "$SERVER"$BIOS_ARG >>"$LOG" 2>&1 &
+	nohup "$AGENT" -adapter knulli -fill-after-sync -state "$STATE" -roms "$USERDATA/roms" -servers "$SERVER"$BIOS_ARG >>"$LOG" 2>&1 &
 	echo \$! >"\$PIDFILE"
 	;;
 stop)

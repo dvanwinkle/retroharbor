@@ -154,7 +154,9 @@ Use a disposable KNULLI installation with a backed-up gamelist, an approved nati
 ./retroharbor-linux-arm64 -adapter knulli -fill-metadata -state ./private -roms /userdata/roms -servers https://games.example.org
 ```
 
-The command checks the assigned game against its managed inventory and file hash, verifies the sidecar checksum, then fills empty description, developer, publisher, genre and player count fields. Only counts from 2 through 128 qualify because a missing player count defaults to 1 on the server. Existing ranges are preserved. It skips multi-file games and never sends titles, artwork, ratings, favorites or history. Each update is read back before counting it. Zero updates can mean no eligible fields. On error, inspect the gamelist before retrying. Earlier writes can remain in place. The frontend has no atomic edit lock, and persistence across reboot has not been tested. Normal sync leaves native text untouched.
+The command checks the assigned game against its managed inventory and file hash, verifies the sidecar checksum, then fills empty description, developer, publisher, genre and player count fields. Only counts from 2 through 128 qualify because a missing player count defaults to 1 on the server. Existing ranges are preserved. It skips multi-file games and never sends titles, artwork, ratings, favorites or history. Each update is read back before counting it. Zero updates can mean no eligible fields. On error, inspect the gamelist before retrying. Earlier writes can remain in place. The frontend has no atomic edit lock, and persistence across reboot has not been tested.
+
+The installed KNULLI service runs the same fill with `-fill-after-sync` after each applied revision. A failed fill is logged and never fails the sync.
 
 ### Compare assigned artwork with KNULLI
 

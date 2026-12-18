@@ -30,6 +30,7 @@ type agent struct {
 	knownBios   map[string]map[string]bool
 	rate        int64
 	pause       bool
+	autoFill    bool
 	*connection
 	state       string
 	roms        *os.Root
@@ -160,6 +161,14 @@ func (a *agent) tick() error {
 		_ = report("failed")
 		return err
 	}
+	if k, ok := a.adapter.(knulli); ok && a.autoFill {
+		// Details are extras: a failure here is logged, never a failed sync.
+		if n, err := a.fillMetadata(k); err != nil {
+			log.Print("Could not fill game details: ", err)
+		} else if n > 0 {
+			log.Printf("Filled missing details for %d games", n)
+		}
+	}
 	return report("applied")
 }
 
@@ -201,6 +210,7 @@ func main() {
 	preview := flag.Bool("check-metadata", false, "preview native metadata fills without writing")
 	art := flag.Bool("check-artwork", false, "compare verified PNG assignments with KNULLI images without changing them")
 	fill := flag.Bool("fill-metadata", false, "fill missing KNULLI description, developer, publisher and genre once")
+	autoFill := flag.Bool("fill-after-sync", false, "fill missing KNULLI game details after each applied revision")
 	playing := flag.Bool("check-playing", false, "verify a running managed KNULLI game and preview cached rules offline")
 	track := flag.Bool("track-play", false, "record one active KNULLI session locally until exit or game change")
 	replacement := flag.String("replace-pin", "", "verified new proxy public key digest. Requires the old -pin")
@@ -341,6 +351,10 @@ func main() {
 	a.nativeSaves = bindings
 	a.rate = *rate
 	a.pause = *pause
+	if *autoFill && *mode != "knulli" {
+		log.Fatal("-fill-after-sync needs -adapter knulli")
+	}
+	a.autoFill = *autoFill
 	if *rate < 0 || (*rate > 0 && *rate < 1024) {
 		log.Fatal("rate must be zero or at least 1024")
 	}

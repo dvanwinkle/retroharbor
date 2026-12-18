@@ -119,6 +119,10 @@ def test_installs_pairs_and_starts(device):
     assert "-server-identity -pair Living Room" in agent_calls
     assert f"-servers {SERVER}" in agent_calls.splitlines()[-1]
     assert "-bios" not in (services / "retroharbor_agent").read_text(), "no BIOS folder"
+    assert (
+        "-adapter knulli -fill-after-sync "
+        in (services / "retroharbor_agent").read_text()
+    )
     assert set(os.listdir(userdata / "roms")) == set(), "ROMs untouched"
 
 
