@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import re
 import secrets
 import struct
@@ -71,43 +72,59 @@ class Local:
         return result
 
 
+BIOS_SEGMENT = r"[A-Za-z0-9_][A-Za-z0-9_.+-]{0,99}"
+BIOS_NAME = re.compile(rf"{BIOS_SEGMENT}(/{BIOS_SEGMENT}){{0,2}}")
+BIOS_FILES = 2000
+
+
 def firmware(root: Path) -> list[tuple[str, str, str, str]]:
+    """BIOS files under .retroharbor/bios, laid out like a handheld's BIOS
+    folder. Each device decides what it may install; an optional checksum
+    list adds the owner's own check."""
     try:
         spec = json.loads(read(root, ".retroharbor/checksums.json", 65536))
     except FileNotFoundError:
-        return []
+        spec = {}
     except (OSError, ValueError) as exc:
         raise InvalidDisc("Check .retroharbor/checksums.json") from exc
+    if not isinstance(spec, dict) or not all(
+        BIOS_NAME.fullmatch(name)
+        and isinstance(sha, str)
+        and re.fullmatch("[0-9a-f]{64}", sha)
+        for name, sha in spec.items()
+    ):
+        raise InvalidDisc(
+            "Check firmware paths and SHA-256 values in .retroharbor/checksums.json"
+        )
+    folder = root / ".retroharbor" / "bios"
+    names = set(spec)
+    for parent, dirs, files in os.walk(folder):
+        dirs[:] = [d for d in dirs if not (Path(parent) / d).is_symlink()]
+        for file in files:
+            name = (Path(parent) / file).relative_to(folder).as_posix()
+            if BIOS_NAME.fullmatch(name):
+                names.add(name)
+        if len(names) > BIOS_FILES:
+            raise InvalidDisc(f"Keep .retroharbor/bios under {BIOS_FILES} files.")
     rows = []
-    if not isinstance(spec, dict):
-        raise InvalidDisc("Expected a firmware checksum mapping.")
-    for name, sha in spec.items():
-        if (
-            not re.fullmatch(
-                r"[A-Za-z0-9_-]{1,40}/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}\.(bin|rom|bios)",
-                name,
-            )
-            or not isinstance(sha, str)
-            or not re.fullmatch("[0-9a-f]{64}", sha)
-        ):
-            raise InvalidDisc(
-                "Check firmware paths and SHA-256 values in .retroharbor/checksums.json"
-            )
+    for name in sorted(names):
         try:
-            body = read(root, ".retroharbor/bios/" + name, 32 << 20)
-            state = (
-                "verified" if hashlib.sha256(body).hexdigest() == sha else "conflict"
-            )
+            sha = hashlib.sha256(
+                read(root, ".retroharbor/bios/" + name, 32 << 20)
+            ).hexdigest()
+            if name not in spec:
+                state = "available"
+            else:
+                state = "verified" if sha == spec[name] else "conflict"
         except FileNotFoundError:
-            state = "missing"
+            sha, state = spec[name], "missing"
         except ValueError, OSError:
-            state = "unreadable"
-        platform, base = name.split("/")
-        rows.append((platform, base, sha, state))
+            sha, state = spec.get(name, ""), "unreadable"
+        rows.append(("", name, sha, state))
     return rows
 
 
-def include(c: Connection, key: str, game: str, system: str) -> None:
+def include(c: Connection, key: str, game: str) -> None:
     for row in c.exec_driver_sql(
         "select kind,name,sha from media where game=?", (game,)
     ):
@@ -115,17 +132,18 @@ def include(c: Connection, key: str, game: str, system: str) -> None:
             "insert into extras values(?,?,?,?,?,?)",
             (key, secrets.token_hex(16), row.kind, game, row.name, row.sha),
         )
+    # Every device is offered all usable firmware; it installs only what its
+    # own system lists.
     for row in c.exec_driver_sql(
-        "select name,sha from firmware where platform=? and state='verified'", (system,)
+        "select name,sha from firmware where state in ('verified','available')"
     ):
-        name = system + "/" + row.name
         if not c.exec_driver_sql(
             "select 1 from extras where device=? and kind='bios' and name=?",
-            (key, name),
+            (key, row.name),
         ).first():
             c.exec_driver_sql(
                 "insert into extras values(?,?,?,?,?,?)",
-                (key, secrets.token_hex(16), "bios", game, name, row.sha),
+                (key, secrets.token_hex(16), "bios", game, row.name, row.sha),
             )
 
 

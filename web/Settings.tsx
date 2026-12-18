@@ -4,6 +4,7 @@ import { applyLook, CopyButton, looks, Pill, useAction, type Api } from "./ui";
 
 const firmwareTones: Record<string, [string, string]> = {
   verified: ["Verified", "good"],
+  available: ["Offered to handhelds", ""],
   missing: ["Missing", "warn"],
   conflict: ["Checksum conflict", "bad"],
   unreadable: ["Unreadable", "bad"],
@@ -29,7 +30,7 @@ export function Settings({
       <section className="head">
         <div>
           <h1>Settings</h1>
-          <p>Look, server connection, platform names and firmware checks</p>
+          <p>Look, server connection, platform names and firmware</p>
         </div>
       </section>
       {alert}
@@ -150,17 +151,18 @@ export function Settings({
         </section>
       )}
       <section className="panel">
-        <h2>Firmware checks</h2>
-        {!data.firmware.length ? (
-          <p className="note">
-            Optional. Add checksums in <code>.retroharbor/checksums.json</code>{" "}
-            inside the library and rescan.
-          </p>
-        ) : (
+        <h2>Firmware</h2>
+        <p className="note">
+          Put BIOS files in <code>.retroharbor/bios</code> inside the library,
+          laid out like the handheld's BIOS folder, and rescan. Each handheld
+          installs only files its own system lists with a matching checksum, and
+          never replaces a file already there. Optionally list SHA-256 values in{" "}
+          <code>.retroharbor/checksums.json</code> as well.
+        </p>
+        {!data.firmware.length ? null : (
           <table className="table">
             <thead>
               <tr>
-                <th scope="col">Platform</th>
                 <th scope="col">File</th>
                 <th scope="col">State</th>
               </tr>
@@ -169,8 +171,7 @@ export function Settings({
               {data.firmware.map((f) => {
                 const [text, tone] = firmwareTones[f.state] ?? [f.state, ""];
                 return (
-                  <tr key={f.platform + "/" + f.name}>
-                    <td>{f.platform}</td>
+                  <tr key={f.name}>
                     <td>
                       <code>{f.name}</code>
                     </td>

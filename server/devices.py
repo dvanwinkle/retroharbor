@@ -302,7 +302,7 @@ def register(
                         )
                     from .assets import include
 
-                    include(c, key, game, rows[0].path.split("/")[0])
+                    include(c, key, game)
                     for row in rows:
                         c.exec_driver_sql(
                             "insert into desired values(?,?,?,?,?,?)",

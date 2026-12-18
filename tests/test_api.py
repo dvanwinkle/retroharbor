@@ -252,6 +252,11 @@ def test_device_lifecycle(folder, monkeypatch, signer):
 
     rom = folder / "Moon.gb"
     rom.write_bytes(b"0123456789")
+    bios = folder.parent / ".retroharbor" / "bios"
+    (bios / "dc").mkdir(parents=True)
+    (bios / "dc" / "boot.bin").write_bytes(b"synthetic firmware")
+    (bios / "bad.bin").write_bytes(b"not what the owner listed")
+    (bios.parent / "checksums.json").write_text('{"bad.bin": "%s"}' % ("0" * 64))
     with client() as c:
         c.post("/api/v1/auth/setup", json=AUTH)
         c.post("/api/v1/scan")
@@ -310,6 +315,10 @@ def test_device_lifecycle(folder, monkeypatch, signer):
             ).status_code
             == 304
         )
+        firmware = [a for a in manifest.json()["assets"] if a["kind"] == "bios"]
+        assert [a["name"] for a in firmware] == ["dc/boot.bin"], "conflicts stay home"
+        body = c.get(agent + "assets/" + firmware[0]["id"], auth=device_key).content
+        assert body == b"synthetic firmware"
         target = agent + "files/" + manifest.json()["files"][0]["id"]
         assert c.get(target).status_code == 401
         assert c.get(agent + "files/unknown", auth=device_key).status_code == 404
@@ -404,6 +413,7 @@ def test_sidecars_and_firmware(folder):
     bios = folder.parent / ".retroharbor" / "bios" / "gb"
     bios.mkdir(parents=True)
     (bios / "a.bin").write_bytes(b"unexpected")
+    (bios.parent / "scph.bin").write_bytes(b"unlisted")
     (bios.parents[1] / "checksums.json").write_text(
         json.dumps({"gb/a.bin": "0" * 64, "gb/b.bin": "1" * 64})
     )
@@ -411,7 +421,11 @@ def test_sidecars_and_firmware(folder):
         c.post("/api/v1/auth/setup", json=AUTH)
         c.post("/api/v1/scan")
         result = view(c)
-        assert [v["state"] for v in result["firmware"]] == ["conflict", "missing"]
+        assert [(v["name"], v["state"]) for v in result["firmware"]] == [
+            ("gb/a.bin", "conflict"),
+            ("gb/b.bin", "missing"),
+            ("scph.bin", "available"),
+        ]
         assert result["total"] == 1 and result["games"][0]["title"] == "My title"
         assert result["games"][0]["genre"] == "Puzzle"
         assert result["games"][0]["shelves"] == []
