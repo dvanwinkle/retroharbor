@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -79,9 +80,11 @@ def clean(title: str) -> str:
 
 def same(a: str, b: str) -> bool:
     def norm(s: str) -> str:
+        s = unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode()
         s = s.lower().replace("&", "and")
-        s = re.sub(r"^the |, the$", "", s)
-        return re.sub(r"[^a-z0-9]", "", s)
+        # "Legend of Zelda, The - A Link..." files as "The Legend of Zelda..."
+        s = re.sub(r"^the |, the(?= - |:|$)", "", s)
+        return re.sub(r"[^a-z0-9+]", "", s)
 
     return norm(a) == norm(b)
 
@@ -136,20 +139,28 @@ def details(client: Client, game: int) -> tuple[bytes, bytes | None]:
     rows = client.query(
         "games",
         "fields name,summary,first_release_date,genres.name,cover.image_id,"
-        "involved_companies.developer,involved_companies.publisher,"
+        "involved_companies.developer,involved_companies.publisher,involved_companies.id,"
         "involved_companies.company.name,multiplayer_modes.offlinemax;"
         f" where id = {int(game)};",
     )
     if not rows:
         raise Failed("IGDB no longer has that game.")
     g = rows[0]
-    companies = [c for c in g.get("involved_companies", []) if isinstance(c, dict)]
+    # IGDB usually enters the original developer and publisher before
+    # regional ones.
+    companies = sorted(
+        (c for c in g.get("involved_companies", []) if isinstance(c, dict)),
+        key=lambda c: int(c["id"]) if isinstance(c.get("id"), int) else 1 << 62,
+    )
 
     def company(role: str) -> str:
+        names: list[str] = []
         for c in companies:
             if c.get(role) and isinstance(c.get("company"), dict):
-                return str(c["company"].get("name", ""))[:160]
-        return ""
+                name = str(c["company"].get("name", ""))
+                if name and name not in names:
+                    names.append(name)
+        return ", ".join(names[:2])[:160]
 
     released = g.get("first_release_date")
     players = max(
@@ -164,7 +175,7 @@ def details(client: Client, game: int) -> tuple[bytes, bytes | None]:
     meta = Metadata(
         title=str(g.get("name") or "")[:160] or "Unknown",
         description=str(g.get("summary") or "")[:4000],
-        genre=str(genres[0] if genres else "")[:80],
+        genre=", ".join(str(x) for x in genres[:2])[:80],
         players=min(players, 128),
         year=datetime.fromtimestamp(released, UTC).year
         if isinstance(released, int)
@@ -244,6 +255,9 @@ def match(db: Engine, client: Client) -> None:
             if isinstance(r.get("id"), int)
         ]
         exact = [x for x in candidates if same(x["name"], title)]
+        dated = sorted((x for x in exact if x["year"]), key=lambda x: x["year"])
+        if len(exact) > 1 and len(dated) > 1 and dated[0]["year"] < dated[1]["year"]:
+            exact = dated[:1]  # A retro library means the earliest release.
         with db.begin() as c:
             if len(exact) == 1:
                 meta, cover = details(client, exact[0]["id"])

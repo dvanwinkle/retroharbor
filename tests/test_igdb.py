@@ -7,7 +7,12 @@ from tests.test_api import AUTH, client, folder, view  # noqa: F401
 
 COVER = (Path(__file__).parents[1] / "web/public/icon192.png").read_bytes()
 GAMES = {
-    "Moon": [{"id": 1, "name": "Moon", "first_release_date": 646790400}],
+    "Moon": [
+        {"id": 4, "name": "Moon", "first_release_date": 1704067200},
+        {"id": 1, "name": "Moon", "first_release_date": 646790400},
+    ],
+    "Ocean - Blue Version": [{"id": 5, "name": "Océan Blue Version"}],
+    "Bay, The - Lights": [{"id": 6, "name": "The Bay: Lights"}],
     "Star": [
         {"id": 2, "name": "Star Quest", "first_release_date": 678326400},
         {"id": 3, "name": "Star Run"},
@@ -17,11 +22,12 @@ DETAILS = {
     "name": "Moon",
     "summary": "A synthetic test game.",
     "first_release_date": 646790400,
-    "genres": [{"name": "Puzzle"}],
+    "genres": [{"name": "Puzzle"}, {"name": "Adventure"}, {"name": "Arcade"}],
     "cover": {"image_id": "co1abc"},
     "involved_companies": [
-        {"developer": True, "publisher": False, "company": {"name": "Tide Works"}},
-        {"developer": False, "publisher": True, "company": {"name": "Harbor"}},
+        {"id": 9, "publisher": True, "company": {"name": "Regional Co"}},
+        {"id": 3, "developer": True, "company": {"name": "Tide Works"}},
+        {"id": 4, "publisher": True, "company": {"name": "Harbor"}},
     ],
     "multiplayer_modes": [{"offlinemax": 2}],
 }
@@ -65,7 +71,9 @@ def wait(c):
 
 def test_matches_games_and_keeps_the_owners_metadata(folder, monkeypatch):  # noqa: F811
     searches = fake(monkeypatch)
-    for name in ("Moon.gb", "Star (USA).gb", "Lamp.gb", "Fog.gb"):
+    names = ["Moon.gb", "Star (USA).gb", "Lamp.gb", "Fog.gb"]
+    names += ["Ocean - Blue Version (USA).gb", "Bay, The - Lights (USA).gb"]
+    for name in names:
         (folder / name).write_bytes(b"synthetic rom " + name.encode())
     (folder / "Lamp.gb.json").write_text('{"title": "My Lamp"}')
     with client() as c:
@@ -80,8 +88,14 @@ def test_matches_games_and_keeps_the_owners_metadata(folder, monkeypatch):  # no
         assert c.post("/api/v1/igdb/match").status_code == 202
         state = wait(c)
         assert state["error"] == ""
-        assert sorted(searches) == ["Fog", "Moon", "Star"], "sidecars win; tags dropped"
-        assert state["counts"] == {"matched": 1, "none": 1, "review": 1}
+        assert sorted(searches) == [
+            "Bay, The - Lights",
+            "Fog",
+            "Moon",
+            "Ocean - Blue Version",
+            "Star",
+        ], "sidecars win; tags dropped"
+        assert state["counts"] == {"matched": 3, "none": 1, "review": 1}
         [review] = state["review"]
         assert [x["name"] for x in review["candidates"]] == ["Star Quest", "Star Run"]
         target = "/api/v1/igdb/review/" + review["game"]
@@ -90,9 +104,25 @@ def test_matches_games_and_keeps_the_owners_metadata(folder, monkeypatch):  # no
         games = {g["title"]: g for g in view(c)["games"]}
         assert set(games) == {"Moon", "My Lamp", "Fog"}, "Star now reads Moon too"
         assert games["Moon"]["cover"] and not games["My Lamp"]["cover"]
+        import sqlite3
+
+        with sqlite3.connect(folder.parents[1] / "data/app.db") as db:
+            matched = dict(db.execute("select match,count(*) from igdb group by match"))
+            meta = json.loads(
+                db.execute("select body from media where name='igdb.json'").fetchone()[
+                    0
+                ]
+            )
+        assert matched[1] == 1 and 4 not in matched, "the earliest of two exact names"
+        assert matched[5] == matched[6] == 1, "accents and moved articles match"
+        assert meta["genre"] == "Puzzle, Adventure"
+        assert (meta["developer"], meta["publisher"]) == (
+            "Tide Works",
+            "Harbor, Regional Co",
+        )
         c.post("/api/v1/igdb/match")
-        assert wait(c)["counts"]["matched"] == 2, "answered games are not looked up"
-        assert len(searches) == 3
+        assert wait(c)["counts"]["matched"] == 4, "answered games are not looked up"
+        assert len(searches) == 5
         (folder / "Moon.gb.json").write_text('{"title": "Moon, Edited"}')
         c.post("/api/v1/scan")
         titles = {g["title"] for g in view(c)["games"]}
