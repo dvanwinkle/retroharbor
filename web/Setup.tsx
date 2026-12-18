@@ -29,7 +29,15 @@ const marks: Record<string, string> = {
 };
 
 /** Set up a KNULLI handheld over SSH (decision 028). */
-export function AddHandheld({ api, onDone }: { api: Api; onDone: () => void }) {
+export function AddHandheld({
+  api,
+  approved,
+  onDone,
+}: {
+  api: Api;
+  approved: string[];
+  onDone: () => void;
+}) {
   const { data: identity } = usePoll<{ port: number | null }>(
     api,
     "identity",
@@ -202,7 +210,9 @@ export function AddHandheld({ api, onDone }: { api: Api; onDone: () => void }) {
                 <Pill tone="good">Ready</Pill>{" "}
                 {job?.status?.approved
                   ? form.name + " was already approved and is syncing again."
-                  : "Approve " + form.name + " below to finish."}
+                  : approved.includes(job?.status?.device ?? "")
+                    ? form.name + " is approved and set up."
+                    : "Approve " + form.name + " below to finish."}
               </p>
               {job?.status?.host_key && (
                 <details className="more">

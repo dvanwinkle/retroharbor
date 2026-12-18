@@ -212,6 +212,30 @@ test("set up a handheld over SSH", async ({ page }) => {
   await page.getByRole("button", { name: "Try again" }).click();
   await expect(page.getByText(/Approve Living Room below/)).toBeVisible();
   expect(starts[2].password).toBeUndefined();
+  await page.route("**/api/v1/devices", (route) =>
+    route.fulfill({
+      json: [
+        {
+          id: "0".repeat(32),
+          person: null,
+          name: "Living Room",
+          state: "approved",
+          version: "v0.1.0",
+          seen: null,
+          free: 0,
+          online: 0,
+          revision: 0,
+          applied: 0,
+          report: "",
+        },
+      ],
+    }),
+  );
+  await expect(
+    page.getByText("Living Room is approved and set up."),
+  ).toBeVisible({
+    timeout: 10000,
+  });
   await check();
   await page.setViewportSize({ width: 375, height: 812 });
   await check();

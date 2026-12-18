@@ -102,6 +102,7 @@ export function Devices({ api, collections, people, remote, onChange }: Props) {
       {confirmation}
       <AddHandheld
         api={api}
+        approved={approved.map((d) => d.id)}
         onDone={() => {
           void load();
           onChange();
