@@ -95,7 +95,7 @@ def test_library(folder):
         assert rom.read_bytes() == b"synthetic"
     with sqlite3.connect(folder.parents[1] / "data/app.db") as db:
         assert db.execute("select version_num from alembic_version").fetchone() == (
-            "012",
+            "013",
         )
         db.execute("insert into jobs(state,attempts) values('running',1)")
     with client() as c:
@@ -336,6 +336,30 @@ def test_device_lifecycle(folder, monkeypatch, signer):
                 json={"revision": 1, "status": "applied"},
             ).is_success
         assert c.get("/api/v1/devices").json()[0]["applied"] == 1
+        (folder / "Star.gb").write_bytes(b"another synthetic game")
+        c.post("/api/v1/scan")
+        star = next(g["id"] for g in view(c)["games"] if g["title"] == "Star")
+        edit = f"/api/v1/collections/{collection}"
+        assert c.post(edit, json={"name": "Renamed"}).is_success
+        assert c.get("/api/v1/devices").json()[0]["revision"] == 1, "a rename alone"
+        assert c.post(edit, json={"add": [star]}).is_success
+        device_row = c.get("/api/v1/devices").json()[0]
+        assert (device_row["revision"], device_row["report"]) == (2, "queued")
+        paths = [
+            f["path"]
+            for f in c.get(agent + "manifest", auth=device_key).json()["files"]
+        ]
+        assert paths == ["gb/Moon.gb", "gb/Star.gb"], "the edit reached the device"
+        emptied = c.post(edit, json={"remove": [game, star]})
+        assert (
+            emptied.status_code == 409
+            and "at least one game" in emptied.json()["detail"]
+        )
+        assert c.get("/api/v1/devices").json()[0]["revision"] == 2, "nothing changed"
+        c.post(device + "assign", json={"collection": collection})
+        moon = c.get(agent + "manifest", auth=device_key).json()["files"][0]
+        assert moon["path"] == "gb/Moon.gb"
+        target = agent + "files/" + moon["id"]  # assignments issue new file IDs
         import hashlib
 
         upload = agent + "saves/" + game + "/" + secrets.token_hex() + "?name=Moon.sav"

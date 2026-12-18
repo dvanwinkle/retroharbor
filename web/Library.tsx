@@ -143,7 +143,7 @@ export function Library({
       points: [
         plural(selected.length, "game") + " will leave this collection.",
         "Game files and other collections stay unchanged.",
-        "Devices keep their games until you reassign the collection.",
+        "Handhelds using this collection remove them at their next sync.",
       ],
       confirm: "Remove games",
     });
@@ -521,7 +521,8 @@ export function Library({
                 Add games
               </button>
               <small>
-                Reassign the collection on a device to send the change.
+                Handhelds using this collection get the change at their next
+                sync.
               </small>
             </form>
           )}

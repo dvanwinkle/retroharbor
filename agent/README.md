@@ -15,7 +15,7 @@ openssl x509 -in leaf.pem -pubkey -noout | openssl pkey -pubin -outform der | op
 
 1. Open Devices on the HTTPS site and generate a code. A new code cancels the prior code and expires after five minutes.
 2. Prepare a private state directory (mode 0700) and separate disposable ROM directory. Use the hex digest for PIN. Run the command below and enter the code on standard input.
-3. Compare the full identifier printed by the device with the pending device in the browser before approving. Assign a collection. Reassign to publish later library changes.
+3. Compare the full identifier printed by the device with the pending device in the browser before approving. Assign a collection. Adding or removing its games syncs automatically; reassign to publish other library changes, such as rescanned files or new metadata.
 4. Start subsequent runs without the pair and pin flags. The stored identity survives network changes. Use `-once` for one pass, `-rotate` to replace the device key, or Revoke access to permanently block new requests. If setup was interrupted after entering the code, run the same pair command again. The agent reuses its key and the server returns the pending device.
 
 When pairing with a RetroHarbor server's own LAN listener rather than a proxy, add `-server-identity`. The agent then trusts the pinned key alone, because the server's identity has no certificate authority or hostname. The choice is stored with the identity. Provisioning sets it automatically.

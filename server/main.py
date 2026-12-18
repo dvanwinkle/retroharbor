@@ -378,9 +378,10 @@ def create() -> FastAPI:
 
     @private.post("/collections/{key}")
     def edit_collection(key: int, form: CollectionEdit) -> dict[str, int]:
-        """Rename a collection or change its members. Devices see changes on reassignment."""
+        """Rename a collection or change its members, and resync devices using it."""
         try:
             with db.begin() as c:
+                c.exec_driver_sql("begin immediate")
                 if not c.exec_driver_sql(
                     "select 1 from collections where id=?", (key,)
                 ).first():
@@ -402,6 +403,22 @@ def create() -> FastAPI:
                     "insert into audit(event) values(?)",
                     (f"collection {key} edited",),
                 )
+                if form.add or form.remove:
+                    for device in c.exec_driver_sql(
+                        "select id from devices where collection=? and state='approved'",
+                        (key,),
+                    ).scalars():
+                        try:
+                            devices.assign_collection(c, device, key)
+                        except HTTPException as exc:
+                            reason = (
+                                "Keep at least one game in it."
+                                if exc.detail == "Choose a nonempty collection"
+                                else exc.detail
+                            )
+                            raise HTTPException(
+                                409, f"A handheld uses this collection. {reason}"
+                            ) from None
                 return {"id": key}
         except IntegrityError:
             raise HTTPException(409, "Choose a unique name and valid games.") from None

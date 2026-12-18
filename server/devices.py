@@ -136,6 +136,62 @@ def download(req: Request, root: Path, row: Any) -> Response:
     )
 
 
+def assign_collection(c: Connection, key: str, collection: int | None) -> int:
+    """Replace a device's desired files with a collection's and queue a sync."""
+    rev = c.exec_driver_sql(
+        "update devices set revision=revision+1,report='queued',collection=? where id=? and state='approved' returning revision",
+        (collection, key),
+    ).scalar()
+    if rev is None:
+        raise HTTPException(409, "Approve this device first")
+    c.exec_driver_sql("delete from desired where device=?", (key,))
+    c.exec_driver_sql("delete from extras where device=?", (key,))
+    if collection is not None:
+        games = (
+            c.exec_driver_sql(
+                "select game from members where collection=?",
+                (collection,),
+            )
+            .scalars()
+            .all()
+        )
+        if not games:
+            raise HTTPException(409, "Choose a nonempty collection")
+        from .family import validate_assignment
+
+        validate_assignment(c, key, list(games))
+        for game in games:
+            rows = c.exec_driver_sql(
+                """with recursive parts(path) as (
+       select min(path) from files where game=? and present=1
+       union select components.path from components join parts on components.root=parts.path
+     ) select files.* from files join parts using(path) where present=1""",
+                (game,),
+            ).all()
+            if not rows:
+                raise HTTPException(409, "A game is missing. Rescan before assigning.")
+            from .assets import include
+
+            include(c, key, game)
+            for row in rows:
+                c.exec_driver_sql(
+                    "insert into desired values(?,?,?,?,?,?)",
+                    (
+                        key,
+                        secrets.token_hex(16),
+                        row.path,
+                        row.sha,
+                        row.size,
+                        game,
+                    ),
+                )
+    c.exec_driver_sql(
+        "insert into audit(event) values(?)",
+        (f"assigned {key} revision {rev}",),
+    )
+    return int(rev)
+
+
 def register(
     admin: APIRouter,
     api: APIRouter,
@@ -266,60 +322,7 @@ def register(
     def assign(key: str, form: Assignment) -> dict[str, int]:
         with db.begin() as c:
             c.exec_driver_sql("begin immediate")
-            rev = c.exec_driver_sql(
-                "update devices set revision=revision+1,report='queued' where id=? and state='approved' returning revision",
-                (key,),
-            ).scalar()
-            if rev is None:
-                raise HTTPException(409, "Approve this device first")
-            c.exec_driver_sql("delete from desired where device=?", (key,))
-            c.exec_driver_sql("delete from extras where device=?", (key,))
-            if form.collection is not None:
-                games = (
-                    c.exec_driver_sql(
-                        "select game from members where collection=?",
-                        (form.collection,),
-                    )
-                    .scalars()
-                    .all()
-                )
-                if not games:
-                    raise HTTPException(409, "Choose a nonempty collection")
-                from .family import validate_assignment
-
-                validate_assignment(c, key, list(games))
-                for game in games:
-                    rows = c.exec_driver_sql(
-                        """with recursive parts(path) as (
-       select min(path) from files where game=? and present=1
-       union select components.path from components join parts on components.root=parts.path
-     ) select files.* from files join parts using(path) where present=1""",
-                        (game,),
-                    ).all()
-                    if not rows:
-                        raise HTTPException(
-                            409, "A game is missing. Rescan before assigning."
-                        )
-                    from .assets import include
-
-                    include(c, key, game)
-                    for row in rows:
-                        c.exec_driver_sql(
-                            "insert into desired values(?,?,?,?,?,?)",
-                            (
-                                key,
-                                secrets.token_hex(16),
-                                row.path,
-                                row.sha,
-                                row.size,
-                                game,
-                            ),
-                        )
-            c.exec_driver_sql(
-                "insert into audit(event) values(?)",
-                (f"assigned {key} revision {rev}",),
-            )
-            return {"revision": rev}
+            return {"revision": assign_collection(c, key, form.collection)}
 
     @api.get("/agent/manifest")
     def manifest(req: Request) -> Response:
