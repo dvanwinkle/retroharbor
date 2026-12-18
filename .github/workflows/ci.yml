@@ -57,6 +57,7 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ghcr.io/${{ github.repository }}:${{ github.ref_name }}
+          build-args: VERSION=${{ github.ref_name }}
           labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
       - name: Create or verify GitHub prerelease
         run: |

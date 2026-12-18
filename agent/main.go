@@ -76,7 +76,7 @@ func (a *agent) ping() (heartbeat, error) {
 		return heartbeat{}, err
 	}
 	var h heartbeat
-	err := a.call("heartbeat", map[string]any{"version": "0.1-dev", "free": uint64(disk.Bavail) * uint64(disk.Bsize)}, &h)
+	err := a.call("heartbeat", map[string]any{"version": version, "free": uint64(disk.Bavail) * uint64(disk.Bsize)}, &h)
 	if err == nil && a.identity.ID != "" && h.ID != a.identity.ID {
 		err = errors.New("wrong device identity")
 	}
@@ -161,6 +161,10 @@ func (a *agent) tick() error {
 	}
 	return report("applied")
 }
+
+// version is set at release build time with -ldflags.
+var version = "dev"
+
 func main() {
 	origins := flag.String("servers", "", "comma-separated trusted HTTPS origins")
 	pin := flag.String("pin", "", "trusted TLS public key digest")

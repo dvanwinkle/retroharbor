@@ -7,10 +7,11 @@ RUN npm run build
 
 # The server installs these on handhelds during provisioning (decision 028).
 FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS agent
+ARG VERSION=dev
 WORKDIR /src
 COPY agent/ .
 RUN for arch in arm64 amd64; do \
-      GOOS=linux GOARCH=$arch CGO_ENABLED=0 go build -trimpath -buildvcs=false -o /out/retroharbor-linux-$arch . ; \
+      GOOS=linux GOARCH=$arch CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "-X main.version=$VERSION" -o /out/retroharbor-linux-$arch . ; \
     done && cp knulli/install.sh /out/
 
 FROM python:3.14-slim
