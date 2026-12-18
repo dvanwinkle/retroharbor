@@ -17,6 +17,7 @@ docker volume create "$name-state" >/dev/null
 python3 scripts/demo.py "$tmp/library"
 mkdir -p "$tmp/library/.retroharbor/bios/gba"
 printf 'synthetic-firmware' > "$tmp/library/.retroharbor/bios/gba/demo.bin"
+printf 'synthetic-owned-firmware' > "$tmp/library/.retroharbor/bios/gba/owned.bin"
 sha=$(openssl dgst -sha256 "$tmp/library/.retroharbor/bios/gba/demo.bin" | awk '{print $NF}')
 printf '{"gba/demo.bin":"%s"}' "$sha" > "$tmp/library/.retroharbor/checksums.json"
 printf '{"title":"A Coral Run","genre":"Simulation"}' > "$tmp/library/gba/Coral Run.gba.json"
@@ -89,7 +90,7 @@ bios=pathlib.Path("/tmp/bios")
 media.mkdir()
 bios.mkdir()
 allow=pathlib.Path("/tmp/trust.json")
-allow.write_text(json.dumps({"gba/demo.bin":hashlib.sha256(b"synthetic-firmware").hexdigest()}))
+allow.write_text(json.dumps({n:hashlib.sha256(b).hexdigest() for n,b in [("gba/demo.bin",b"synthetic-firmware"),("gba/owned.bin",b"synthetic-owned-firmware")]}))
 saves=pathlib.Path("/tmp/saves")
 saves.mkdir()
 args=["/agent","-media",str(media),"-bios",str(bios),"-allowlist",str(allow),"-saves",str(saves),"-servers","https://games.test:1,https://games.test","-state","/tmp/state","-roms",str(roms),"-once"]
@@ -118,12 +119,11 @@ assert call("devices")[0]["report"]=="deferred"
 busy.unlink()
 run("-pause-games")
 assert not list(roms.glob("*/RetroHarbor-*"))
-(bios/"demo.bin").write_bytes(b"existing")
-run(success=False)
-assert (bios/"demo.bin").read_bytes()==b"existing"
-(bios/"demo.bin").rename(bios/"user-original")
+(bios/"gba").mkdir()
+(bios/"gba"/"owned.bin").write_bytes(b"existing")
 run("-game-rate","65536")
-assert (bios/"demo.bin").read_bytes()==b"synthetic-firmware"
+assert (bios/"gba"/"owned.bin").read_bytes()==b"existing", "firmware on the device is kept"
+assert (bios/"gba"/"demo.bin").read_bytes()==b"synthetic-firmware"
 assert next(media.rglob("game.png")).read_bytes().startswith(b"\x89PNG")
 assert json.loads(next(media.rglob("game.json")).read_bytes())["title"]=="A Coral Run"
 print("Metadata, artwork, pause and verified firmware preservation passed")
