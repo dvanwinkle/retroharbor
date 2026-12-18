@@ -280,6 +280,7 @@ def register(admin: APIRouter, db: Engine) -> None:
 
     @admin.get("/igdb")
     def status() -> dict[str, Any]:
+        running = busy.locked()  # read first, so counts are never older
         with db.connect() as c:
             counts: dict[str, int] = dict(
                 c.exec_driver_sql(
@@ -300,7 +301,7 @@ def register(admin: APIRouter, db: Engine) -> None:
             configured = credentials(c) is not None
         return {
             "configured": configured,
-            "running": busy.locked(),
+            "running": running,
             "error": last["error"],
             "counts": counts,
             "review": review,
