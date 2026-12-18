@@ -41,6 +41,9 @@ func readInventory(name string) (inventory, error) {
 		stages[b.Stage] = true
 		for key, f := range b.Files {
 			system, rel, err := artifactPath(f)
+			if err == nil && b.Target != path.Join(system, "RetroHarbor-"+id) {
+				system = knulliFolder(system)
+			}
 			if err != nil || f.Game != id || key != rel || b.Target != path.Join(system, "RetroHarbor-"+id) {
 				return nil, conflict
 			}

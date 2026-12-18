@@ -50,13 +50,57 @@ func artifactPath(f artifact) (string, string, error) {
 	}
 	return system, rel, nil
 }
+
+// knulliFolders maps library folder names, such as RomM's, to the system
+// folders KNULLI already has. The agent never creates a native system folder.
+var knulliFolders = map[string]string{
+	"genesis":              "megadrive",
+	"sms":                  "mastersystem",
+	"ps":                   "psx",
+	"sfam":                 "snes",
+	"famicom":              "nes",
+	"sega32":               "sega32x",
+	"tg16":                 "pcengine",
+	"turbografx-cd":        "pcenginecd",
+	"dc":                   "dreamcast",
+	"ngc":                  "gamecube",
+	"neo-geo-pocket":       "ngp",
+	"neo-geo-pocket-color": "ngpc",
+	"neogeoaes":            "neogeo",
+	"neogeomvs":            "neogeo",
+	"wonderswan":           "wswan",
+	"wonderswan-color":     "wswanc",
+	"atari-st":             "atarist",
+}
+
+func knulliFolder(system string) string {
+	if folder, ok := knulliFolders[system]; ok {
+		return folder
+	}
+	return system
+}
+
+// bundles groups the manifest into games, in KNULLI's system folders when
+// the agent manages a KNULLI handheld.
+func (a *agent) bundles(m manifest) (inventory, error) {
+	if _, native := a.adapter.(knulli); native {
+		return groupInto(m, knulliFolder)
+	}
+	return groups(m)
+}
+
 func groups(m manifest) (inventory, error) {
+	return groupInto(m, func(system string) string { return system })
+}
+
+func groupInto(m manifest, folder func(string) string) (inventory, error) {
 	result := inventory{}
 	for _, f := range m.Files {
 		system, rel, err := artifactPath(f)
 		if err != nil {
 			return nil, err
 		}
+		system = folder(system)
 		b, exists := result[f.Game]
 		if !exists {
 			b = bundle{path.Join(system, "RetroHarbor-"+f.Game), path.Join(system, ".partial-"+randomKey()), map[string]artifact{}}
@@ -197,7 +241,7 @@ func (a *agent) apply(m manifest) error {
 	if err := a.adapter.idle(); err != nil {
 		return err
 	}
-	desired, err := groups(m)
+	desired, err := a.bundles(m)
 	if err != nil {
 		return err
 	}

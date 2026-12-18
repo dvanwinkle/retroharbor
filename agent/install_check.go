@@ -33,7 +33,7 @@ func (a *agent) inspectInstall(k knulli) (installReport, error) {
 }
 
 func (a *agent) assessInstall(m manifest, free uint64, status string) (installReport, error) {
-	bundles, err := groups(m)
+	bundles, err := a.bundles(m)
 	if err != nil {
 		return installReport{}, err
 	}

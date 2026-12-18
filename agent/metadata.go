@@ -30,7 +30,7 @@ func (a *agent) visitSidecars(k knulli, kind string, limit int64, visit func(str
 	if err := a.call("manifest", nil, &m); err != nil {
 		return 0, err
 	}
-	bundles, err := groups(m)
+	bundles, err := a.bundles(m)
 	if err != nil {
 		return 0, err
 	}

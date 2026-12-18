@@ -31,7 +31,7 @@ func (a *agent) checkMenu(k knulli) (menuReport, error) {
 	if err := a.call("manifest", nil, &m); err != nil {
 		return menuReport{}, err
 	}
-	bundles, err := groups(m)
+	bundles, err := a.bundles(m)
 	if err != nil {
 		return menuReport{}, err
 	}

@@ -36,7 +36,7 @@ func (a *agent) recoverInventory(revision int64) (int, error) {
 	if m.Revision != revision || len(m.Files) == 0 {
 		return 0, errAssignment
 	}
-	desired, err := groups(m)
+	desired, err := a.bundles(m)
 	if err != nil {
 		return 0, err
 	}
