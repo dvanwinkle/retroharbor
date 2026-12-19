@@ -47,9 +47,12 @@ func (a *agent) visitSidecars(k knulli, kind string, limit int64, visit func(str
 		if item.Kind != kind {
 			continue
 		}
-		b, ok := bundles[item.Game]
-		if !ok || !idRE.MatchString(item.ID) || !shaRE.MatchString(item.SHA) {
+		if !idRE.MatchString(item.ID) || !shaRE.MatchString(item.SHA) {
 			return count, conflict
+		}
+		b, ok := bundles[item.Game]
+		if !ok {
+			continue // the owner's own copy is used and left alone
 		}
 		if len(b.Files) != 1 {
 			continue
@@ -139,8 +142,8 @@ type metadataPlan struct {
 
 func (k knulli) planMetadata(sys, file string, data []byte) (metadataPlan, error) {
 	var src struct {
-		Description, Developer, Publisher, Genre string
-		Players                                  *int
+		Title, Description, Developer, Publisher, Genre string
+		Players                                         *int
 	}
 	if json.Unmarshal(data, &src) != nil {
 		return metadataPlan{}, errMetadata
@@ -163,6 +166,19 @@ func (k knulli) planMetadata(sys, file string, data []byte) (metadataPlan, error
 		// The server uses 1 when a sidecar omits players. Do not infer solo play.
 		if *src.Players > 1 {
 			values["players"] = fmt.Sprint(*src.Players)
+		}
+	}
+	// The frontend names a game after its file until someone sets a name.
+	base := filepath.Base(file)
+	stem := strings.TrimSuffix(base, filepath.Ext(base))
+	if title := strings.TrimSpace(src.Title); title != "" && !strings.ContainsRune(title, 0) {
+		switch before["name"] {
+		case title:
+			plan.matching++
+		case stem:
+			plan.patch["name"] = title
+		default:
+			plan.preserved++
 		}
 	}
 	for field, value := range values {
@@ -222,7 +238,7 @@ func (k knulli) fillFields(sys, file string, data []byte) (bool, error) {
 		}
 	}
 	for field, value := range before {
-		if value != "" && after[field] != value {
+		if _, filled := patch[field]; !filled && value != "" && after[field] != value {
 			return false, errMetadata
 		}
 	}

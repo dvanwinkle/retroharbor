@@ -13,7 +13,7 @@ import (
 )
 
 func TestNativeMetadata(t *testing.T) {
-	for _, scenario := range []string{"fill", "busy", "wrong path", "bad hash", "ignored post", "concurrent edit", "changed history", "edited file"} {
+	for _, scenario := range []string{"fill", "busy", "wrong path", "bad hash", "ignored post", "concurrent edit", "changed history", "edited file", "default name"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := sample()
 			data := []byte(`{"title":"Server name","description":"Server text","developer":"Studio","genre":"Puzzle","players":4,"favorite":"false"}`)
@@ -74,18 +74,28 @@ func TestNativeMetadata(t *testing.T) {
 				if r.Method == "POST" {
 					posted.Add(1)
 					var patch map[string]string
-					if r.Header.Get("Content-Type") != "application/json" || json.NewDecoder(r.Body).Decode(&patch) != nil || len(patch) != 3 || patch["players"] != "4" || patch["developer"] != "Studio" || patch["genre"] != "Puzzle" {
+					want := 3
+					if scenario == "default name" {
+						want = 4
+					}
+					if r.Header.Get("Content-Type") != "application/json" || json.NewDecoder(r.Body).Decode(&patch) != nil || len(patch) != want || patch["players"] != "4" || patch["developer"] != "Studio" || patch["genre"] != "Puzzle" || want == 4 && patch["name"] != "Server name" {
 						t.Error("unsafe patch")
 					}
 					return
 				}
 				reads.Add(1)
 				fields := map[string]string{"systemName": "gb", "path": file, "id": id, "name": "Custom", "desc": "Personal", "favorite": "true", "playcount": "8"}
+				if scenario == "default name" {
+					fields["name"] = "Moon"
+				}
 				if scenario == "concurrent edit" && reads.Load() > 1 {
 					fields["developer"] = "New local value"
 				}
 				if scenario == "wrong path" {
 					fields["path"] = "other"
+				}
+				if posted.Load() > 0 && scenario == "default name" {
+					fields["name"] = "Server name"
 				}
 				if posted.Load() > 0 && scenario != "ignored post" {
 					fields["developer"] = "Studio"
@@ -107,18 +117,23 @@ func TestNativeMetadata(t *testing.T) {
 				if previewErr == nil || report != (metadataReport{}) {
 					t.Fatal("unsafe preview")
 				}
-			} else if previewErr != nil || report != (metadataReport{GamesChecked: 1, GamesToUpdate: 1, FieldsToFill: 3, PreservedFields: 1}) {
+			} else if want := (metadataReport{GamesChecked: 1, GamesToUpdate: 1, FieldsToFill: 3, PreservedFields: 2}); scenario == "default name" {
+				if previewErr != nil || report != (metadataReport{GamesChecked: 1, GamesToUpdate: 1, FieldsToFill: 4, PreservedFields: 1}) {
+					t.Fatalf("preview %+v %v", report, previewErr)
+				}
+			} else if previewErr != nil || report != want {
 				t.Fatalf("preview %+v %v", report, previewErr)
 			}
 			reads.Store(0)
 			n, err := a.fillMetadata(k)
-			wantPost := scenario == "fill" || scenario == "ignored post" || scenario == "changed history"
-			if (err == nil) != (scenario == "fill") || (n == 1) != (scenario == "fill") || (posted.Load() == 1) != wantPost {
+			filled := scenario == "fill" || scenario == "default name"
+			wantPost := filled || scenario == "ignored post" || scenario == "changed history"
+			if (err == nil) != filled || (n == 1) != filled || (posted.Load() == 1) != wantPost {
 				t.Fatalf("count %d posts %d err %v", n, posted.Load(), err)
 			}
 			if scenario == "fill" {
 				report, previewErr = a.checkMetadata(k)
-				if previewErr != nil || report != (metadataReport{GamesChecked: 1, MatchingFields: 3, PreservedFields: 1}) || posted.Load() != 1 {
+				if previewErr != nil || report != (metadataReport{GamesChecked: 1, MatchingFields: 3, PreservedFields: 2}) || posted.Load() != 1 {
 					t.Fatal("incorrect post-fill preview")
 				}
 				if n, err = a.fillMetadata(k); err != nil || n != 0 || posted.Load() != 1 {
