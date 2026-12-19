@@ -224,7 +224,7 @@ Use the original adapter and directories and include every configured origin. Ea
 
 ### Native sync acknowledgment
 
-KNULLI and Batocera now wait for every assigned game to have at least one matching file in the frontend index before reporting a nonempty revision as applied. A valid but incomplete index defers the revision. A malformed index fails the attempt. A private receipt records the accepted reload by device and revision so later polls, including separate one-shot runs, can retry verification without repeating that reload.
+KNULLI and Batocera now wait for every assigned game to have at least one matching file in the frontend index before reporting a nonempty revision as applied. A valid but incomplete index defers the revision. An unreadable or malformed index, as EmulationStation returns while it rebuilds its lists, also defers it for up to three polls in a row of a running service, then fails the attempt. A private receipt records the accepted reload by device and revision so later polls, including separate one-shot runs, can retry verification without repeating that reload.
 
 If a revision stays deferred, wait for the frontend to settle, run the menu check and verify platform support. Queue a new revision to request another refresh. For removals, the agent records the old managed paths privately before archiving. Even when the assignment becomes empty, it waits for those exact paths to disappear from each affected platform index. A stale entry defers acknowledgment across restarts. A missing index endpoint or malformed response fails verification, including when the last game on a platform disappears. The standalone menu check covers only assigned games. Indexing cannot prove visibility under a particular filter or successful launch.
 

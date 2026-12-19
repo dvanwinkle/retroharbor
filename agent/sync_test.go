@@ -304,13 +304,65 @@ func TestKnulliLateLaunch(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.adapter = knulli{endpoint: es.URL}
-	for i, want := range []string{"deferred", "failed", "deferred", "failed", "applied"} {
+	for i, want := range []string{"deferred", "failed", "deferred", "deferred", "applied"} {
 		// Each poll starts fresh like a separate -once invocation.
 		settle = 0
 		a = &agent{state: a.state, roms: a.roms, adapter: a.adapter, connection: a.connection, identity: a.identity, autoFill: true}
 		err := a.tick()
 		if (err != nil) != (want == "failed") || len(reports) != 2 || <-reports != "downloading" || <-reports != want || downloads.Load() != 1 || int(reloads.Load()) != min(i, 2) {
 			t.Fatalf("expected %s, err=%v downloads=%d reloads=%d", want, err, downloads.Load(), reloads.Load())
+		}
+	}
+}
+
+// A game list that stays unreadable is reported after a few polls, not forever deferred.
+func TestUnreadableIndexFailsAfterPatience(t *testing.T) {
+	f := sample()
+	reports := make(chan string, 4)
+	a, _ := testAgent(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/agent/heartbeat":
+			fmt.Fprint(w, `{"id":"test","state":"approved","revision":1}`)
+		case "/api/v1/agent/policy":
+			fmt.Fprint(w, "{}")
+		case "/api/v1/agent/manifest":
+			json.NewEncoder(w).Encode(manifest{Revision: 1, Files: []artifact{f}})
+		case "/api/v1/agent/report":
+			var report struct{ Status string }
+			json.NewDecoder(r.Body).Decode(&report)
+			if report.Status != "downloading" {
+				reports <- report.Status
+			}
+			fmt.Fprint(w, "{}")
+		default:
+			w.Header().Set("ETag", `"`+f.SHA+`"`)
+			fmt.Fprint(w, "abcdef")
+		}
+	})
+	es := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/runningGame":
+			w.WriteHeader(201)
+			fmt.Fprint(w, `{"msg":"NO GAME RUNNING"}`)
+		case "/systems/gb/games":
+			w.WriteHeader(404)
+		}
+	}))
+	defer es.Close()
+	if err := a.roms.Mkdir("gb", 0755); err != nil {
+		t.Fatal(err)
+	}
+	a.adapter = knulli{endpoint: es.URL}
+	want := []string{}
+	for range indexPatience {
+		want = append(want, "deferred")
+	}
+	want = append(want, "failed", "deferred")
+	for _, status := range want {
+		err := a.tick()
+		if got := <-reports; got != status || (err != nil) != (status == "failed") {
+			t.Fatalf("expected %s, got %s (err=%v)", status, got, err)
 		}
 	}
 }

@@ -32,6 +32,7 @@ type agent struct {
 	pause       bool
 	autoFill    bool
 	fillTries   int // remaining retries for details and covers after a sync
+	indexMisses int // polls in a row the game list could not be read after a sync
 	*connection
 	state       string
 	roms        *os.Root
@@ -163,12 +164,19 @@ func (a *agent) tick() error {
 		return err
 	}
 	if err = a.reconcile(m); err != nil {
+		// The game list cannot be read while the frontend rebuilds it.
+		if errors.Is(err, errIndex) && a.indexMisses < indexPatience {
+			a.indexMisses++
+			err = errIndexPending
+		}
 		if errors.Is(err, errBusy) || errors.Is(err, errIndexPending) {
 			return report("deferred")
 		}
+		a.indexMisses = 0
 		_ = report("failed", err.Error())
 		return err
 	}
+	a.indexMisses = 0
 	if _, ok := a.adapter.(knulli); ok && a.autoFill {
 		a.fillTries = fillRetries
 		// The frontend rebuilds its game lists after answering the reload.
@@ -179,6 +187,9 @@ func (a *agent) tick() error {
 }
 
 const fillRetries = 5
+
+// Polls to wait for a readable game list before calling the sync failed.
+const indexPatience = 3
 
 var settle = 5 * time.Second
 
