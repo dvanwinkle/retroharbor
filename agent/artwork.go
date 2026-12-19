@@ -7,7 +7,12 @@ import (
 	"fmt"
 	"image/png"
 	"io"
+	"io/fs"
+	"maps"
 	"net/http"
+	"path"
+	"path/filepath"
+	"strings"
 )
 
 const artworkLimit = 2 << 20
@@ -16,8 +21,7 @@ var errArtwork = errors.New("cannot verify artwork")
 
 type artworkReport struct{ Matching, Existing, Missing int }
 
-// Inspect only the frontend's primary image. Its upload endpoint can overwrite
-// unreferenced files, so even a missing entry must not trigger an upload.
+// Inspect only the frontend's primary image, without changing anything.
 func (a *agent) checkArtwork(k knulli) (artworkReport, error) {
 	var r artworkReport
 	_, err := a.visitSidecars(k, "png", artworkLimit, func(sys, file string, data []byte) (bool, error) {
@@ -37,18 +41,9 @@ func (a *agent) checkArtwork(k knulli) (artworkReport, error) {
 			r.Missing++
 			return false, nil
 		}
-		// Never follow a URL provided in metadata.
-		res, err := k.local(route + "/media/image")
+		current, err := k.image(route)
 		if err != nil {
-			return false, errArtwork
-		}
-		defer res.Body.Close()
-		if res.StatusCode != http.StatusOK {
-			return false, errArtwork
-		}
-		current, err := io.ReadAll(io.LimitReader(res.Body, artworkLimit+1))
-		if err != nil || len(current) == 0 {
-			return false, errArtwork
+			return false, err
 		}
 		if bytes.Equal(current, data) {
 			r.Matching++
@@ -61,6 +56,87 @@ func (a *agent) checkArtwork(k knulli) (artworkReport, error) {
 		return artworkReport{}, err
 	}
 	return r, nil
+}
+
+// The frontend saves an upload as <system>/images/<stem>-image.png and replaces
+// any file there, even one another game or the user's own scraper refers to.
+// Upload only when the game has no image and nothing sits at any such name.
+func (a *agent) fillArtwork(k knulli) (int, error) {
+	return a.visitSidecars(k, "png", artworkLimit, func(sys, file string, data []byte) (bool, error) {
+		if !validArtwork(data) {
+			return false, errArtwork
+		}
+		if err := k.idle(); err != nil {
+			return false, err
+		}
+		id := fmt.Sprintf("%x", md5.Sum([]byte(file)))
+		route := "systems/" + sys + "/games/" + id
+		before, err := k.readFields(route, sys, file, id)
+		if err != nil || before["image"] != "" {
+			return false, err
+		}
+		dir := path.Join(sys, "images")
+		if info, err := a.roms.Lstat(dir); (err == nil && !info.IsDir()) || (err != nil && !errors.Is(err, fs.ErrNotExist)) {
+			return false, nil
+		}
+		base := filepath.Base(file)
+		stem := strings.TrimSuffix(base, filepath.Ext(base))
+		dest := path.Join(dir, stem+"-image.png")
+		for _, ext := range []string{".png", ".jpg", ".jpeg", ".gif", ".svg"} {
+			if _, err := a.roms.Lstat(path.Join(dir, stem+"-image"+ext)); !errors.Is(err, fs.ErrNotExist) {
+				return false, nil
+			}
+		}
+		if err := k.idle(); err != nil {
+			return false, err
+		}
+		latest, err := k.readFields(route, sys, file, id)
+		if err != nil || !maps.Equal(before, latest) {
+			return false, errArtwork
+		}
+		res, err := k.localRequest(http.MethodPost, route+"/media/image", "image/png", bytes.NewReader(data))
+		if err != nil {
+			return false, errArtwork
+		}
+		res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			return false, errArtwork
+		}
+		after, err := k.readFields(route, sys, file, id)
+		if err != nil || after["image"] == "" {
+			return false, errArtwork
+		}
+		for field, value := range before {
+			if value != "" && after[field] != value {
+				return false, errArtwork
+			}
+		}
+		current, err := k.image(route)
+		if err != nil || !bytes.Equal(current, data) {
+			return false, errArtwork
+		}
+		if info, err := a.roms.Lstat(dest); err != nil || !info.Mode().IsRegular() {
+			return false, errArtwork
+		}
+		return true, nil
+	})
+}
+
+// Never follow a URL provided in metadata.
+func (k knulli) image(route string) ([]byte, error) {
+	res, err := k.local(route + "/media/image")
+	if err != nil {
+		return nil, errArtwork
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return nil, errArtwork
+	}
+	data, err := io.ReadAll(io.LimitReader(res.Body, artworkLimit+1))
+	if err != nil || len(data) == 0 || len(data) > artworkLimit {
+		return nil, errArtwork
+	}
+	return data, nil
 }
 
 func validArtwork(data []byte) bool {

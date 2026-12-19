@@ -204,7 +204,7 @@ func (k knulli) fillFields(sys, file string, data []byte) (bool, error) {
 	if err != nil || !maps.Equal(before, latest) {
 		return false, errMetadata
 	}
-	res, err := k.localRequest(http.MethodPost, route, bytes.NewReader(body))
+	res, err := k.localRequest(http.MethodPost, route, "application/json", bytes.NewReader(body))
 	if err != nil {
 		return false, errMetadata
 	}

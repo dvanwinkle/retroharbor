@@ -29,9 +29,9 @@ func (s simulator) reload() error { return save(filepath.Join(s.state, "refresh.
 type knulli struct{ endpoint string }
 
 func (k knulli) local(route string) (*http.Response, error) {
-	return k.localRequest(http.MethodGet, route, nil)
+	return k.localRequest(http.MethodGet, route, "", nil)
 }
-func (k knulli) localRequest(method, route string, body io.Reader) (*http.Response, error) {
+func (k knulli) localRequest(method, route, contentType string, body io.Reader) (*http.Response, error) {
 	if k.endpoint == "" {
 		k.endpoint = "http://127.0.0.1:1234"
 	}
@@ -40,8 +40,8 @@ func (k knulli) localRequest(method, route string, body io.Reader) (*http.Respon
 	if err != nil {
 		return nil, err
 	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
 	}
 	return c.Do(req)
 }

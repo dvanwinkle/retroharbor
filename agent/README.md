@@ -154,7 +154,9 @@ Use a disposable KNULLI installation with a backed-up gamelist, an approved nati
 ./retroharbor-linux-arm64 -adapter knulli -fill-metadata -state ./private -roms /userdata/roms -servers https://games.example.org
 ```
 
-The command checks the assigned game against its managed inventory and file hash, verifies the sidecar checksum, then fills empty description, developer, publisher, genre and player count fields. Only counts from 2 through 128 qualify because a missing player count defaults to 1 on the server. Existing ranges are preserved. It skips multi-file games and never sends titles, artwork, ratings, favorites or history. Each update is read back before counting it. Zero updates can mean no eligible fields. On error, inspect the gamelist before retrying. Earlier writes can remain in place. The frontend has no atomic edit lock, and persistence across reboot has not been tested.
+The command checks the assigned game against its managed inventory and file hash, verifies the sidecar checksum, then fills empty description, developer, publisher, genre and player count fields. Only counts from 2 through 128 qualify because a missing player count defaults to 1 on the server. Existing ranges are preserved. It skips multi-file games and never sends titles, ratings, favorites or history. Each update is read back before counting it. Zero updates can mean no eligible fields. On error, inspect the gamelist before retrying. Earlier writes can remain in place. The frontend has no atomic edit lock, and persistence across reboot has not been tested.
+
+The same command then adds an assigned cover (a fully decoded PNG up to 2 MiB) to games whose record has no image. EmulationStation saves an upload as `images/<file name>-image.png` in the system folder and replaces any file already there, even art another game or a scraper uses. So the agent skips a game when any `<file name>-image` file exists in that folder, or when `images` is not a plain folder. Each cover is read back byte for byte before counting it. Covers on hardware have not been tested yet.
 
 The installed KNULLI service runs the same fill with `-fill-after-sync` after each applied revision. A failed fill is logged and never fails the sync.
 
@@ -172,7 +174,7 @@ The read-only check compares assigned PNGs for verified single-file games with E
 * Existing means different bytes, including recompressed artwork. Keep these images.
 * Missing means no image reference in the frontend record. A file may still exist on disk.
 
-All zeroes can mean there were no eligible assignments. Invalid PNGs, unverifiable games or broken image references stop the check. No artwork is uploaded, saved or overwritten. Physical Scarab compatibility remains unverified.
+All zeroes can mean there were no eligible assignments. Invalid PNGs, unverifiable games or broken image references stop the check. The check uploads, saves and overwrites nothing. Physical Scarab compatibility remains unverified.
 
 ### Check a native launch and preview cached rules
 

@@ -172,6 +172,11 @@ func (a *agent) tick() error {
 		} else if n > 0 {
 			log.Printf("Filled missing details for %d games", n)
 		}
+		if n, err := a.fillArtwork(k); err != nil {
+			log.Print("Could not add covers: ", err)
+		} else if n > 0 {
+			log.Printf("Added covers for %d games", n)
+		}
 	}
 	return report("applied")
 }
@@ -213,7 +218,7 @@ func main() {
 	confirm := flag.Bool("confirm-original-root", false, "bind a legacy identity to its verified original ROM directory and adapter, then exit")
 	preview := flag.Bool("check-metadata", false, "preview native metadata fills without writing")
 	art := flag.Bool("check-artwork", false, "compare verified PNG assignments with KNULLI images without changing them")
-	fill := flag.Bool("fill-metadata", false, "fill missing KNULLI description, developer, publisher and genre once")
+	fill := flag.Bool("fill-metadata", false, "fill missing KNULLI description, developer, publisher, genre and cover once")
 	autoFill := flag.Bool("fill-after-sync", false, "fill missing KNULLI game details after each applied revision")
 	playing := flag.Bool("check-playing", false, "verify a running managed KNULLI game and preview cached rules offline")
 	track := flag.Bool("track-play", false, "record one active KNULLI session locally until exit or game change")
@@ -495,6 +500,11 @@ func main() {
 		if *fill {
 			n, err := a.fillMetadata(knulli{})
 			fmt.Printf("Verified metadata updates: %d\n", n)
+			if err != nil {
+				log.Fatal(err)
+			}
+			n, err = a.fillArtwork(knulli{})
+			fmt.Printf("Verified cover updates: %d\n", n)
 			if err != nil {
 				log.Fatal(err)
 			}
