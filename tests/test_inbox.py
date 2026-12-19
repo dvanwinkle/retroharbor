@@ -1,5 +1,6 @@
 import hashlib
 import os
+import sqlite3
 
 import pytest
 
@@ -190,3 +191,21 @@ def test_finds_copies_added_since_the_last_scan(tmp_path):
         assert box.present(root, "snes", 13, sha) == ""
     finally:
         os.close(root)
+
+
+def test_decisions_on_fresh_uploads_apply_at_once(box, monkeypatch):
+    monkeypatch.setattr(inbox, "SETTLE", 3600)
+    with client() as c:
+        c.post("/api/v1/auth/setup", json=AUTH)
+        c.post("/api/v1/scan")
+        check(c)
+        c.post("/api/v1/inbox/upload", params={"name": "disc.iso"}, content=b"new")
+        found, _ = check(c)
+        disc = found["disc.iso"]
+        assert disc["state"] == "held"
+        c.post(f"/api/v1/inbox/{disc['id']}", json={"action": "add", "system": "gb"})
+        found, _ = check(c)
+        assert found["disc.iso"]["state"] == "filed"
+        db = sqlite3.connect(box.parents[2] / "data" / "app.db")
+        events = [r[0] for r in db.execute("select event from audit")]
+        assert "inbox filed gb/disc.iso" in events

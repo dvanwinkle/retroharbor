@@ -173,11 +173,12 @@ class Inbox:
 
     def worker(self, stop: Event) -> None:
         while not stop.is_set():
+            waiting = False
             try:
-                self.process()
+                waiting = self.process()
             except Exception:
                 log.exception("Inbox check failed")
-            self.wake.wait(30)
+            self.wake.wait(2 if waiting else 30)
             self.wake.clear()
 
     def open(self) -> tuple[int, int]:
@@ -192,37 +193,40 @@ class Inbox:
             os.close(root)
             raise
 
-    def process(self) -> None:
+    def process(self) -> bool:
+        """One pass over the inbox. True while it waits for a library scan."""
         with self.lock:
             try:
                 root, inbox = self.open()
             except OSError:
                 self.writable = False
-                return
+                return False
             try:
                 self.writable = os.access(self.root, os.W_OK) and os.access(
                     ".", os.W_OK, dir_fd=inbox
                 )
                 self.dats.load(self.root)
-                self.pass_(root, inbox)
+                waiting = self.pass_(root, inbox)
             finally:
                 os.close(inbox)
                 os.close(root)
-        self.lookup()
+        if not waiting:
+            self.lookup()
+        return waiting
 
-    def pass_(self, root: int, inbox: int) -> None:
+    def pass_(self, root: int, inbox: int) -> bool:
         # Duplicates are found through the library index, so it must be current.
         with self.db.begin() as c:
             if c.exec_driver_sql(
                 "select 1 from jobs where state in ('queued','running')"
             ).first():
-                return
+                return True
             if not c.exec_driver_sql(
                 "select 1 from jobs where state='complete'"
             ).first():
                 c.exec_driver_sql("insert or ignore into jobs(state) values('queued')")
-                return
-        names = set()
+                return True
+        names, filed = set(), False
         for name in os.listdir(inbox):
             if name.startswith("."):
                 continue
@@ -234,18 +238,19 @@ class Inbox:
                 continue
             names.add(name)
             stamp = f"{info.st_ino}/{info.st_size}/{info.st_mtime_ns}"
-            fresh = time.time() - info.st_mtime_ns / 1e9 < SETTLE
-            if fresh and name not in self.uploaded:
-                continue
             with self.db.connect() as c:
                 row = c.exec_driver_sql(
                     "select * from inbox where name=?", (name,)
                 ).first()
-            if row and row.stamp == stamp and row.state != "ready":
+            known = row if row is not None and row.stamp == stamp else None
+            if known and known.state != "ready":
                 continue
-            choice, accept = (
-                (row.choice, row.accept) if row and row.stamp == stamp else ("", 0)
-            )
+            # A file already checked and unchanged is complete; a new one may
+            # still be arriving.
+            fresh = time.time() - info.st_mtime_ns / 1e9 < SETTLE
+            if fresh and not known and name not in self.uploaded:
+                continue
+            choice, accept = (known.choice, known.accept) if known else ("", 0)
             result = self.check(root, inbox, name, info.st_size, choice, accept)
             self.uploaded.discard(name)
             with self.db.begin() as c:
@@ -264,8 +269,13 @@ class Inbox:
                     ),
                 )
                 if result["state"] == "filed":
+                    filed = True
                     c.exec_driver_sql(
                         "insert or ignore into jobs(state) values('queued')"
+                    )
+                    c.exec_driver_sql(
+                        "insert into audit(event) values(?)",
+                        (f"inbox filed {result['target']}",),
                     )
         with self.db.begin() as c:
             # A file the owner moved away is forgotten; filed ones stay a week.
@@ -275,6 +285,7 @@ class Inbox:
             c.exec_driver_sql(
                 "delete from inbox where state='filed' and changed<unixepoch()-604800"
             )
+        return filed  # check back soon for the scan and the IGDB lookup
 
     def check(
         self, root: int, inbox: int, name: str, size: int, choice: str, accept: int
@@ -557,6 +568,9 @@ def register(admin: APIRouter, db: Engine, root: Path, box: Inbox) -> None:
                 finally:
                     os.close(fd)
                 c.exec_driver_sql("delete from inbox where id=?", (key,))
+                c.exec_driver_sql(
+                    "insert into audit(event) values(?)", (f"inbox removed {row.name}",)
+                )
             else:
                 c.exec_driver_sql(
                     "update inbox set state='ready',choice=coalesce(?,choice),accept=1 where id=?",
