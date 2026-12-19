@@ -31,6 +31,7 @@ type agent struct {
 	rate        int64
 	pause       bool
 	autoFill    bool
+	fillTries   int // remaining retries for details and covers after a sync
 	*connection
 	state       string
 	roms        *os.Root
@@ -142,6 +143,9 @@ func (a *agent) tick() error {
 		return nil
 	}
 	if h.Revision == 0 || h.Revision == h.Applied {
+		if a.fillTries > 0 {
+			a.fill()
+		}
 		return nil
 	}
 	var m manifest
@@ -165,20 +169,39 @@ func (a *agent) tick() error {
 		_ = report("failed", err.Error())
 		return err
 	}
-	if k, ok := a.adapter.(knulli); ok && a.autoFill {
-		// Details are extras: a failure here is logged, never a failed sync.
-		if n, err := a.fillMetadata(k); err != nil {
-			log.Print("Could not fill game details: ", err)
-		} else if n > 0 {
-			log.Printf("Filled missing details for %d games", n)
-		}
-		if n, err := a.fillArtwork(k); err != nil {
-			log.Print("Could not add covers: ", err)
-		} else if n > 0 {
-			log.Printf("Added covers for %d games", n)
-		}
+	if _, ok := a.adapter.(knulli); ok && a.autoFill {
+		a.fillTries = fillRetries
+		// The frontend rebuilds its game lists after answering the reload.
+		time.Sleep(settle)
+		a.fill()
 	}
 	return report("applied")
+}
+
+const fillRetries = 5
+
+var settle = 5 * time.Second
+
+// Details and covers are extras: a failure is logged, never a failed sync,
+// and retried on later polls.
+func (a *agent) fill() {
+	k := a.adapter.(knulli)
+	a.fillTries--
+	n, err := a.fillMetadata(k)
+	if err != nil {
+		log.Print("Could not fill game details: ", err)
+	} else if n > 0 {
+		log.Printf("Filled missing details for %d games", n)
+	}
+	n, artErr := a.fillArtwork(k)
+	if artErr != nil {
+		log.Print("Could not add covers: ", artErr)
+	} else if n > 0 {
+		log.Printf("Added covers for %d games", n)
+	}
+	if err == nil && artErr == nil {
+		a.fillTries = 0
+	}
 }
 
 // version is set at release build time with -ldflags.

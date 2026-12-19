@@ -158,7 +158,7 @@ The command checks the assigned game against its managed inventory and file hash
 
 The same command then adds an assigned cover (a fully decoded PNG up to 2 MiB) to games whose record has no image. EmulationStation saves an upload as `images/<file name>-image.png` in the system folder and replaces any file already there, even art another game or a scraper uses. So the agent skips a game when any `<file name>-image` file exists in that folder, or when `images` is not a plain folder. Each cover is read back byte for byte before counting it. Covers on hardware have not been tested yet.
 
-The installed KNULLI service runs the same fill with `-fill-after-sync` after each applied revision. A failed fill is logged and never fails the sync.
+The installed KNULLI service runs the same fill with `-fill-after-sync` after each applied revision. It first waits a few seconds, because EmulationStation rebuilds its game lists in the background after a reload. A failed fill is logged, never fails the sync, and is retried on up to four later polls.
 
 ### Compare assigned artwork with KNULLI
 

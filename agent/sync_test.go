@@ -306,10 +306,55 @@ func TestKnulliLateLaunch(t *testing.T) {
 	a.adapter = knulli{endpoint: es.URL}
 	for i, want := range []string{"deferred", "failed", "deferred", "failed", "applied"} {
 		// Each poll starts fresh like a separate -once invocation.
+		settle = 0
 		a = &agent{state: a.state, roms: a.roms, adapter: a.adapter, connection: a.connection, identity: a.identity, autoFill: true}
 		err := a.tick()
 		if (err != nil) != (want == "failed") || len(reports) != 2 || <-reports != "downloading" || <-reports != want || downloads.Load() != 1 || int(reloads.Load()) != min(i, 2) {
 			t.Fatalf("expected %s, err=%v downloads=%d reloads=%d", want, err, downloads.Load(), reloads.Load())
 		}
+	}
+}
+
+func TestFillRetriesUntilFrontendIsReady(t *testing.T) {
+	settle = 0
+	busy := true
+	a, _ := testAgent(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(manifest{Revision: 1})
+	})
+	es := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if busy {
+			w.WriteHeader(200)
+			return
+		}
+		w.WriteHeader(201)
+		fmt.Fprint(w, `{"msg":"NO GAME RUNNING"}`)
+	}))
+	defer es.Close()
+	inv, err := groups(manifest{Revision: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = save(filepath.Join(a.state, "inventory.json"), inv); err != nil {
+		t.Fatal(err)
+	}
+	a.adapter = knulli{endpoint: es.URL}
+	a.fillTries = fillRetries
+	a.fill()
+	if a.fillTries != fillRetries-1 {
+		t.Fatal("a failed fill should be retried", a.fillTries)
+	}
+	busy = false
+	a.fill()
+	if a.fillTries != 0 {
+		t.Fatal("a successful fill should stop retrying", a.fillTries)
+	}
+	busy = true
+	a.fillTries = fillRetries
+	for range fillRetries {
+		a.fill()
+	}
+	if a.fillTries != 0 {
+		t.Fatal("retries should run out", a.fillTries)
 	}
 }
