@@ -12,7 +12,8 @@ services:
       IMPORT_TOKEN_SHA256: "${IMPORT_TOKEN_SHA256:-}"
     volumes:
       - state:/data
-      - ${LIBRARY_PATH:-../library}:/library:ro
+      # Set LIBRARY_MODE=rw to let the inbox add games (decision 030).
+      - ${LIBRARY_PATH:-../library}:/library:${LIBRARY_MODE:-ro}
     restart: unless-stopped
 volumes:
   state:

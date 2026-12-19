@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Devices, type Device } from "./Devices";
+import { Inbox } from "./Inbox";
 import { Family, type FamilyData } from "./Family";
 import { Library, noFilters, type Filters, type LibraryData } from "./Library";
 import { Player } from "./Player";
@@ -56,6 +57,7 @@ async function api<T>(path: string, body?: unknown): Promise<T> {
 
 const views = [
   ["library", "Library"],
+  ["inbox", "Inbox"],
   ["requests", "Requests"],
   ["family", "Family"],
   ["devices", "Devices"],
@@ -282,6 +284,8 @@ function Admin() {
             family={family.data}
             onFamilyChange={reloadFamily}
           />
+        ) : view === "inbox" ? (
+          <Inbox api={api} />
         ) : view === "requests" ? (
           <Requests api={api} family={family.data} reload={reloadFamily} />
         ) : view === "family" ? (

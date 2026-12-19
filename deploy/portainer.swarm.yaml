@@ -12,7 +12,8 @@ services:
       DEVICE_URL: "${RETROHARBOR_DEVICE_URL:-}"
     volumes:
       - state:/data
-      - "${RETROHARBOR_LIBRARY_SOURCE:-preview-library}:/library:ro"
+      # Set RETROHARBOR_LIBRARY_MODE=rw to let the inbox add games (decision 030).
+      - "${RETROHARBOR_LIBRARY_SOURCE:-preview-library}:/library:${RETROHARBOR_LIBRARY_MODE:-ro}"
     deploy:
       replicas: 1
       placement:

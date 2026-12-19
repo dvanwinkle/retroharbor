@@ -14,3 +14,8 @@ def test_swarm_stack_keeps_handheld_setup_off_by_default():
 def test_swarm_stack_publishes_no_host_ports():
     # A LAN proxy owns host port 8443; a second publisher blocks the app task.
     assert "ports:" not in STACK.read_text()
+
+
+def test_swarm_stack_keeps_the_library_read_only_by_default():
+    # Only an explicit opt-in lets the inbox write to the owner's library.
+    assert ":/library:${RETROHARBOR_LIBRARY_MODE:-ro}" in STACK.read_text()

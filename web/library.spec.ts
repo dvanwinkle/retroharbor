@@ -290,3 +290,43 @@ test("review game details from IGDB", async ({ page }) => {
   await expect(page.getByText("Star (USA)")).toHaveCount(0);
   expect(chosen).toEqual([{ match: 2 }]);
 });
+
+test("upload games to the inbox and file them", async ({ page }) => {
+  // Playwright runs in Node, but the web build's types leave out its Buffer.
+  const bytes = (text: string) =>
+    (
+      globalThis as unknown as { Buffer: { from(s: string): never } }
+    ).Buffer.from(text);
+  await page.goto("http://127.0.0.1:8000");
+  await page.getByLabel("Username").fill("player");
+  await page.getByLabel("Password").fill("synthetic test password");
+  await page.getByText("Sign in", { exact: true }).click();
+  await page.getByRole("link", { name: /^Inbox/ }).click();
+  await page.locator('input[type="file"]').setInputFiles([
+    {
+      name: "Lantern.gb",
+      mimeType: "application/octet-stream",
+      buffer: bytes("synthetic lantern"),
+    },
+    {
+      name: "disc.iso",
+      mimeType: "application/octet-stream",
+      buffer: bytes("synthetic disc"),
+    },
+  ]);
+  await expect(page.getByText("Filed in gb/Lantern.gb")).toBeVisible();
+  await expect(page.getByText("In library")).toBeVisible({ timeout: 15000 });
+  await expect(
+    page.getByText("Choose which system this game is for."),
+  ).toBeVisible();
+  expect(
+    (await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id),
+  ).toEqual([]);
+  await page.getByLabel("System").selectOption("gb");
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(page.getByText("Filed in gb/disc.iso")).toBeVisible({
+    timeout: 15000,
+  });
+  await expect(page.getByText("Waiting for you")).toHaveCount(0);
+  await page.screenshot({ path: "test-results/inbox.png", fullPage: true });
+});

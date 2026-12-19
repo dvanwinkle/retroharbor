@@ -725,6 +725,16 @@ dialog.drawer {
   font-weight: 600;
 }
 
+/* Inbox */
+.inbox li {
+  flex-direction: column;
+  align-items: flex-start;
+}
+.inbox-steps {
+  margin: 0;
+  gap: 6px;
+}
+
 /* Devices and backups */
 .steps {
   list-style: none;
