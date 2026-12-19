@@ -281,8 +281,11 @@ class Choice(BaseModel):
     match: int | None = Field(default=None, gt=0)
 
 
+# One lookup at a time, whether started from Settings or by the inbox.
+busy = Lock()
+
+
 def register(admin: APIRouter, db: Engine) -> None:
-    busy = Lock()
     last: dict[str, str] = {"error": ""}
 
     def client() -> Client:

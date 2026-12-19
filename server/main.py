@@ -32,6 +32,7 @@ from . import (
     family,
     identity,
     igdb,
+    inbox,
     integrations,
     policy,
     provision,
@@ -122,6 +123,8 @@ def create() -> FastAPI:
             stop = Event()
             thread = Thread(target=worker, args=(db, root, mapping, stop), daemon=True)
             thread.start()
+            filing = Thread(target=box.worker, args=(stop,), daemon=True)
+            filing.start()
             listener = None
             try:
                 if device_port:
@@ -134,10 +137,13 @@ def create() -> FastAPI:
                     listener[0].should_exit = True
                     await listener[1]
                 stop.set()
+                box.wake.set()
                 thread.join()
+                filing.join()
                 db.dispose()
 
     state: dict[str, str] = {}
+    box = inbox.Inbox(db, root)
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None)
     api = APIRouter(prefix="/api/v1")
     hasher = PasswordHasher()
@@ -431,6 +437,7 @@ def create() -> FastAPI:
     assets.register(private, api, db, root)
     saves.register(private, api, db)
     igdb.register(private, db)
+    inbox.register(private, db, root, box)
     api.include_router(private)
     app.include_router(api)
     if Path("web/dist").is_dir():

@@ -1,0 +1,566 @@
+"""Check, file and match games dropped into roms/.retroharbor/inbox.
+
+RetroHarbor only ever creates new files in the library: it never overwrites,
+renames or deletes one that is already there. The only file it deletes is an
+inbox file, after its copy is verified or when the owner removes it.
+"""
+
+import hashlib
+import logging
+import os
+import re
+import secrets
+import stat
+import time
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from threading import Event, Lock
+from typing import Any, Literal
+
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, Field
+from sqlalchemy import Connection, Engine
+
+from . import igdb
+from .discs import DESCRIPTORS, TRACKS
+from .library import FORMATS
+
+log = logging.getLogger(__name__)
+
+SETTLE = 30  # seconds a file must sit unchanged, so a copy in progress is left alone
+UPLOAD_LIMIT = 4 << 30
+DAT_LIMIT = 128 << 20
+FOLDER = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
+
+# Folder names a system may use, most common first.
+GENESIS = ["genesis", "megadrive"]
+EXTENSIONS: dict[str, list[str]] = {
+    "nes": ["nes"],
+    "sfc": ["snes"],
+    "smc": ["snes"],
+    "gb": ["gb"],
+    "gbc": ["gbc"],
+    "gba": ["gba"],
+    "nds": ["nds"],
+    "n64": ["n64"],
+    "z64": ["n64"],
+    "v64": ["n64"],
+    "md": GENESIS,
+    "gen": GENESIS,
+    "gg": ["gamegear"],
+    "sms": ["sms", "mastersystem"],
+    "pce": ["pcengine"],
+}
+# Names in No-Intro and Redump DAT headers, for DATs not named after a folder.
+HEADERS: dict[str, list[str]] = {
+    "nintendo - nintendo entertainment system": ["nes"],
+    "nintendo - super nintendo entertainment system": ["snes"],
+    "nintendo - game boy": ["gb"],
+    "nintendo - game boy color": ["gbc"],
+    "nintendo - game boy advance": ["gba"],
+    "nintendo - nintendo ds": ["nds"],
+    "nintendo - nintendo 64": ["n64"],
+    "sega - mega drive - genesis": GENESIS,
+    "sega - game gear": ["gamegear"],
+    "sega - master system - mark iii": ["sms", "mastersystem"],
+    "nec - pc engine - turbografx-16": ["pcengine"],
+    "sony - playstation": ["psx"],
+    "sony - playstation portable": ["psp"],
+    "sega - dreamcast": ["dreamcast", "dc"],
+}
+
+
+def folders(root: Path) -> list[str]:
+    try:
+        return sorted(
+            e.name
+            for e in os.scandir(root)
+            if FOLDER.match(e.name) and e.is_dir(follow_symlinks=False)
+        )
+    except OSError:
+        return []
+
+
+def pick(options: list[str], existing: list[str]) -> str:
+    return next((o for o in options if o in existing), options[0])
+
+
+class Dats:
+    """Checksums of verified dumps from DAT files, rebuilt when the files change."""
+
+    def __init__(self) -> None:
+        self.stamp: tuple[Any, ...] = ()
+        self.roms: dict[str, tuple[str, str]] = {}
+        self.counts: dict[str, int] = {}
+
+    def load(self, root: Path) -> None:
+        base = root / ".retroharbor" / "dats"
+        try:
+            entries = sorted(
+                (e.name, e.stat(follow_symlinks=False))
+                for e in os.scandir(base)
+                if e.name.lower().endswith(".dat") and e.is_file(follow_symlinks=False)
+            )
+        except OSError:
+            entries = []
+        stamp = tuple((n, s.st_size, s.st_mtime_ns) for n, s in entries)
+        if stamp == self.stamp:
+            return
+        existing = folders(root)
+        self.roms, self.counts = {}, {}
+        for name, info in entries:
+            if info.st_size > DAT_LIMIT:
+                log.warning("Skipping DAT %s: larger than 128 MiB", name)
+                continue
+            try:
+                self.read(base / name, Path(name).stem.lower(), existing)
+            except OSError, ET.ParseError:
+                log.warning("Skipping unreadable DAT %s", name)
+        self.stamp = stamp
+
+    def read(self, path: Path, stem: str, existing: list[str]) -> None:
+        system = stem if FOLDER.match(stem) else ""
+        game = ""
+        for event, el in ET.iterparse(path, events=("start", "end")):
+            if event == "start" and el.tag in ("game", "machine"):
+                game = el.get("name", "")
+            elif event == "end" and el.tag == "name" and not system:
+                header = re.sub(r"\s*\(.*\)$", "", (el.text or "").strip()).lower()
+                if header in HEADERS:
+                    system = pick(HEADERS[header], existing)
+            elif event == "end" and el.tag == "rom" and system:
+                for key in ("sha1", "md5"):
+                    if value := (el.get(key) or "").lower():
+                        self.roms[value] = (system, el.get("name") or game)
+                self.counts[system] = self.counts.get(system, 0) + 1
+                el.clear()
+            elif event == "end" and el.tag in ("game", "machine"):
+                el.clear()
+
+
+def opendir(parent: int, name: str, create: bool = False) -> int:
+    if create:
+        try:
+            os.mkdir(name, 0o755, dir_fd=parent)
+        except FileExistsError:
+            pass
+    return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+
+
+def clean(name: str) -> str:
+    """A safe file name, or empty."""
+    name = name.strip()
+    if (
+        not name
+        or len(name.encode()) > 200
+        or name.startswith(".")
+        or "/" in name
+        or "\\" in name
+        or any(ord(ch) < 32 for ch in name)
+    ):
+        return ""
+    return name
+
+
+class Inbox:
+    def __init__(self, db: Engine, root: Path) -> None:
+        self.db, self.root = db, root
+        self.dats = Dats()
+        self.lock = Lock()
+        self.wake = Event()
+        self.uploaded: set[str] = set()
+        self.writable = False
+
+    def worker(self, stop: Event) -> None:
+        while not stop.is_set():
+            try:
+                self.process()
+            except Exception:
+                log.exception("Inbox check failed")
+            self.wake.wait(30)
+            self.wake.clear()
+
+    def open(self) -> tuple[int, int]:
+        root = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            meta = opendir(root, ".retroharbor", create=True)
+            try:
+                return root, opendir(meta, "inbox", create=True)
+            finally:
+                os.close(meta)
+        except OSError:
+            os.close(root)
+            raise
+
+    def process(self) -> None:
+        with self.lock:
+            try:
+                root, inbox = self.open()
+            except OSError:
+                self.writable = False
+                return
+            try:
+                self.writable = os.access(self.root, os.W_OK) and os.access(
+                    ".", os.W_OK, dir_fd=inbox
+                )
+                self.dats.load(self.root)
+                self.pass_(root, inbox)
+            finally:
+                os.close(inbox)
+                os.close(root)
+        self.lookup()
+
+    def pass_(self, root: int, inbox: int) -> None:
+        # Duplicates are found through the library index, so it must be current.
+        with self.db.begin() as c:
+            if c.exec_driver_sql(
+                "select 1 from jobs where state in ('queued','running')"
+            ).first():
+                return
+            if not c.exec_driver_sql(
+                "select 1 from jobs where state='complete'"
+            ).first():
+                c.exec_driver_sql("insert or ignore into jobs(state) values('queued')")
+                return
+        names = set()
+        for name in os.listdir(inbox):
+            if name.startswith("."):
+                continue
+            try:
+                info = os.stat(name, dir_fd=inbox, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            names.add(name)
+            stamp = f"{info.st_ino}/{info.st_size}/{info.st_mtime_ns}"
+            fresh = time.time() - info.st_mtime_ns / 1e9 < SETTLE
+            if fresh and name not in self.uploaded:
+                continue
+            with self.db.connect() as c:
+                row = c.exec_driver_sql(
+                    "select * from inbox where name=?", (name,)
+                ).first()
+            if row and row.stamp == stamp and row.state != "ready":
+                continue
+            choice, accept = (
+                (row.choice, row.accept) if row and row.stamp == stamp else ("", 0)
+            )
+            result = self.check(root, inbox, name, info.st_size, choice, accept)
+            self.uploaded.discard(name)
+            with self.db.begin() as c:
+                c.exec_driver_sql(
+                    """insert into inbox(name,stamp,size,sha,state,system,source,dump,target,detail,choice,accept)
+                    values(:name,:stamp,:size,:sha,:state,:system,:source,:dump,:target,:detail,:choice,:accept)
+                    on conflict(name) do update set stamp=:stamp,size=:size,sha=:sha,state=:state,system=:system,
+                    source=:source,dump=:dump,target=:target,detail=:detail,choice=:choice,accept=:accept,changed=unixepoch()""",
+                    dict(
+                        result,
+                        name=name,
+                        stamp=stamp,
+                        size=info.st_size,
+                        choice=choice,
+                        accept=accept,
+                    ),
+                )
+                if result["state"] == "filed":
+                    c.exec_driver_sql(
+                        "insert or ignore into jobs(state) values('queued')"
+                    )
+        with self.db.begin() as c:
+            # A file the owner moved away is forgotten; filed ones stay a week.
+            for row in c.exec_driver_sql("select id,name,state from inbox").all():
+                if row.state != "filed" and row.name not in names:
+                    c.exec_driver_sql("delete from inbox where id=?", (row.id,))
+            c.exec_driver_sql(
+                "delete from inbox where state='filed' and changed<unixepoch()-604800"
+            )
+
+    def check(
+        self, root: int, inbox: int, name: str, size: int, choice: str, accept: int
+    ) -> dict[str, str]:
+        out = dict(
+            sha="", state="held", system="", source="", dump="", target="", detail=""
+        )
+        suffix = Path(name).suffix.lower()
+        if suffix in DESCRIPTORS | TRACKS:
+            out["detail"] = (
+                "Games made of several files can’t come through the inbox yet. Move them into the library yourself."
+            )
+            return out
+        if suffix[1:] not in FORMATS:
+            return dict(
+                out, state="ignored", detail="Not a game file RetroHarbor can use."
+            )
+        sha256, sha1, md5 = hashlib.sha256(), hashlib.sha1(), hashlib.md5()
+        with os.fdopen(
+            os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=inbox), "rb"
+        ) as f:
+            while chunk := f.read(1 << 20):
+                for h in (sha256, sha1, md5):
+                    h.update(chunk)
+        out["sha"] = sha256.hexdigest()
+        existing = folders(self.root)
+        with self.db.connect() as c:
+            have = c.exec_driver_sql(
+                "select path from files where sha=? and present=1 limit 1",
+                (out["sha"],),
+            ).scalar()
+        if have:
+            return dict(
+                out, state="duplicate", detail=f"Already in your library as {have}."
+            )
+        known = self.dats.roms.get(sha1.hexdigest()) or self.dats.roms.get(
+            md5.hexdigest()
+        )
+        target = name
+        options = EXTENSIONS.get(suffix[1:], [])
+        if choice:
+            out["system"], out["source"] = choice, "chosen"
+        elif known:
+            out["system"], out["source"] = known[0], "checksum"
+        elif options:
+            out["system"], out["source"] = pick(options, existing), "extension"
+        if known:
+            out["dump"] = "good"
+            renamed = clean(Path(known[1]).name)
+            if renamed and Path(renamed).suffix.lower() == suffix:
+                target = renamed
+        elif out["system"] in self.dats.counts:
+            out["dump"] = "unknown"
+        else:
+            out["dump"] = "unchecked"
+        if not out["system"]:
+            out["detail"] = "Choose which system this game is for."
+            return out
+        if out["dump"] == "unknown" and not accept:
+            out["detail"] = (
+                "Not a known dump: it may be modified, a translation or a bad copy."
+            )
+            return out
+        if copy := self.present(root, out["system"], size, out["sha"]):
+            return dict(
+                out, state="duplicate", detail=f"Already in your library as {copy}."
+            )
+        out["target"] = f"{out['system']}/{target}"
+        try:
+            self.file(root, inbox, name, out["system"], target, out["sha"])
+        except FileExistsError:
+            return dict(
+                out,
+                target="",
+                detail=f"Your library already has a different file named {out['system']}/{target}.",
+            )
+        except ValueError:
+            return dict(
+                out,
+                target="",
+                state="ready",
+                detail="The file changed while it was being filed. It will be checked again.",
+            )
+        return dict(out, state="filed")
+
+    def present(self, root: int, system: str, size: int, sha: str) -> str:
+        """A same-content file added to the system folder since the last scan."""
+        try:
+            folder = opendir(root, system)
+        except OSError:
+            return ""
+        try:
+            for name in os.listdir(folder):
+                try:
+                    info = os.stat(name, dir_fd=folder, follow_symlinks=False)
+                    if not stat.S_ISREG(info.st_mode) or info.st_size != size:
+                        continue
+                    h = hashlib.sha256()
+                    flags = os.O_RDONLY | os.O_NOFOLLOW
+                    with os.fdopen(os.open(name, flags, dir_fd=folder), "rb") as f:
+                        while chunk := f.read(1 << 20):
+                            h.update(chunk)
+                except OSError:
+                    continue
+                if h.hexdigest() == sha:
+                    return f"{system}/{name}"
+            return ""
+        finally:
+            os.close(folder)
+
+    def file(
+        self, root: int, inbox: int, name: str, system: str, target: str, sha: str
+    ) -> None:
+        folder = opendir(root, system, create=True)
+        try:
+            out = os.open(
+                target,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                0o644,
+                dir_fd=folder,
+            )
+            h = hashlib.sha256()
+            try:
+                with os.fdopen(
+                    os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=inbox), "rb"
+                ) as src:
+                    with os.fdopen(out, "wb") as dst:
+                        while chunk := src.read(1 << 20):
+                            h.update(chunk)
+                            dst.write(chunk)
+                        dst.flush()
+                        os.fsync(dst.fileno())
+                if h.hexdigest() != sha:
+                    raise ValueError
+            except BaseException:
+                os.unlink(target, dir_fd=folder)  # only ever the file created above
+                raise
+            os.unlink(name, dir_fd=inbox)
+        finally:
+            os.close(folder)
+
+    def lookup(self) -> None:
+        """Fetch IGDB details for filed games once the scan has added them."""
+        with self.db.connect() as c:
+            waiting = c.exec_driver_sql(
+                """select 1 from inbox i join files f on f.sha=i.sha and f.present=1
+                where i.state='filed' and f.game is not null and not exists(select 1 from igdb g where g.game=f.game)
+                and not exists(select 1 from media m where m.game=f.game and m.kind='json' and m.name not like 'igdb.%')
+                and not exists(select 1 from jobs where state in ('queued','running')) limit 1"""
+            ).first()
+            found = igdb.credentials(c) if waiting else None
+        if not found or not igdb.busy.acquire(blocking=False):
+            return
+        try:
+            igdb.match(self.db, igdb.Client(*found))
+        except Exception:
+            log.exception("IGDB lookup for inbox games failed")
+        finally:
+            igdb.busy.release()
+
+
+def items(c: Connection) -> list[dict[str, Any]]:
+    rows = c.exec_driver_sql(
+        """select i.*,f.game,g.title,(select state from igdb where game=f.game) igdb,
+        exists(select 1 from media m where m.game=f.game and m.kind='json' and m.name not like 'igdb.%') sidecar
+        from inbox i left join files f on f.sha=i.sha and f.present=1 and i.state='filed'
+        left join games g on g.id=f.game group by i.id order by i.changed desc,i.id desc limit 200"""
+    ).all()
+    return [
+        {
+            "id": r.id,
+            "name": r.name,
+            "size": r.size,
+            "state": r.state,
+            "system": r.system,
+            "source": r.source,
+            "dump": r.dump,
+            "target": r.target,
+            "detail": r.detail,
+            "game": r.game,
+            "title": r.title,
+            "details": "sidecar" if r.sidecar else (r.igdb or ""),
+            "changed": r.changed,
+        }
+        for r in rows
+    ]
+
+
+class Decision(BaseModel):
+    action: Literal["add", "remove"]
+    system: str | None = Field(default=None, pattern=FOLDER.pattern)
+
+
+def register(admin: APIRouter, db: Engine, root: Path, box: Inbox) -> None:
+    @admin.get("/inbox")
+    def status() -> dict[str, Any]:
+        with db.connect() as c:
+            listed = items(c)
+            configured = igdb.credentials(c) is not None
+        return {
+            "writable": box.writable,
+            "igdb": configured,
+            "folders": folders(root),
+            "dats": [
+                {"system": k, "games": v} for k, v in sorted(box.dats.counts.items())
+            ],
+            "items": listed,
+        }
+
+    @admin.post("/inbox/check")
+    def check() -> dict[str, Any]:
+        box.process()
+        return status()
+
+    @admin.post("/inbox/upload", status_code=201)
+    async def upload(req: Request, name: str) -> dict[str, str]:
+        final = clean(name)
+        if not final:
+            raise HTTPException(400, "Use a plain file name.")
+        if not box.writable:
+            raise HTTPException(409, "The library is read-only.")
+        base = root / ".retroharbor" / "inbox"
+        temp = f".upload-{secrets.token_hex(8)}"
+        fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            written = 0
+            with os.fdopen(
+                os.open(
+                    temp,
+                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                    0o644,
+                    dir_fd=fd,
+                ),
+                "wb",
+            ) as out:
+                try:
+                    async for chunk in req.stream():
+                        written += len(chunk)
+                        if written > UPLOAD_LIMIT:
+                            raise HTTPException(
+                                413, "Files over 4 GB can’t be uploaded."
+                            )
+                        out.write(chunk)
+                except BaseException:
+                    os.unlink(temp, dir_fd=fd)
+                    raise
+            try:
+                os.stat(final, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                os.rename(temp, final, src_dir_fd=fd, dst_dir_fd=fd)
+            else:
+                os.unlink(temp, dir_fd=fd)
+                raise HTTPException(409, "The inbox already has a file with that name.")
+        finally:
+            os.close(fd)
+        box.uploaded.add(final)
+        box.wake.set()
+        return {"name": final}
+
+    @admin.post("/inbox/{key}")
+    def decide(key: int, form: Decision) -> dict[str, bool]:
+        with box.lock, db.begin() as c:
+            row = c.exec_driver_sql("select * from inbox where id=?", (key,)).first()
+            if not row or row.state == "filed":
+                raise HTTPException(404, "That file is no longer waiting.")
+            if form.action == "remove":
+                fd = os.open(
+                    root / ".retroharbor" / "inbox",
+                    os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                )
+                try:
+                    info = os.stat(row.name, dir_fd=fd, follow_symlinks=False)
+                    if f"{info.st_ino}/{info.st_size}/{info.st_mtime_ns}" != row.stamp:
+                        raise HTTPException(
+                            409, "The file changed. Check the inbox again."
+                        )
+                    os.unlink(row.name, dir_fd=fd)
+                except FileNotFoundError:
+                    pass
+                finally:
+                    os.close(fd)
+                c.exec_driver_sql("delete from inbox where id=?", (key,))
+            else:
+                c.exec_driver_sql(
+                    "update inbox set state='ready',choice=coalesce(?,choice),accept=1 where id=?",
+                    (form.system, key),
+                )
+        box.wake.set()
+        return {"ok": True}
