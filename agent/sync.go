@@ -84,9 +84,75 @@ func knulliFolder(system string) string {
 // the agent manages a KNULLI handheld.
 func (a *agent) bundles(m manifest) (inventory, error) {
 	if _, native := a.adapter.(knulli); native {
-		return groupInto(m, knulliFolder)
+		result, err := groupInto(m, knulliFolder)
+		if err == nil {
+			a.skipPresent(result)
+		}
+		return result, err
 	}
 	return groups(m)
+}
+
+const presentScanLimit = 20000
+
+// skipPresent drops single-file games whose exact file the owner already
+// keeps in that system folder. The owner's copy is used and never touched;
+// a managed duplicate is then removed like any game leaving the collection.
+func (a *agent) skipPresent(inv inventory) {
+	bySystem := map[string]map[int64][]string{}
+	for key, b := range inv {
+		if len(b.Files) != 1 {
+			continue
+		}
+		sys := path.Dir(b.Target)
+		if bySystem[sys] == nil {
+			bySystem[sys] = map[int64][]string{}
+		}
+		for _, f := range b.Files {
+			bySystem[sys][f.Size] = append(bySystem[sys][f.Size], key)
+		}
+	}
+	for sys, sizes := range bySystem {
+		root, err := a.roms.OpenRoot(sys)
+		if err != nil {
+			continue
+		}
+		seen := 0
+		fs.WalkDir(root.FS(), ".", func(name string, d fs.DirEntry, err error) error {
+			if seen++; err != nil || seen > presentScanLimit {
+				return fs.SkipAll
+			}
+			if d.IsDir() {
+				if name != "." && (strings.HasPrefix(d.Name(), ".") || strings.HasPrefix(d.Name(), "RetroHarbor-") || strings.Count(name, "/") >= 2) {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			info, err := d.Info()
+			if err != nil || !d.Type().IsRegular() || len(sizes[info.Size()]) == 0 {
+				return nil
+			}
+			file, err := root.Open(name)
+			if err != nil {
+				return nil
+			}
+			defer file.Close()
+			h := sha256.New()
+			if _, err = io.Copy(h, file); err != nil {
+				return nil
+			}
+			sum := hex.EncodeToString(h.Sum(nil))
+			for _, key := range sizes[info.Size()] {
+				for _, f := range inv[key].Files {
+					if f.SHA == sum {
+						delete(inv, key)
+					}
+				}
+			}
+			return nil
+		})
+		root.Close()
+	}
 }
 
 func groups(m manifest) (inventory, error) {
