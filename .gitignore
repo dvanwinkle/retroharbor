@@ -10,3 +10,4 @@ playwright-report/
 data/
 library/
 .DS_Store
+/agent/agent
