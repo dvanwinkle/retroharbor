@@ -209,3 +209,22 @@ def test_decisions_on_fresh_uploads_apply_at_once(box, monkeypatch):
         db = sqlite3.connect(box.parents[2] / "data" / "app.db")
         events = [r[0] for r in db.execute("select event from audit")]
         assert "inbox filed gb/disc.iso" in events
+
+
+def test_new_folders_and_games_share_the_library_access(tmp_path):
+    tmp_path.chmod(0o777)
+    old = tmp_path / ".retroharbor"
+    old.mkdir(mode=0o755)  # made by an earlier version
+    old.chmod(0o755)
+    box = inbox.Inbox(None, tmp_path)  # type: ignore[arg-type]
+    root, fd = box.open()
+    try:
+        (tmp_path / ".retroharbor" / "inbox" / "Sun.gb").write_bytes(b"sun")
+        sha = hashlib.sha256(b"sun").hexdigest()
+        box.file(root, fd, "Sun.gb", "gb", "Sun.gb", sha)
+    finally:
+        os.close(fd)
+        os.close(root)
+    perms = lambda p: (tmp_path / p).stat().st_mode & 0o777  # noqa: E731
+    assert perms(".retroharbor") == perms(".retroharbor/inbox") == 0o777
+    assert perms("gb") == 0o777 and perms("gb/Sun.gb") == 0o666

@@ -141,10 +141,28 @@ class Dats:
 def opendir(parent: int, name: str, create: bool = False) -> int:
     if create:
         try:
-            os.mkdir(name, 0o755, dir_fd=parent)
+            os.mkdir(name, 0o700, dir_fd=parent)
         except FileExistsError:
             pass
+        # Share the parent's access, so people who can add games to the library
+        # can also use the folders RetroHarbor makes in it. Folders made by
+        # earlier versions are widened too; others' folders are left alone.
+        info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+        want = stat.S_IMODE(info.st_mode) | mode(parent)
+        if (
+            stat.S_ISDIR(info.st_mode)
+            and info.st_uid == os.geteuid()
+            and want != stat.S_IMODE(info.st_mode)
+        ):
+            os.chmod(name, want, dir_fd=parent, follow_symlinks=False)
     return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+
+
+def mode(folder: int, file: bool = False) -> int:
+    """Permissions for something new in a folder: the folder's own, without
+    execute bits for files."""
+    bits = stat.S_IMODE(os.fstat(folder).st_mode) & 0o777
+    return bits & 0o666 if file else bits
 
 
 def clean(name: str) -> str:
@@ -404,9 +422,10 @@ class Inbox:
             out = os.open(
                 target,
                 os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                0o644,
+                0o600,
                 dir_fd=folder,
             )
+            os.fchmod(out, mode(folder, file=True))
             h = hashlib.sha256()
             try:
                 with os.fdopen(
@@ -512,15 +531,14 @@ def register(admin: APIRouter, db: Engine, root: Path, box: Inbox) -> None:
         fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             written = 0
-            with os.fdopen(
-                os.open(
-                    temp,
-                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                    0o644,
-                    dir_fd=fd,
-                ),
-                "wb",
-            ) as out:
+            tfd = os.open(
+                temp,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                0o600,
+                dir_fd=fd,
+            )
+            os.fchmod(tfd, mode(fd, file=True))
+            with os.fdopen(tfd, "wb") as out:
                 try:
                     async for chunk in req.stream():
                         written += len(chunk)
