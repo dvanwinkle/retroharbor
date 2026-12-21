@@ -4,4 +4,4 @@ asyncssh==2.24.2
 cryptography==51.0.1
 fastapi==0.168.0
 SQLAlchemy==2.1.10
-uvicorn==0.56.0
+uvicorn==0.58.0
