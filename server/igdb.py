@@ -78,15 +78,17 @@ def clean(title: str) -> str:
     return re.sub(r"\s+", " ", title.replace("_", " ")).strip()
 
 
-def same(a: str, b: str) -> bool:
-    def norm(s: str) -> str:
-        s = unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode()
-        s = s.lower().replace("&", "and")
-        # "Legend of Zelda, The - A Link..." files as "The Legend of Zelda..."
-        s = re.sub(r"^the |, the(?= - |:|$)", "", s)
-        return re.sub(r"[^a-z0-9+]", "", s)
+def normal(title: str) -> str:
+    """A title reduced to what must agree for two names to be the same game."""
+    s = unicodedata.normalize("NFKD", title).encode("ascii", "ignore").decode()
+    s = s.lower().replace("&", "and")
+    # "Legend of Zelda, The - A Link..." files as "The Legend of Zelda..."
+    s = re.sub(r"^the |, the(?= - |:|$)", "", s)
+    return re.sub(r"[^a-z0-9+]", "", s)
 
-    return norm(a) == norm(b)
+
+def same(a: str, b: str) -> bool:
+    return normal(a) == normal(b)
 
 
 class Client:

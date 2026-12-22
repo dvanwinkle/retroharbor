@@ -1,0 +1,263 @@
+import { useEffect, useState } from "react";
+import { Cover, Modal, Pill, Skeleton, type Api } from "./ui";
+
+type Game = {
+  id: number;
+  name: string;
+  summary: string;
+  year: number | null;
+  genres: string[];
+  developer: string;
+  systems: string[];
+  cover: string | null;
+  owned: string[];
+};
+type Systems = {
+  configured: boolean;
+  systems: { folder: string; name: string }[];
+};
+type Results = { games: Game[]; more: boolean };
+type Filters = { q: string; system: string; sort: string; page: number };
+
+function Art({ game }: { game: Game }) {
+  const [failed, setFailed] = useState(false);
+  return game.cover && !failed ? (
+    <img
+      className="art"
+      loading="lazy"
+      alt=""
+      src={"/api/v1/find/cover/" + game.cover}
+      onError={() => setFailed(true)}
+    />
+  ) : (
+    <Cover id={String(game.id)} />
+  );
+}
+
+export function Find({ api }: { api: Api }) {
+  const [systems, setSystems] = useState<Systems>();
+  const [filters, setFilters] = useState<Filters>({
+    q: "",
+    system: "",
+    sort: "name",
+    page: 0,
+  });
+  const [results, setResults] = useState<Results>();
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  const [detail, setDetail] = useState<Game>();
+  const set = (patch: Partial<Filters>) =>
+    setFilters((f) => ({ ...f, page: 0, ...patch }));
+  const ready = !!systems?.systems.length;
+
+  useEffect(() => {
+    let active = true;
+    setError("");
+    api<Systems>("find/systems")
+      .then((s) => active && setSystems(s))
+      .catch((e) => active && setError(e.message));
+    return () => {
+      active = false;
+    };
+  }, [attempt]);
+  useEffect(() => {
+    if (!ready) return;
+    let active = true;
+    setLoading(true);
+    const params = new URLSearchParams({
+      ...filters,
+      page: String(filters.page),
+    });
+    const timer = setTimeout(
+      () =>
+        void api<Results>("find?" + params)
+          .then((next) => {
+            if (!active) return;
+            setResults(next);
+            setError("");
+          })
+          .catch((e) => active && setError(e.message))
+          .finally(() => active && setLoading(false)),
+      350,
+    );
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [filters, ready, attempt]);
+
+  function turn(page: number) {
+    set({ page });
+    scrollTo({ top: 0 });
+  }
+
+  return (
+    <>
+      <section className="head">
+        <div>
+          <h1>Find games</h1>
+          <p>Browse games released for your systems, from IGDB.</p>
+        </div>
+      </section>
+      {error && (
+        <p role="alert" className="alert">
+          {error}
+          <button
+            type="button"
+            className="quiet"
+            onClick={() => setAttempt((n) => n + 1)}
+          >
+            Retry
+          </button>
+        </p>
+      )}
+      {!systems ? (
+        !error && <Skeleton count={6} />
+      ) : !systems.configured ? (
+        <section className="empty">
+          <h2>Connect IGDB first</h2>
+          <p>
+            Add your IGDB credentials in <a href="#settings">Settings</a> to
+            browse games.
+          </p>
+        </section>
+      ) : !ready ? (
+        <section className="empty">
+          <h2>No systems to browse yet</h2>
+          <p>
+            Add a folder for a system to your library, such as <code>snes</code>
+            . IGDB recognizes none of the current ones.
+          </p>
+        </section>
+      ) : (
+        <>
+          <section className="toolbar find" aria-label="Search and filters">
+            <input
+              type="search"
+              maxLength={120}
+              placeholder="Search IGDB"
+              aria-label="Search IGDB"
+              value={filters.q}
+              onChange={(e) => set({ q: e.target.value })}
+            />
+            <select
+              aria-label="System"
+              value={filters.system}
+              onChange={(e) => set({ system: e.target.value })}
+            >
+              <option value="">All my systems</option>
+              {systems.systems.map((s) => (
+                <option key={s.folder} value={s.folder}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Sort"
+              value={filters.q.trim() ? "match" : filters.sort}
+              disabled={!!filters.q.trim()}
+              onChange={(e) => set({ sort: e.target.value })}
+            >
+              {filters.q.trim() && <option value="match">Best match</option>}
+              <option value="name">Name</option>
+              <option value="popular">Most rated</option>
+              <option value="newest">Newest release</option>
+            </select>
+          </section>
+          {!results ? (
+            !error && <Skeleton count={6} />
+          ) : results.games.length ? (
+            <ul className="grid" aria-label="Games on IGDB" aria-busy={loading}>
+              {results.games.map((g) => (
+                <li key={g.id} className="card">
+                  <button
+                    type="button"
+                    className="open"
+                    title={g.name}
+                    onClick={() => setDetail(g)}
+                  >
+                    <span className="frame">
+                      <Art game={g} />
+                    </span>
+                    <b>{g.name}</b>
+                    <small>
+                      {[g.systems.join(", "), g.year]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </small>
+                  </button>
+                  {g.owned.length > 0 && (
+                    <span className="row">
+                      <Pill tone="good">In library</Pill>
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <section className="empty">
+              <h2>No games found</h2>
+              <p>Try another title or system.</p>
+            </section>
+          )}
+          {results && (filters.page > 0 || results.more) && (
+            <nav className="pager" aria-label="Result pages">
+              <span>Page {filters.page + 1}</span>
+              <div>
+                <button
+                  type="button"
+                  className="quiet"
+                  aria-label="Previous page"
+                  disabled={loading || !filters.page}
+                  onClick={() => turn(filters.page - 1)}
+                >
+                  ‹
+                </button>
+                <button
+                  type="button"
+                  className="quiet"
+                  aria-label="Next page"
+                  disabled={loading || !results.more}
+                  onClick={() => turn(filters.page + 1)}
+                >
+                  ›
+                </button>
+              </div>
+            </nav>
+          )}
+        </>
+      )}
+      {detail && (
+        <Modal
+          title={detail.name}
+          className="drawer"
+          onClose={() => setDetail(undefined)}
+        >
+          <Art game={detail} />
+          {detail.owned.length > 0 && (
+            <Pill tone="good">In library: {detail.owned.join(", ")}</Pill>
+          )}
+          <dl className="facts">
+            {(
+              [
+                ["Systems", detail.systems.join(", ")],
+                ["Released", detail.year],
+                ["Genre", detail.genres.join(", ")],
+                ["Developer", detail.developer],
+              ] as const
+            )
+              .filter(([, value]) => value)
+              .map(([label, value]) => (
+                <div key={label}>
+                  <dt>{label}</dt>
+                  <dd>{value}</dd>
+                </div>
+              ))}
+          </dl>
+          <p>{detail.summary || "IGDB has no description for this game."}</p>
+        </Modal>
+      )}
+    </>
+  );
+}

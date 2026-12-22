@@ -30,6 +30,7 @@ from . import (
     device_listener,
     devices,
     family,
+    find,
     identity,
     igdb,
     inbox,
@@ -437,6 +438,7 @@ def create() -> FastAPI:
     assets.register(private, api, db, root)
     saves.register(private, api, db)
     igdb.register(private, db)
+    find.register(private, db, root)
     inbox.register(private, db, root, box)
     api.include_router(private)
     app.include_router(api)

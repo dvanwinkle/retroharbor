@@ -291,6 +291,77 @@ test("review game details from IGDB", async ({ page }) => {
   expect(chosen).toEqual([{ match: 2 }]);
 });
 
+test("browse IGDB for games and see which are in the library", async ({
+  page,
+}) => {
+  const game = (id: number, name: string, owned: string[]) => ({
+    id,
+    name,
+    summary: "A synthetic test game.",
+    year: 1990,
+    genres: ["Puzzle"],
+    developer: "Tide Works",
+    systems: ["Game Boy"],
+    cover: null,
+    owned,
+  });
+  const asked: string[] = [];
+  await page.route("**/api/v1/find/systems", (route) =>
+    route.fulfill({
+      json: {
+        configured: true,
+        systems: [
+          { folder: "gb", name: "Game Boy" },
+          { folder: "snes", name: "Super Nintendo" },
+        ],
+      },
+    }),
+  );
+  await page.route("**/api/v1/find?*", (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    asked.push(["q", "system", "page"].map((k) => query.get(k)).join("/"));
+    return route.fulfill({
+      json: query.get("q")
+        ? { games: [game(2, "Star Quest", [])], more: false }
+        : {
+            games: [game(1, "Moon", ["Game Boy"]), game(3, "Fog", [])],
+            more: query.get("page") === "0",
+          },
+    });
+  });
+  await page.goto("http://127.0.0.1:8000");
+  await page.getByLabel("Username").fill("player");
+  await page.getByLabel("Password").fill("synthetic test password");
+  await page.getByText("Sign in", { exact: true }).click();
+  await page.getByRole("link", { name: /^Find games/ }).click();
+  await expect(page.locator(".card")).toHaveCount(2);
+  await expect(page.getByText("In library")).toHaveCount(1);
+  const clean = async () => {
+    expect(
+      (await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id),
+    ).toEqual([]);
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    ).toBe(true);
+  };
+  await clean();
+  await page.screenshot({ path: "test-results/find.png" });
+  await page.getByRole("button", { name: "Next page" }).click();
+  await expect(page.getByText("Page 2")).toBeVisible();
+  await expect.poll(() => asked).toContain("//1");
+  await page.getByLabel("System").selectOption("snes");
+  await page.getByLabel("Search IGDB").fill("star");
+  await page.getByRole("button", { name: "Star Quest" }).click();
+  await expect(page.getByText("A synthetic test game.")).toBeVisible();
+  expect(asked.at(-1)).toBe("star/snes/0");
+  await clean();
+  await page.getByRole("button", { name: "Close" }).click();
+  await page.setViewportSize({ width: 375, height: 812 });
+  await clean();
+});
+
 test("upload games to the inbox and file them", async ({ page }) => {
   // Playwright runs in Node, but the web build's types leave out its Buffer.
   const bytes = (text: string) =>
