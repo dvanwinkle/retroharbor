@@ -308,7 +308,7 @@ def create() -> FastAPI:
                     row = account
                 try:
                     hasher.verify(row.password, form.password)
-                    if row.name != form.name:
+                    if row.name.casefold() != form.name.casefold():
                         raise VerifyMismatchError
                 except VerifyMismatchError:
                     c.exec_driver_sql("insert into audit(event) values('denied')")

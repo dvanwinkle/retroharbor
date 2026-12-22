@@ -60,6 +60,27 @@ def test_access(folder):
         assert c.post("/api/v1/auth/login", json=AUTH).status_code == 429
 
 
+def test_usernames_ignore_case(folder):
+    with client() as c:
+        c.post("/api/v1/auth/setup", json=AUTH)
+        child = {"name": "Junior", "password": "synthetic child pass", "role": "child"}
+        assert c.post("/api/v1/people", json=child).is_success
+        for name in ("JUNIOR", "Player"):
+            taken = c.post("/api/v1/people", json={**child, "name": name})
+            assert taken.status_code == 409, name
+
+        def login(name, password):
+            c.cookies.clear()
+            form = {"name": name, "password": password}
+            c.post("/api/v1/auth/login", json=form)
+            return c.get("/api/v1/session").json()["role"]
+
+        assert login("PLAYER", AUTH["password"]) == "admin"
+        assert login("jUNIOR", child["password"]) == "child"
+        assert login("Player", AUTH["password"].upper()) is None
+        assert login("junior", AUTH["password"]) is None
+
+
 def test_library(folder):
     rom = folder / "Moon.gb"
     rom.write_bytes(b"synthetic")
