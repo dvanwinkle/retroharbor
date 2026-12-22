@@ -1,3 +1,4 @@
+import hashlib
 import sqlite3
 
 import pytest
@@ -142,3 +143,38 @@ def test_waits_for_details_and_reports_refusals(gb, monkeypatch):
         choose()
         [want] = c.get("/api/v1/wants").json()["items"]
         assert (want["state"], want["detail"]) == ("sent", "")
+
+
+def test_a_token_reads_only_the_want_list(gb, monkeypatch):
+    fake(monkeypatch, row(7, "Moon"))
+    url = "/api/v1/integrations/wants"
+    token = "w" * 48
+    auth = {"Authorization": "Bearer " + token}
+    with client() as c:
+        setup(c)
+        c.post("/api/v1/wants", json={"id": 7})
+        assert c.get(url, headers=auth).status_code == 404, "off by default"
+    origin = "https://games.example.org"
+    monkeypatch.setenv("PUBLIC_URL", origin)
+    monkeypatch.setenv("WANTS_TOKEN_SHA256", hashlib.sha256(token.encode()).hexdigest())
+    with client(origin) as c:
+        assert c.get(url).status_code == 401
+        wrong = {"Authorization": "Bearer " + "x" * 48}
+        assert c.get(url, headers=wrong).status_code == 401
+        moon = {
+            "id": 7,
+            "name": "Moon",
+            "year": None,
+            "systems": ["Game Boy"],
+            "state": "waiting",
+        }
+        assert c.get(url, headers=auth).json() == [moon]
+        assert c.get(url + "?state=waiting", headers=auth).json() == [moon]
+        assert c.get(url + "?state=sent", headers=auth).json() == []
+        assert c.get(url + "?state=other", headers=auth).status_code == 422
+        for path in ("wants", "library", "integrations/events"):
+            reply = c.get("/api/v1/" + path, headers=auth)
+            assert reply.status_code in (401, 404), path
+        assert (
+            c.post("/api/v1/wants/7/remove", json={}, headers=auth).status_code == 401
+        )

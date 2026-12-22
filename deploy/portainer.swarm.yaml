@@ -10,6 +10,8 @@ services:
       # RETROHARBOR_DEVICE_URL names the address handhelds use (decision 028).
       DEVICE_PORT: "${RETROHARBOR_DEVICE_PORT:-}"
       DEVICE_URL: "${RETROHARBOR_DEVICE_URL:-}"
+      # The SHA-256 of a token that may read the want list (docs/INTEGRATIONS.md).
+      WANTS_TOKEN_SHA256: "${RETROHARBOR_WANTS_TOKEN_SHA256:-}"
     volumes:
       - state:/data
       # Set RETROHARBOR_LIBRARY_MODE=rw to let the inbox add games (decision 030).

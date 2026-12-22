@@ -57,6 +57,27 @@ def arrived(owned: Owned, want: Any) -> Any:
     return found[0] if found else None
 
 
+def listing(c: Connection) -> list[dict[str, Any]]:
+    owned = Owned(c)
+    items = []
+    for want in c.exec_driver_sql("select * from wants order by at desc,id"):
+        game = arrived(owned, want)
+        items.append(
+            {
+                "id": want.id,
+                "name": want.name,
+                "year": want.year,
+                "cover": want.cover,
+                "systems": json.loads(want.systems),
+                "collection": want.collection,
+                "state": "sent" if want.sent else "arrived" if game else "waiting",
+                "file": Path(game.path).name if game else "",
+                "detail": want.detail,
+            }
+        )
+    return items
+
+
 def deliver(db: Engine) -> None:
     """Add arrived games to the collections the owner chose for them."""
     with db.connect() as c:
@@ -119,27 +140,7 @@ def register(admin: APIRouter, db: Engine) -> None:
     @admin.get("/wants")
     def wants() -> dict[str, Any]:
         with db.connect() as c:
-            owned = Owned(c)
-            items = []
-            for want in c.exec_driver_sql("select * from wants order by at desc,id"):
-                game = arrived(owned, want)
-                items.append(
-                    {
-                        "id": want.id,
-                        "name": want.name,
-                        "year": want.year,
-                        "cover": want.cover,
-                        "systems": json.loads(want.systems),
-                        "collection": want.collection,
-                        "state": "sent"
-                        if want.sent
-                        else "arrived"
-                        if game
-                        else "waiting",
-                        "file": Path(game.path).name if game else "",
-                        "detail": want.detail,
-                    }
-                )
+            items = listing(c)
             users: dict[int, list[str]] = {}
             for row in c.exec_driver_sql(
                 "select collection,name from devices where collection is not null and state='approved' order by name"

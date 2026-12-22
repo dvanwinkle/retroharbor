@@ -153,3 +153,5 @@ The owner wants to pick games in Find games and have them reach a handheld once 
 By default an arrived game only stays in the library. The owner can choose a collection for it, and the server then adds the game and resyncs handhelds using that collection in one transaction, through the same checks as a manual edit. A refusal, such as a family rule, changes nothing, is shown on the list and is tried again. Each want is delivered once and audited, so a game the owner later takes out of the collection is not put back. A game the inbox just filed waits up to ten minutes for IGDB details so that a handheld receives them in the same sync.
 
 The list never looks for or downloads files. The owner supplies them, in line with decision 030. Players asking for games is left for later.
+
+A separate opt-in token can read the list, so a phone app can show it without an administrator session. It follows the existing integration keys: one capability, only its hash in the server's settings, and off by default.
