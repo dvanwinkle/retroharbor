@@ -3,18 +3,15 @@
 import hashlib
 import os
 import secrets
-from typing import Any, Literal
+from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from sqlalchemy import Engine
-
-from .wants import listing
 
 
 def register(api: APIRouter, db: Engine, public: str) -> None:
     events = os.getenv("EVENT_TOKEN_SHA256", "")
     importer = os.getenv("IMPORT_TOKEN_SHA256", "")
-    wanted = os.getenv("WANTS_TOKEN_SHA256", "")
 
     def check(req: Request, expected: str) -> None:
         if not public or not expected:
@@ -41,19 +38,6 @@ def register(api: APIRouter, db: Engine, public: str) -> None:
                 for r in c.exec_driver_sql(
                     "select * from events where id>? order by id limit 100", (after,)
                 )
-            ]
-
-    @api.get("/integrations/wants")
-    def wants(
-        req: Request, state: Literal["", "waiting", "arrived", "sent"] = ""
-    ) -> list[dict[str, Any]]:
-        """The want list, without file names, collections or handhelds."""
-        check(req, wanted)
-        with db.connect() as c:
-            return [
-                {k: w[k] for k in ("id", "name", "year", "systems", "state")}
-                for w in listing(c)
-                if state in ("", w["state"])
             ]
 
     @api.get("/integrations/waiting")

@@ -39,6 +39,7 @@ from . import (
     provision,
     saves,
     signatures,
+    tokens,
     wants,
 )
 from .library import recover, worker
@@ -165,6 +166,9 @@ def create() -> FastAPI:
             return row[0], row[1]
 
     def admin(req: Request) -> None:
+        if tokens.presented(req):
+            tokens.authorize(db, req)
+            return
         if principal(req)[0] is not None:
             raise HTTPException(403, "Administrator required")
 
@@ -229,6 +233,9 @@ def create() -> FastAPI:
                         and "origin" not in req.headers
                         and "cookie" not in req.headers
                     )
+                    # A page on another site cannot send this header, and a token
+                    # never uses the session. Apps may carry a proxy's cookies.
+                    and not (tokens.presented(req) and "origin" not in req.headers)
                     and (
                         req.headers.get("origin") not in origins
                         or req.headers.get("x-requested-with") != "web"
@@ -418,6 +425,7 @@ def create() -> FastAPI:
             raise HTTPException(409, "Choose a unique name and valid games.") from None
 
     integrations.register(api, db, public)
+    tokens.register(private, db)
     policy.register(private, api, db)
     family.register(private, api, db, member, hasher)
     devices.register(private, api, db, root, public, device_port is not None)

@@ -154,4 +154,10 @@ By default an arrived game only stays in the library. The owner can choose a col
 
 The list never looks for or downloads files. The owner supplies them, in line with decision 030. Players asking for games is left for later.
 
-A separate opt-in token can read the list, so a phone app can show it without an administrator session. It follows the existing integration keys: one capability, only its hash in the server's settings, and off by default.
+## 033 · Open the API to the owner's apps with revocable tokens
+
+The owner wants a phone app to use the want list, games, collections and the rest. The web app's API already covers these, so apps use the same routes instead of a second set, plus single-game and collection reads that the web app did not need. A browser session does not suit an app: it lasts 12 hours and needs the administrator's password.
+
+The administrator creates named tokens in Settings, either read or manage. Only a hash is stored, the secret is shown once, and revoking works on the next request. A token reaches only routes listed in `server/tokens.py`, so a new route stays closed until someone lists it. Accounts, passwords, IGDB credentials, play rules, pairing, handheld setup and approval, save restores and tokens themselves stay with the signed-in administrator: a lost phone must not lock the owner out, let a new device in or loosen a child's rules. Extending play time by 15 minutes is allowed, as it is temporary. Manage calls are audited with the token's number.
+
+Token requests skip the browser origin check when they carry no Origin header. Another site cannot send the token, and a request with one never falls back to a session, so cookies set by a proxy do no harm. No CORS headers are sent. The integration keys in the environment remain for services limited to one capability. The want list key added after alpha.14 was never released and is replaced by read tokens.

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Igdb } from "./Igdb";
 import type { LibraryData } from "./Library";
+import { Tokens } from "./Tokens";
 import { applyLook, CopyButton, looks, Pill, useAction, type Api } from "./ui";
 
 const firmwareTones: Record<string, [string, string]> = {
@@ -32,7 +33,8 @@ export function Settings({
         <div>
           <h1>Settings</h1>
           <p>
-            Look, server connection, platform names, game details and firmware
+            Look, server connection, platform names, game details, API tokens
+            and firmware
           </p>
         </div>
       </section>
@@ -154,6 +156,7 @@ export function Settings({
         </section>
       )}
       <Igdb api={api} onChanged={onMapped} />
+      <Tokens api={api} />
       <section className="panel">
         <h2>Firmware</h2>
         <p className="note">

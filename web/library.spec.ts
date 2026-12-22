@@ -477,3 +477,42 @@ test("upload games to the inbox and file them", async ({ page }) => {
   await expect(page.getByText("Waiting for you")).toHaveCount(0);
   await page.screenshot({ path: "test-results/inbox.png", fullPage: true });
 });
+
+test("create and revoke an API token", async ({ page, playwright }) => {
+  await page.goto("http://127.0.0.1:8000");
+  await page.getByLabel("Username").fill("player");
+  await page.getByLabel("Password").fill("synthetic test password");
+  await page.getByText("Sign in", { exact: true }).click();
+  await page.getByRole("link", { name: "Settings" }).click();
+  await page.getByLabel("Token name").fill("My phone");
+  await page.getByRole("button", { name: "Create token" }).click();
+  const secret = page.locator(".token code");
+  await expect(secret).toHaveText(/^rh_/);
+  const app = await playwright.request.newContext({
+    extraHTTPHeaders: { Authorization: "Bearer " + (await secret.innerText()) },
+  });
+  const url = "http://127.0.0.1:8000/api/v1/";
+  expect((await app.get(url + "library?page=0")).status()).toBe(200);
+  expect((await app.post(url + "scan")).status()).toBe(403);
+  for (const width of [1280, 375]) {
+    await page.setViewportSize({ width, height: 812 });
+    expect(
+      (await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id),
+    ).toEqual([]);
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    ).toBe(true);
+  }
+  // The real token is hidden before the screenshot.
+  await page.getByRole("button", { name: "Done" }).click();
+  await page
+    .locator(".panel", { hasText: "API tokens" })
+    .screenshot({ path: "test-results/tokens.png" });
+  await page.getByRole("button", { name: "Revoke My phone" }).click();
+  await page.getByRole("button", { name: "Revoke", exact: true }).click();
+  await expect(page.getByText("My phone")).toHaveCount(0);
+  expect((await app.get(url + "library?page=0")).status()).toBe(401);
+  await app.dispose();
+});

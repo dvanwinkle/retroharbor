@@ -44,6 +44,28 @@ def register(router: APIRouter, db: Engine, public: str) -> None:
             c.exec_driver_sql("insert into audit(event) values('platform mapped')")
         return {"label": form.label}
 
+    @router.get("/games/{key}")
+    def game(key: str) -> dict[str, Any]:
+        with db.connect() as c:
+            row = c.exec_driver_sql(
+                VIEW
+                + "select *,(select json_group_array(collection) from members where game=inventory.id) shelves from inventory where id=?",
+                (key,),
+            ).first()
+        if not row:
+            raise HTTPException(404, "Unknown game")
+        return dict(row._mapping, shelves=json.loads(row.shelves))
+
+    @router.get("/collections")
+    def collections() -> list[dict[str, Any]]:
+        with db.connect() as c:
+            return [
+                dict(r._mapping, games=json.loads(r.games))
+                for r in c.exec_driver_sql(
+                    "select id,name,(select json_group_array(game) from members where collection=collections.id) games from collections order by name"
+                )
+            ]
+
     @router.get("/library")
     def library(
         page: int | None = Query(None, ge=0, le=10000000),

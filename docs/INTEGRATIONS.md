@@ -1,5 +1,7 @@
 # Optional integrations
 
+For a phone app or script of your own, use an [API token](API.md) instead.
+
 These adapters are off by default. They never initiate acquisition. Only enable them on a private, trusted HTTPS deployment. Keep raw tokens and webhook URLs out of source control, browser storage, command arguments and logs.
 
 ## External library and fulfillment
@@ -7,10 +9,6 @@ These adapters are off by default. They never initiate acquisition. Only enable 
 Provide separate random bearer credentials (at least 32 bytes each, encoded in hex) to trusted integrations. Only put their SHA-256 digests in the corresponding server environment variables. Hash the encoded string without a trailing newline. Restart with the digest unset to revoke. Use dedicated keys per capability.
 
 An external manager such as RomM can share a read-only mount using the documented folder convention. With IMPORT_TOKEN_SHA256 configured, GET /api/v1/integrations/waiting returns distinct approved, unfulfilled catalog IDs and titles. The operator-selected service may place authorized files on its own writable side of the mount and POST /api/v1/integrations/rescan with an empty JSON body once per minute. The administrator reviews and links the resulting game. This key grants no assignment, approval, file retrieval or user access. Use the local JSON and PNG provider for metadata exchange. No vendor API or proprietary provider credentials are required.
-
-## Want list
-
-WANTS_TOKEN_SHA256 (RETROHARBOR_WANTS_TOKEN_SHA256 in the Swarm stack) enables GET /api/v1/integrations/wants with its own read-only bearer token, for example to show the list in a phone app. Each entry has the IGDB ID, name, release year, systems and state: waiting for a file, arrived in the library, or sent to a collection. Add ?state=waiting to get one state. It omits file names, collections and handhelds. The key cannot change the list or read anything else. Keep it in the phone's secure storage. Web pages on other sites cannot call it, because the server sends no CORS headers.
 
 ## Notifications
 

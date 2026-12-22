@@ -10,7 +10,6 @@ services:
       PLATFORMS: "${PLATFORMS:-}"
       EVENT_TOKEN_SHA256: "${EVENT_TOKEN_SHA256:-}"
       IMPORT_TOKEN_SHA256: "${IMPORT_TOKEN_SHA256:-}"
-      WANTS_TOKEN_SHA256: "${WANTS_TOKEN_SHA256:-}"
     volumes:
       - state:/data
       # Set LIBRARY_MODE=rw to let the inbox add games (decision 030).

@@ -90,6 +90,8 @@ The [KNULLI agent](agent/README.md#measure-one-knulli-session-offline) includes 
 
 **No real emulator enforcement is claimed.** Policy received means stored, not enforced by KNULLI. A simulated session warns before expiry and exits cooperatively. No emulator is terminated and no frontend is locked down. Real hardware tests remain required.
 
+Use your own apps and scripts with the [API](docs/API.md) and a token from **Settings → API tokens**.
+
 See [optional integrations](docs/INTEGRATIONS.md) for approved fulfillment, external library imports and notification delivery.
 
 An [optional self-hosted relay](deploy/relay/README.md) is available for isolated testing. No managed relay or cloud account is required.
