@@ -52,6 +52,24 @@ class Failed(Exception):
     pass
 
 
+class Pace:
+    """Spaces out API requests from every client, since IGDB's limit covers
+    browsing and background lookups together."""
+
+    def __init__(self) -> None:
+        self.lock, self.next = Lock(), 0.0
+
+    def wait(self) -> None:
+        with self.lock:
+            now = time.monotonic()
+            start = max(now, self.next)
+            self.next = start + PAUSE
+        time.sleep(start - now)
+
+
+pace = Pace()
+
+
 def http(
     url: str, body: bytes | None = None, headers: dict[str, str] | None = None
 ) -> bytes:
@@ -114,7 +132,7 @@ class Client:
     def query(self, endpoint: str, body: str) -> list[dict[str, Any]]:
         if time.time() >= self.expires:
             self.authorize()
-        time.sleep(PAUSE)
+        pace.wait()
         raw = http(
             API + endpoint,
             body.encode(),

@@ -32,7 +32,7 @@ SORTS = {
 class Finder:
     def __init__(self, db: Engine, root: Path) -> None:
         self.db, self.root = db, root
-        self.lock = Lock()  # keeps to IGDB's request rate
+        self.lock = Lock()  # one browse request at a time
         self.client: igdb.Client | None = None
         self.seen: tuple[str, ...] = ()
         self.systems: dict[str, tuple[int, str]] = {}

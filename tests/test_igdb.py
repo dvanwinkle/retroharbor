@@ -1,6 +1,7 @@
 import json
 import time
 from pathlib import Path
+from threading import Thread
 
 from server import igdb
 from tests.test_api import AUTH, client, folder, view  # noqa: F401
@@ -129,3 +130,29 @@ def test_matches_games_and_keeps_the_owners_metadata(folder, monkeypatch):  # no
         assert "Moon, Edited" in titles, "a sidecar added later replaces IGDB data"
         assert c.post("/api/v1/igdb/forget").is_success
         assert not c.get("/api/v1/igdb").json()["configured"]
+
+
+def test_all_clients_share_one_request_rate(monkeypatch):
+    sent = []
+
+    def http(url, body=None, headers=None):
+        if url.startswith(igdb.TOKEN_URL):
+            return b'{"access_token":"token","expires_in":3600}'
+        sent.append(time.monotonic())
+        return b"[]"
+
+    monkeypatch.setattr(igdb, "http", http)
+    monkeypatch.setattr(igdb, "PAUSE", 0.05)
+
+    def work():
+        client = igdb.Client("synthetic0id", "synthetic0secret")
+        for _ in range(4):
+            client.query("games", "fields id;")
+
+    threads = [Thread(target=work) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(sent) == 8
+    assert max(sent) - min(sent) >= 0.3, "two clients together keep the pace"
