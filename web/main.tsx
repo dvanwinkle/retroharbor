@@ -9,6 +9,7 @@ import { Player } from "./Player";
 import { Requests } from "./Requests";
 import { Saves } from "./Saves";
 import { Settings } from "./Settings";
+import { Wants } from "./Wants";
 import { applyLook, Cover, Skeleton, useAction, usePoll } from "./ui";
 
 type Session = {
@@ -59,6 +60,7 @@ async function api<T>(path: string, body?: unknown): Promise<T> {
 const views = [
   ["library", "Library"],
   ["find", "Find games"],
+  ["wants", "Want list"],
   ["inbox", "Inbox"],
   ["requests", "Requests"],
   ["family", "Family"],
@@ -288,6 +290,8 @@ function Admin() {
           />
         ) : view === "find" ? (
           <Find api={api} />
+        ) : view === "wants" ? (
+          <Wants api={api} />
         ) : view === "inbox" ? (
           <Inbox api={api} />
         ) : view === "requests" ? (

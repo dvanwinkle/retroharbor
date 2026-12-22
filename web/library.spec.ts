@@ -304,6 +304,7 @@ test("browse IGDB for games and see which are in the library", async ({
     systems: ["Game Boy"],
     cover: null,
     owned,
+    wanted: false,
   });
   const asked: string[] = [];
   await page.route("**/api/v1/find/systems", (route) =>
@@ -317,6 +318,11 @@ test("browse IGDB for games and see which are in the library", async ({
       },
     }),
   );
+  const wanted: unknown[] = [];
+  await page.route("**/api/v1/wants", (route) => {
+    wanted.push(route.request().postDataJSON());
+    return route.fulfill({ status: 201, json: { id: 2 } });
+  });
   await page.route("**/api/v1/find?*", (route) => {
     const query = new URL(route.request().url()).searchParams;
     asked.push(["q", "system", "page"].map((k) => query.get(k)).join("/"));
@@ -353,13 +359,83 @@ test("browse IGDB for games and see which are in the library", async ({
   await expect.poll(() => asked).toContain("//1");
   await page.getByLabel("System").selectOption("snes");
   await page.getByLabel("Search IGDB").fill("star");
-  await page.getByRole("button", { name: "Star Quest" }).click();
+  await page.locator(".card .open", { hasText: "Star Quest" }).click();
   await expect(page.getByText("A synthetic test game.")).toBeVisible();
   expect(asked.at(-1)).toBe("star/snes/0");
+  await page.getByRole("dialog").getByRole("button", { name: /^Want/ }).click();
+  await expect(
+    page.getByRole("dialog").getByText("On want list"),
+  ).toBeVisible();
+  expect(wanted).toEqual([{ id: 2, system: "snes" }]);
   await clean();
   await page.getByRole("button", { name: "Close" }).click();
   await page.setViewportSize({ width: 375, height: 812 });
   await clean();
+});
+
+test("choose what happens when wanted games arrive", async ({ page }) => {
+  const want = (id: number, name: string, state: string) => ({
+    id,
+    name,
+    year: 1990,
+    cover: null,
+    systems: ["Game Boy"],
+    collection: state === "sent" ? 7 : null,
+    state,
+    file: state === "waiting" ? "" : name + ".gb",
+    detail: "",
+  });
+  let items = [
+    want(1, "Moon", "waiting"),
+    want(2, "Star", "arrived"),
+    want(3, "Fog", "sent"),
+  ];
+  const sent: unknown[] = [];
+  await page.route("**/api/v1/wants", (route) =>
+    route.fulfill({
+      json: {
+        items,
+        collections: [{ id: 7, name: "Weekend", devices: ["Pocket"] }],
+      },
+    }),
+  );
+  await page.route("**/api/v1/wants/*/*", (route) => {
+    const url = route.request().url();
+    sent.push([url.split("/wants/")[1], route.request().postDataJSON()]);
+    if (url.endsWith("remove")) items = items.slice(0, 2);
+    else items = [{ ...items[0]!, collection: 7 }, ...items.slice(1)];
+    return route.fulfill({ json: { ok: true } });
+  });
+  await page.goto("http://127.0.0.1:8000");
+  await page.getByLabel("Username").fill("player");
+  await page.getByLabel("Password").fill("synthetic test password");
+  await page.getByText("Sign in", { exact: true }).click();
+  await page.getByRole("link", { name: /^Want list/ }).click();
+  await expect(
+    page.getByText("1 waiting for a file · 2 arrived"),
+  ).toBeVisible();
+  await expect(page.getByText("Added to Weekend")).toBeVisible();
+  const arrival = page.getByLabel("When it arrives: Moon");
+  await arrival.selectOption({ label: "Add to Weekend (syncs Pocket)" });
+  await expect(arrival).toHaveValue("7");
+  await page.screenshot({ path: "test-results/wants.png" });
+  await page.getByRole("button", { name: "Clear Fog" }).click();
+  await expect(page.getByText("Added to Weekend")).toHaveCount(0);
+  expect(sent).toEqual([
+    ["1/arrival", { collection: 7 }],
+    ["3/remove", {}],
+  ]);
+  for (const width of [1280, 375]) {
+    await page.setViewportSize({ width, height: 812 });
+    expect(
+      (await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id),
+    ).toEqual([]);
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    ).toBe(true);
+  }
 });
 
 test("upload games to the inbox and file them", async ({ page }) => {

@@ -1,6 +1,7 @@
 """Browse and search IGDB for games on the library's systems. It lists games
 and marks the ones already in the library; it never offers game files."""
 
+import json
 import re
 from collections import OrderedDict
 from datetime import UTC, datetime
@@ -9,9 +10,10 @@ from threading import Lock
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Response
+from pydantic import BaseModel, Field
 from sqlalchemy import Engine
 
-from . import igdb
+from . import igdb, wants
 from .assets import valid_png
 from .inbox import folders
 
@@ -73,33 +75,47 @@ class Finder:
                 self.seen = names
             return self.systems
 
-    def owned(self) -> tuple[dict[int, list[Any]], dict[str, list[Any]]]:
-        """Present library games by IGDB match, and by normalized title."""
-        matches: dict[int, list[Any]] = {}
-        titles: dict[str, list[Any]] = {}
-        with self.db.connect() as c:
-            rows = c.exec_driver_sql(
-                "select g.id,g.title file,"
-                "json_extract(cast(m.body as text),'$.title') title,i.match,"
-                "(select path from files f where f.game=g.id and f.present=1 limit 1) path "
-                "from games g left join media m on m.game=g.id and m.kind='json' "
-                "left join igdb i on i.game=g.id"
-            ).all()
-        for row in rows:
-            if not row.path:
-                continue
-            if row.match:
-                matches.setdefault(row.match, []).append(row)
-            for title in {row.title or "", igdb.clean(row.file)}:
-                if key := igdb.normal(title):
-                    titles.setdefault(key, []).append(row)
-        return matches, titles
-
 
 def names(value: Any) -> list[str]:
     return [
         str(x["name"]) for x in value or [] if isinstance(x, dict) and x.get("name")
     ]
+
+
+def describe(row: dict[str, Any], labels: dict[int, str]) -> dict[str, Any]:
+    released = row.get("first_release_date")
+    cover = row.get("cover")
+    image = cover.get("image_id") if isinstance(cover, dict) else None
+    developers = [
+        c.get("company")
+        for c in row.get("involved_companies") or []
+        if isinstance(c, dict) and c.get("developer")
+    ]
+    return {
+        "id": row["id"],
+        "name": str(row.get("name") or "Unknown")[:160],
+        "summary": str(row.get("summary") or "")[:4000],
+        "year": datetime.fromtimestamp(released, UTC).year
+        if isinstance(released, int)
+        else None,
+        "genres": names(row.get("genres"))[:3],
+        "developer": ", ".join(names(developers)[:2]),
+        "systems": sorted(labels[k] for k in row.get("platforms") or [] if k in labels),
+        "cover": image if isinstance(image, str) else None,
+    }
+
+
+def releases(
+    row: dict[str, Any], labels: dict[int, str], platforms: dict[str, tuple[int, str]]
+) -> list[str]:
+    """Library folders for the chosen systems this game was released on."""
+    on = set(row.get("platforms") or []) & set(labels)
+    return [folder for folder, (key, _) in platforms.items() if key in on]
+
+
+class Want(BaseModel):
+    id: int = Field(gt=0)
+    system: str = Field(default="", max_length=40)
 
 
 def register(admin: APIRouter, db: Engine, root: Path) -> None:
@@ -145,58 +161,58 @@ def register(admin: APIRouter, db: Engine, root: Path) -> None:
             rows = finder.query(
                 "games", f"{body}limit {PAGE + 1}; offset {page * PAGE};"
             )
-        matches, titles = finder.owned()
+        with db.connect() as c:
+            owned = wants.Owned(c)
+            wanted = set(c.exec_driver_sql("select id from wants").scalars())
         games = []
         for row in rows[:PAGE]:
             if not isinstance(row.get("id"), int):
                 continue
-            name = str(row.get("name") or "Unknown")[:160]
-            on = set(row.get("platforms") or []) & set(labels)
-            # A title alone only counts on a system this game came out for.
-            mine = {r.id: r for r in matches.get(row["id"], [])}
-            for r in titles.get(igdb.normal(name), []):
-                key = platforms.get(Path(r.path).parts[0], (0, ""))[0]
-                if not r.match and key in on:
-                    mine[r.id] = r
-            if system:
-                mine = {
-                    k: r
-                    for k, r in mine.items()
-                    if platforms.get(Path(r.path).parts[0]) == platforms[system]
-                }
-            released = row.get("first_release_date")
-            cover = row.get("cover")
-            image = cover.get("image_id") if isinstance(cover, dict) else None
-            games.append(
+            game = describe(row, labels)
+            mine = owned.find(
+                row["id"],
+                game["name"],
+                releases(row, labels, platforms),
+                only=bool(system),
+            )
+            game["wanted"] = row["id"] in wanted
+            game["owned"] = sorted(
                 {
-                    "id": row["id"],
-                    "name": name,
-                    "summary": str(row.get("summary") or "")[:4000],
-                    "year": datetime.fromtimestamp(released, UTC).year
-                    if isinstance(released, int)
-                    else None,
-                    "genres": names(row.get("genres"))[:3],
-                    "developer": ", ".join(
-                        names(
-                            [
-                                c.get("company")
-                                for c in row.get("involved_companies") or []
-                                if isinstance(c, dict) and c.get("developer")
-                            ]
-                        )[:2]
-                    ),
-                    "systems": sorted(labels[key] for key in on),
-                    "cover": image if isinstance(image, str) else None,
-                    "owned": sorted(
-                        {
-                            platforms.get(folder, (0, folder))[1]
-                            for r in mine.values()
-                            for folder in [Path(r.path).parts[0]]
-                        }
-                    ),
+                    platforms.get(folder, (0, folder))[1]
+                    for folder in (Path(r.path).parts[0] for r in mine)
                 }
             )
+            games.append(game)
         return {"games": games, "more": len(rows) > PAGE}
+
+    @admin.post("/wants", status_code=201)
+    def want(form: Want) -> dict[str, int]:
+        platforms = finder.platforms()
+        if form.system and form.system not in platforms:
+            raise HTTPException(404, "IGDB does not list that system.")
+        labels = dict([platforms[form.system]] if form.system else platforms.values())
+        with finder.lock:
+            rows = finder.query("games", f"{FIELDS}where id = {form.id};")
+        if not rows:
+            raise HTTPException(404, "IGDB no longer has that game.")
+        game = describe(rows[0], labels)
+        folders = releases(rows[0], labels, platforms)
+        if not folders:
+            raise HTTPException(409, "That game wasn’t released for your systems.")
+        with db.begin() as c:
+            c.exec_driver_sql(
+                "insert or ignore into wants(id,name,year,cover,system,systems,folders) values(?,?,?,?,?,?,?)",
+                (
+                    form.id,
+                    game["name"],
+                    game["year"],
+                    game["cover"],
+                    form.system,
+                    json.dumps(game["systems"]),
+                    json.dumps(folders),
+                ),
+            )
+        return {"id": form.id}
 
     @admin.get("/find/cover/{image}")
     def cover(image: str) -> Response:

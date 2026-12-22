@@ -21,7 +21,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import Connection, Engine
 
-from . import igdb
+from . import igdb, wants
 from .discs import DESCRIPTORS, TRACKS
 from .library import FORMATS
 
@@ -196,6 +196,10 @@ class Inbox:
                 waiting = self.process()
             except Exception:
                 log.exception("Inbox check failed")
+            try:
+                wants.deliver(self.db)
+            except Exception:
+                log.exception("Sending wanted games failed")
             self.wake.wait(2 if waiting else 30)
             self.wake.clear()
 

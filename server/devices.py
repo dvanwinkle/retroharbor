@@ -137,6 +137,29 @@ def download(req: Request, root: Path, row: Any) -> Response:
     )
 
 
+def resync(c: Connection, collection: int) -> None:
+    """Queue a sync on every handheld that uses a changed collection."""
+    for device in (
+        c.exec_driver_sql(
+            "select id from devices where collection=? and state='approved'",
+            (collection,),
+        )
+        .scalars()
+        .all()
+    ):
+        try:
+            assign_collection(c, device, collection)
+        except HTTPException as exc:
+            reason = (
+                "Keep at least one game in it."
+                if exc.detail == "Choose a nonempty collection"
+                else exc.detail
+            )
+            raise HTTPException(
+                409, f"A handheld uses this collection. {reason}"
+            ) from None
+
+
 def assign_collection(c: Connection, key: str, collection: int | None) -> int:
     """Replace a device's desired files with a collection's and queue a sync."""
     rev = c.exec_driver_sql(

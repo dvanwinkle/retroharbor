@@ -39,6 +39,7 @@ from . import (
     provision,
     saves,
     signatures,
+    wants,
 )
 from .library import recover, worker
 
@@ -411,21 +412,7 @@ def create() -> FastAPI:
                     (f"collection {key} edited",),
                 )
                 if form.add or form.remove:
-                    for device in c.exec_driver_sql(
-                        "select id from devices where collection=? and state='approved'",
-                        (key,),
-                    ).scalars():
-                        try:
-                            devices.assign_collection(c, device, key)
-                        except HTTPException as exc:
-                            reason = (
-                                "Keep at least one game in it."
-                                if exc.detail == "Choose a nonempty collection"
-                                else exc.detail
-                            )
-                            raise HTTPException(
-                                409, f"A handheld uses this collection. {reason}"
-                            ) from None
+                    devices.resync(c, key)
                 return {"id": key}
         except IntegrityError:
             raise HTTPException(409, "Choose a unique name and valid games.") from None
@@ -439,6 +426,7 @@ def create() -> FastAPI:
     saves.register(private, api, db)
     igdb.register(private, db)
     find.register(private, db, root)
+    wants.register(private, db)
     inbox.register(private, db, root, box)
     api.include_router(private)
     app.include_router(api)

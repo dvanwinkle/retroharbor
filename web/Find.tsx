@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Cover, Modal, Pill, Skeleton, type Api } from "./ui";
+import { Cover, Modal, Pill, Skeleton, useAction, type Api } from "./ui";
 
 type Game = {
   id: number;
@@ -11,6 +11,7 @@ type Game = {
   systems: string[];
   cover: string | null;
   owned: string[];
+  wanted: boolean;
 };
 type Systems = {
   configured: boolean;
@@ -47,6 +48,7 @@ export function Find({ api }: { api: Api }) {
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [detail, setDetail] = useState<Game>();
+  const { run, busy, alert } = useAction();
   const set = (patch: Partial<Filters>) =>
     setFilters((f) => ({ ...f, page: 0, ...patch }));
   const ready = !!systems?.systems.length;
@@ -92,6 +94,30 @@ export function Find({ api }: { api: Api }) {
     scrollTo({ top: 0 });
   }
 
+  const want = (game: Game) =>
+    void run(async () => {
+      await api("wants", { id: game.id, system: filters.system });
+      const mark = (g: Game) => (g.id === game.id ? { ...g, wanted: true } : g);
+      setResults((r) => r && { ...r, games: r.games.map(mark) });
+      setDetail((d) => d && mark(d));
+    });
+  const status = (game: Game) =>
+    game.owned.length ? (
+      <Pill tone="good">In library</Pill>
+    ) : game.wanted ? (
+      <Pill tone="warn">On want list</Pill>
+    ) : (
+      <button
+        type="button"
+        className="quiet small"
+        aria-label={"Want " + game.name}
+        disabled={busy}
+        onClick={() => want(game)}
+      >
+        Want
+      </button>
+    );
+
   return (
     <>
       <section className="head">
@@ -100,6 +126,7 @@ export function Find({ api }: { api: Api }) {
           <p>Browse games released for your systems, from IGDB.</p>
         </div>
       </section>
+      {!detail && alert}
       {error && (
         <p role="alert" className="alert">
           {error}
@@ -187,11 +214,7 @@ export function Find({ api }: { api: Api }) {
                         .join(" · ")}
                     </small>
                   </button>
-                  {g.owned.length > 0 && (
-                    <span className="row">
-                      <Pill tone="good">In library</Pill>
-                    </span>
-                  )}
+                  <span className="row">{status(g)}</span>
                 </li>
               ))}
             </ul>
@@ -235,8 +258,11 @@ export function Find({ api }: { api: Api }) {
           onClose={() => setDetail(undefined)}
         >
           <Art game={detail} />
-          {detail.owned.length > 0 && (
+          {alert}
+          {detail.owned.length > 0 ? (
             <Pill tone="good">In library: {detail.owned.join(", ")}</Pill>
+          ) : (
+            status(detail)
           )}
           <dl className="facts">
             {(
