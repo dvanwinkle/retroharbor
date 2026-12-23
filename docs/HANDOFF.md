@@ -1,4 +1,4 @@
-# Handoff · 18 December 2026
+# Handoff · 23 December 2026
 
 Current state for whoever picks up development next. It merges the laptop Codex handoff with notes from the Claude session that built the admin screens and household looks. Update or replace this file when the state changes. Decisions belong in DECISIONS.md, not here.
 
@@ -11,7 +11,8 @@ Current state for whoever picks up development next. It merges the laptop Codex 
 
 ## Release and deployment boundary
 
-- The latest release is [v0.1.0-alpha.8](https://github.com/dvanwinkle/retroharbor/releases/tag/v0.1.0-alpha.8) at `caaa820`, and main has nothing after it. Release CI passed.
+- The latest release is [v0.1.0-alpha.15](https://github.com/dvanwinkle/retroharbor/releases/tag/v0.1.0-alpha.15) at `8c5005e`. Only documentation follows it on main. Release CI passed. Since alpha.8 it adds IGDB details, the inbox, Find games, the want list and API tokens (decisions 030 to 033).
+- alpha.15 migrates the database to schema 017, and older images refuse to start on it. Going back needs a copy of `app.db` made before the update.
 - Portainer GitOps polls `portainer-preview`, and release CI moves that branch only on a `v*` tag. Pushes to main never deploy. A tag deploys within one poll, so every tag needs the owner's explicit approval. Coordinate the live stack with the owner.
 - The live app stack publishes no host ports. Separate LAN-only stacks own the device port (TCP passthrough to the app's 8443) and the LAN browser port, and a proxy shim carries the public browser route. alpha.6 published 8443 from the app stack too: the app task stayed pending and the site was down until the port was removed. `tests/test_deploy.py` now keeps ports out of `deploy/portainer.swarm.yaml`. The owner keeps a private handoff with the topology. Keep it out of Git.
 - Handheld setup is on in production through two stack environment variables, `RETROHARBOR_DEVICE_PORT` and `RETROHARBOR_DEVICE_URL`. These survive GitOps redeploys, but edits made to the stack file in Portainer do not.
@@ -20,9 +21,9 @@ Current state for whoever picks up development next. It merges the laptop Codex 
 
 ## Next work, in priority order
 
+0. **Check alpha.15 in production.** Tests used synthetic data and a stand-in for IGDB. Not yet confirmed: Find games and the want list against the real IGDB, a wanted game reaching a handheld, and API tokens through the public route. The owner has confirmed that the inbox files games on the real share.
+
 1. **Gaps found during the production rollout.**
-   - The device card says only "Last attempt failed". The agent should report why, such as a missing platform folder.
-   - Editing a collection does not queue a sync. The owner expected it to.
    - Handhelds keep their agent until setup is re-run. Consider an agent update from the server that keeps pin and checksum checks.
 
    Status of [stock KNULLI · #7](https://github.com/dvanwinkle/retroharbor/issues/7) and [SSH provisioning · #20](https://github.com/dvanwinkle/retroharbor/issues/20) on 18 December, on the test handheld (KNULLI Scarab 2026/05/11) against production v0.1.0-alpha.8:
@@ -30,7 +31,7 @@ Current state for whoever picks up development next. It merges the laptop Codex 
    - Left: a refused default password on hardware, and the [Ports fallback · #21](https://github.com/dvanwinkle/retroharbor/issues/21), which is low priority.
    - Test handheld: it is paired with production as "Purple" and has SSH on. Ask the owner before leaving it on with the default password. The owner's own sync services are enabled. On this device `reboot` powers off, so leave restarts to the owner.
 2. **Save round trip on a device.** Confirm the agent, pairing and owner, then use a disposable test save. Stop the regular agent for diagnostics. Confirm the emulator's actual filename and run the offline native save check before enabling a mapping. Verify the backup in the UI, restore a separate copy, compare hashes and confirm the active save is intact. Test managed removal and reinstallation separately, including a platform's last entry. Never modify original files.
-3. [Metadata and firmware · #9](https://github.com/dvanwinkle/retroharbor/issues/9). Preview before filling missing fields, preserve existing edits and back up the gamelist. PNG validation and comparison exist. Automatic image linking is unresolved: the upstream JSON importer skips path fields, and the media importer could overwrite unreferenced artwork.
+3. [Metadata and firmware · #9](https://github.com/dvanwinkle/retroharbor/issues/9). Preview before filling missing fields, preserve existing edits and back up the gamelist. The agent now fills missing details and covers after each sync and checks firmware against KNULLI's own BIOS list. The owner saw details and artwork arrive on the test handheld. The issue still needs sanitized evidence before it is closed.
 4. [Offline play policies · #11](https://github.com/dvanwinkle/retroharbor/issues/11). Cached previews report limits and remaining time, and opt-in session tracking records usage. Native launch blocking, graceful exit and enforcement on a real device remain unverified. Never present the previews as working parental enforcement.
 
 ## Web UI notes
