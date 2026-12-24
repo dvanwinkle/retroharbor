@@ -1174,6 +1174,13 @@ small.ok {
   }
 }
 
+.tabs .rest {
+  display: contents;
+}
+.more-tab {
+  display: none;
+}
+
 /* Phones and small tablets */
 @media (max-width: 860px) {
   .app.admin {
@@ -1193,20 +1200,53 @@ small.ok {
     bottom: 0;
     z-index: 3;
     flex-direction: row;
-    overflow-x: auto;
     padding: 6px 6px max(6px, env(safe-area-inset-bottom));
   }
-  .tabs a {
+  .tabs > a,
+  .more-tab {
     position: relative;
+    display: flex;
     flex: 1 1 0;
+    min-width: 0;
+    min-height: 44px;
+    align-items: center;
     justify-content: center;
     padding: 4px 2px;
-    font-size: 12px;
+    border: 0;
+    border-radius: 10px;
+    background: none;
+    color: inherit;
+    font-size: clamp(11px, 3.2vw, 12px);
+    font-weight: 600;
+    text-align: center;
   }
-  .tabs a[aria-current="page"] {
+  .tabs > a[aria-current="page"],
+  .more-tab.here {
     box-shadow: inset 0 3px 0 var(--mint);
   }
-  .tabs .badge {
+  .tabs .more-tab:not(.here),
+  .tabs .more-tab:hover {
+    background: none;
+  }
+  .tabs .more-tab[aria-expanded="true"] {
+    background: var(--rail-hover);
+  }
+  .tabs .rest {
+    display: none;
+  }
+  .tabs .rest.open {
+    position: absolute;
+    right: 6px;
+    bottom: calc(100% + 6px);
+    display: grid;
+    min-width: 200px;
+    padding: 8px;
+    border-radius: 14px;
+    background: var(--navy);
+    box-shadow: 0 6px 24px #0006;
+  }
+  .tabs > a .badge,
+  .more-tab .badge {
     position: absolute;
     top: 0;
     right: 2px;

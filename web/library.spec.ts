@@ -1,9 +1,13 @@
 import { test, expect } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
+
+declare const process: { env: Record<string, string | undefined> };
+const base = process.env.BASE_URL ?? "http://127.0.0.1:8000";
+
 test("create admin, import, search, collect and sign back in", async ({
   page,
 }) => {
-  await page.goto("http://127.0.0.1:8000");
+  await page.goto(base);
   const check = async () => {
     expect(
       await page.evaluate(
@@ -18,8 +22,12 @@ test("create admin, import, search, collect and sign back in", async ({
     await page.getByLabel("Username").fill("player");
     await page.getByLabel("Password").fill("synthetic test password");
   };
-  const open = (name: string) =>
-    page.getByRole("link", { name: new RegExp("^" + name) }).click();
+  const open = async (name: string) => {
+    const link = page.getByRole("link", { name: new RegExp("^" + name) });
+    if (!(await link.isVisible()))
+      await page.getByRole("button", { name: /^More/ }).click();
+    await link.click();
+  };
   await input();
   await check();
   await page.getByText("Create administrator").click();
@@ -46,8 +54,23 @@ test("create admin, import, search, collect and sign back in", async ({
     "Pocket",
   );
   await page.screenshot({ path: "test-results/library.png" });
-  await page.setViewportSize({ width: 375, height: 812 });
+  for (const width of [320, 375]) {
+    await page.setViewportSize({ width, height: 812 });
+    // Labels must fit their own tab, not run into the next one.
+    expect(
+      await page
+        .locator(".tabs > a, .more-tab")
+        .evaluateAll((tabs) =>
+          tabs.every((t) => t.scrollWidth <= t.clientWidth),
+        ),
+    ).toBe(true);
+    await check();
+  }
+  await page.getByRole("button", { name: /^More/ }).click();
   await check();
+  await page.screenshot({ path: "test-results/menu.png" });
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("link", { name: "Backups" })).toBeHidden();
   await open("Backups");
   await expect(
     page.getByRole("heading", { name: "No backups yet" }),
@@ -104,16 +127,14 @@ test("create admin, import, search, collect and sign back in", async ({
   await page.getByText("Sign out").click();
   await input();
   await page.getByText("Sign in", { exact: true }).click();
-  await expect(page.getByRole("link", { name: /^Requests/ })).toContainText(
-    "1",
-  );
+  await expect(page.getByRole("button", { name: /^More/ })).toContainText("1");
   await open("Requests");
   await page.getByText("Approve", { exact: true }).click();
   await expect(page.getByText("Approved", { exact: true })).toBeVisible();
   await check();
   await page.reload();
   await page.context().setOffline(true);
-  await page.goto("http://127.0.0.1:8000");
+  await page.goto(base);
   await expect(page.getByText("Server unavailable")).toBeVisible();
   await page.context().setOffline(false);
 });
@@ -168,7 +189,7 @@ test("set up a handheld over SSH", async ({ page }) => {
     ).toEqual([]);
   };
 
-  await page.goto("http://127.0.0.1:8000");
+  await page.goto(base);
   await page.getByLabel("Username").fill("player");
   await page.getByLabel("Password").fill("synthetic test password");
   await page.getByText("Sign in", { exact: true }).click();
@@ -276,7 +297,7 @@ test("review game details from IGDB", async ({ page }) => {
     chosen.push(route.request().postDataJSON());
     return route.fulfill({ json: { state: "matched" } });
   });
-  await page.goto("http://127.0.0.1:8000");
+  await page.goto(base);
   await page.getByLabel("Username").fill("player");
   await page.getByLabel("Password").fill("synthetic test password");
   await page.getByText("Sign in", { exact: true }).click();
@@ -335,7 +356,7 @@ test("browse IGDB for games and see which are in the library", async ({
           },
     });
   });
-  await page.goto("http://127.0.0.1:8000");
+  await page.goto(base);
   await page.getByLabel("Username").fill("player");
   await page.getByLabel("Password").fill("synthetic test password");
   await page.getByText("Sign in", { exact: true }).click();
@@ -406,7 +427,7 @@ test("choose what happens when wanted games arrive", async ({ page }) => {
     else items = [{ ...items[0]!, collection: 7 }, ...items.slice(1)];
     return route.fulfill({ json: { ok: true } });
   });
-  await page.goto("http://127.0.0.1:8000");
+  await page.goto(base);
   await page.getByLabel("Username").fill("player");
   await page.getByLabel("Password").fill("synthetic test password");
   await page.getByText("Sign in", { exact: true }).click();
@@ -444,7 +465,7 @@ test("upload games to the inbox and file them", async ({ page }) => {
     (
       globalThis as unknown as { Buffer: { from(s: string): never } }
     ).Buffer.from(text);
-  await page.goto("http://127.0.0.1:8000");
+  await page.goto(base);
   await page.getByLabel("Username").fill("player");
   await page.getByLabel("Password").fill("synthetic test password");
   await page.getByText("Sign in", { exact: true }).click();
@@ -479,7 +500,7 @@ test("upload games to the inbox and file them", async ({ page }) => {
 });
 
 test("create and revoke an API token", async ({ page, playwright }) => {
-  await page.goto("http://127.0.0.1:8000");
+  await page.goto(base);
   await page.getByLabel("Username").fill("player");
   await page.getByLabel("Password").fill("synthetic test password");
   await page.getByText("Sign in", { exact: true }).click();
@@ -491,7 +512,7 @@ test("create and revoke an API token", async ({ page, playwright }) => {
   const app = await playwright.request.newContext({
     extraHTTPHeaders: { Authorization: "Bearer " + (await secret.innerText()) },
   });
-  const url = "http://127.0.0.1:8000/api/v1/";
+  const url = base + "/api/v1/";
   expect((await app.get(url + "library?page=0")).status()).toBe(200);
   expect((await app.post(url + "scan")).status()).toBe(403);
   for (const width of [1280, 375]) {
@@ -541,7 +562,7 @@ test("remove missing games after confirming", async ({ page }) => {
       },
     });
   });
-  await page.goto("http://127.0.0.1:8000");
+  await page.goto(base);
   await page.getByLabel("Username").fill("player");
   await page.getByLabel("Password").fill("synthetic test password");
   await page.getByText("Sign in", { exact: true }).click();
@@ -598,7 +619,7 @@ test("see a game's screenshots", async ({ page }) => {
   await page.route("**/api/v1/games/*/screenshots/*", (route) =>
     route.fulfill({ path: "public/icon192.png" }),
   );
-  await page.goto("http://127.0.0.1:8000");
+  await page.goto(base);
   await page.getByLabel("Username").fill("player");
   await page.getByLabel("Password").fill("synthetic test password");
   await page.getByText("Sign in", { exact: true }).click();

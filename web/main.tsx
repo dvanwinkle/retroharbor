@@ -74,6 +74,75 @@ function currentView(): View {
   return views.find(([key]) => key === hash)?.[0] ?? "library";
 }
 
+/** All sections on a wide screen; on a phone, the first four and a More menu. */
+function Tabs<K extends string>({
+  views,
+  view,
+  badges = {},
+}: {
+  views: readonly (readonly [K, string])[];
+  view: K;
+  badges?: Partial<Record<K, number>>;
+}) {
+  const [open, setOpen] = useState(false);
+  const nav = useRef<HTMLElement>(null);
+  const main = views.length > 5 ? views.slice(0, 4) : views;
+  const rest = views.slice(main.length);
+  const hidden = rest.reduce((n, [key]) => n + (badges[key] ?? 0), 0);
+  useEffect(() => setOpen(false), [view]);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: Event) => {
+      if (!nav.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const escape = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    addEventListener("pointerdown", away);
+    addEventListener("keydown", escape);
+    return () => {
+      removeEventListener("pointerdown", away);
+      removeEventListener("keydown", escape);
+    };
+  }, [open]);
+  const badge = (n?: number) =>
+    !!n && (
+      <span className="badge" aria-label={n + " waiting"}>
+        {n}
+      </span>
+    );
+  const link = ([key, label]: readonly [K, string]) => (
+    <a
+      key={key}
+      href={"#" + key}
+      aria-current={view === key ? "page" : undefined}
+      onClick={() => setOpen(false)}
+    >
+      {label}
+      {badge(badges[key])}
+    </a>
+  );
+  return (
+    <nav ref={nav} className="tabs" aria-label="Sections">
+      {main.map(link)}
+      {rest.length > 0 && (
+        <>
+          <button
+            type="button"
+            className={
+              "more-tab" + (rest.some(([key]) => key === view) ? " here" : "")
+            }
+            aria-expanded={open}
+            onClick={() => setOpen(!open)}
+          >
+            More
+            {badge(hidden)}
+          </button>
+          <div className={"rest" + (open ? " open" : "")}>{rest.map(link)}</div>
+        </>
+      )}
+    </nav>
+  );
+}
+
 function Brand() {
   return (
     <strong className="brand">
@@ -251,22 +320,7 @@ function Admin() {
 
   return (
     <>
-      <nav className="tabs" aria-label="Sections">
-        {views.map(([key, label]) => (
-          <a
-            key={key}
-            href={"#" + key}
-            aria-current={view === key ? "page" : undefined}
-          >
-            {label}
-            {!!badges[key] && (
-              <span className="badge" aria-label={badges[key] + " waiting"}>
-                {badges[key]}
-              </span>
-            )}
-          </a>
-        ))}
-      </nav>
+      <Tabs views={views} view={view} badges={badges} />
       <main ref={heading} className="content" tabIndex={-1}>
         {libraryError && (
           <p role="alert" className="alert">

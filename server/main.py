@@ -77,7 +77,12 @@ def create() -> FastAPI:
     ):
         raise ValueError("PLATFORMS must map folders to non-empty platform names")
     public = os.getenv("PUBLIC_URL", "").rstrip("/")
-    origins = [public] if public else ["http://localhost:8000", "http://127.0.0.1:8000"]
+    local = os.getenv("LOCAL_PORT", "8000")  # development on a second port
+    origins = (
+        [public]
+        if public
+        else [f"http://{h}:{local}" for h in ("localhost", "127.0.0.1")]
+    )
     if public and (
         not public.startswith("https://")
         or not urlsplit(public).hostname
