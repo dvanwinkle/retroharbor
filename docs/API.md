@@ -376,11 +376,13 @@ Hide uploads when `writable` is false. Send the raw file as the body, not a mult
   "requests": [
     { "person": 1, "offer": 1, "name": "junior", "title": "Future", "status": "pending", "game": null }
   ],
-  "waiting": [{ "id": 1, "title": "Future" }]
+  "waiting": [{ "id": 1, "title": "Future" }],
+  "games": 120,
+  "unrated": 14
 }
 ```
 
-`role` is `child` or `standard`. `name` in a request is the player's name, and `status` is `pending`, `approved`, `declined` or `cancelled`. Decide one with its `person` and `offer`, while `status` is `pending`; a second decision is a 409. A null `game` means the library has no file for it yet, and `waiting` lists approved titles that need one.
+`role` is `child` or `standard`. `name` in a request is the player's name, and `status` is `pending`, `approved`, `declined` or `cancelled`. Decide one with its `person` and `offer`, while `status` is `pending`; a second decision is a 409. `games` and `unrated` count the library and its games without an age rating. A null `game` means the library has no file for it yet, and `waiting` lists approved titles that need one.
 
 `GET /policies`:
 

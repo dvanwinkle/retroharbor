@@ -1303,6 +1303,10 @@ small.ok {
   }
 }
 
+.rules fieldset > .row + .row {
+  margin-top: 12px;
+}
+
 /* Cartridge look: games as cartridges on a console-grey shelf */
 :root[data-look="cartridge"] {
   --ink: #1e1d1b;

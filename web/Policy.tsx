@@ -20,18 +20,27 @@ export type Entry = {
   rules: Rules;
   devices: { name: string; today: number; policy_received: number }[];
 };
-const defaults: Rules = {
-  daily: 60,
-  weekly: 420,
-  start: 7,
-  school: 20,
-  weekend: 21,
-  esrb: "E",
-  pegi: "3",
-  unknown: false,
+/** No limits, the same as having no rules. */
+export const open: Rules = {
+  daily: 1440,
+  weekly: 10080,
+  start: 0,
+  school: 24,
+  weekend: 24,
+  esrb: "AO",
+  pegi: "18",
+  unknown: true,
   allow: [],
   deny: [],
 };
+
+/** Starting points for what a player sees. The first one is everything. */
+export const presets = [
+  { label: "Every game", esrb: "AO", pegi: "18" },
+  { label: "Young kids", esrb: "E", pegi: "3" },
+  { label: "Older kids", esrb: "E10+", pegi: "7" },
+  { label: "Teens", esrb: "T", pegi: "12" },
+];
 
 export function applyExceptions(
   rules: Rules,
@@ -101,11 +110,11 @@ export function Policy({
   entry?: Entry;
   reload: () => void;
 }) {
-  const [rules, setRules] = useState<Rules>(entry?.rules ?? defaults);
+  const [rules, setRules] = useState<Rules>(entry?.rules ?? open);
   const [names, setNames] = useState<Record<string, string>>({});
   const [saved, setSaved] = useState("");
   const { run, busy, alert } = useAction();
-  useEffect(() => setRules(entry?.rules ?? defaults), [entry?.revision]);
+  useEffect(() => setRules(entry?.rules ?? open), [entry?.revision]);
   const exceptions = rules.allow.length + rules.deny.length;
   useEffect(() => {
     if (exceptions) void titles(api).then(setNames, () => {});
@@ -139,7 +148,7 @@ export function Policy({
           <p className="note">
             Daily and weekly budgets apply on each device separately.
           </p>
-          {minuteFields.map(([key, label, max, presets]) => (
+          {minuteFields.map(([key, label, max, choices]) => (
             <div className="field" key={key}>
               <label htmlFor={"rule-" + person + "-" + key}>{label}</label>
               <span className="row">
@@ -158,7 +167,7 @@ export function Policy({
                 </span>
               </span>
               <span className="row">
-                {presets.map((m) => (
+                {choices.map((m) => (
                   <button
                     type="button"
                     key={m}
@@ -235,6 +244,23 @@ export function Policy({
         </fieldset>
         <fieldset>
           <legend>Ratings</legend>
+          <div className="row">
+            {presets.map(({ label, esrb, pegi }, i) => (
+              <button
+                type="button"
+                key={label}
+                className="chip"
+                aria-pressed={
+                  rules.esrb === esrb &&
+                  rules.pegi === pegi &&
+                  (i > 0 || rules.unknown)
+                }
+                onClick={() => update({ esrb, pegi, unknown: i === 0 })}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
           <div className="row">
             <label>
               ESRB limit{" "}

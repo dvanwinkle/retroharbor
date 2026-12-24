@@ -15,6 +15,11 @@ ESRB = ("E", "E10+", "T", "M", "AO")
 PEGI = ("3", "7", "12", "16", "18")
 
 
+# A game's own .json file wins over IGDB.
+RATING = """coalesce(nullif((select json_extract(cast(body as text),'$.rating') from media where game=g.id and kind='json'),''),
+ (select rating from igdb where game=g.id),'')"""
+
+
 class Rules(BaseModel):
     daily: int = Field(default=60, ge=0, le=1440)
     weekly: int = Field(default=420, ge=0, le=10080)
@@ -53,8 +58,7 @@ def permits(c: Connection, person: int, game: str | None) -> bool:
     if not policy:
         return True
     rating = c.exec_driver_sql(
-        "select json_extract(cast(body as text),'$.rating') from media where game=? and kind='json'",
-        (game,),
+        f"select {RATING} from games g where id=?", (game,)
     ).scalar()
     return allows(policy, game, rating)
 
@@ -66,9 +70,7 @@ def blocked(c: Connection, person: int | None) -> list[str]:
         return []
     return [
         r.id
-        for r in c.exec_driver_sql(
-            "select g.id,json_extract(cast(m.body as text),'$.rating') rating from games g left join media m on m.game=g.id and m.kind='json'"
-        )
+        for r in c.exec_driver_sql(f"select g.id,{RATING} rating from games g")
         if not allows(policy, r.id, r.rating)
     ]
 

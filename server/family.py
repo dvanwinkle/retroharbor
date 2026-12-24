@@ -9,13 +9,14 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import Connection, Engine
 
 from . import devices, tokens
-from .policy import permits
+from .policy import ESRB, PEGI, RATING, Rules, permits
 
 
 class Account(BaseModel):
     name: str = Field(pattern=r"^\S+$", max_length=60)
     password: str = Field(min_length=12, max_length=256)
     role: Literal["standard", "child"]
+    rules: Rules | None = None  # none means every game
 
 
 class Password(BaseModel):
@@ -112,6 +113,11 @@ def register(
                 "insert into people(name,password,role) values(?,?,?) returning id",
                 (form.name, password, form.role),
             ).scalar_one()
+            if form.rules:
+                c.exec_driver_sql(
+                    "insert into policies values(?,?,1,0)",
+                    (key, form.rules.model_dump_json()),
+                )
             c.exec_driver_sql(
                 "insert into audit(event) values(?)", (f"account created {key}",)
             )
@@ -182,7 +188,12 @@ def register(
     @private.get("/family")
     def family() -> dict[str, Any]:
         with db.connect() as c:
+            known = ",".join(f"'{r}'" for r in ESRB + PEGI)
             return {
+                "games": c.exec_driver_sql("select count(*) from games").scalar_one(),
+                "unrated": c.exec_driver_sql(
+                    f"select count(*) from games g where {RATING} not in ({known})"
+                ).scalar_one(),
                 "people": rows(c, "select id,name,role from people where active=1"),
                 "devices": rows(
                     c,

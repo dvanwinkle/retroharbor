@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { applyExceptions, type Entry } from "./Policy";
+import { applyExceptions, open, type Entry } from "./Policy";
 import type { FamilyData } from "./Family";
 import { Cover, Modal, plural, useAction, useConfirm, type Api } from "./ui";
 
@@ -811,11 +811,10 @@ function RulesDialog({
             const person = Number(f.get("person"));
             const mode = String(f.get("mode")) as "allow" | "deny" | "clear";
             const entry = policies?.find((p) => p.person === person);
-            if (!entry) return;
             void run(async () => {
               await api(
                 "policies/" + person,
-                applyExceptions(entry.rules, games, mode),
+                applyExceptions(entry?.rules ?? open, games, mode),
               );
               setDone(
                 "Saved. Devices receive the new rules on their next sync.",
@@ -829,15 +828,11 @@ function RulesDialog({
               <option value="" disabled>
                 Choose player
               </option>
-              {people.map((p) => {
-                const ready = policies?.some((x) => x.person === p.id);
-                return (
-                  <option key={p.id} value={p.id} disabled={!ready}>
-                    {p.name}
-                    {policies && !ready ? " · set up play rules first" : ""}
-                  </option>
-                );
-              })}
+              {people.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
             </select>
           </label>
           <fieldset>

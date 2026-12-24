@@ -37,11 +37,11 @@ export function Igdb({ api, onChanged }: { api: Api; onChanged: () => void }) {
     <section className="panel">
       <h2>Game details from IGDB</h2>
       <p className="note">
-        Optional. Fills in titles, descriptions, covers and screenshots for
-        games without your own <code>.json</code> or <code>.png</code> files,
-        which always win. Uses your own free Twitch developer app: create one at
-        dev.twitch.tv/console, then enter its Client ID and secret. IGDB is free
-        for non-commercial use.
+        Optional. Fills in titles, descriptions, age ratings, covers and
+        screenshots for games without your own <code>.json</code> or{" "}
+        <code>.png</code> files, which always win. Uses your own free Twitch
+        developer app: create one at dev.twitch.tv/console, then enter its
+        Client ID and secret. IGDB is free for non-commercial use.
       </p>
       {alert}
       {!status.configured ? (

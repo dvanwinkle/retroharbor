@@ -676,6 +676,36 @@ test("users keep their own collections and follow shared ones", async ({
   await page.getByLabel("Account type").selectOption("standard");
   await page.getByText("Create player").click();
   await expect(page.getByRole("heading", { name: "robin" })).toBeVisible();
+  await page.getByLabel("Player username").fill("wren");
+  await page.getByLabel("Player password").fill("synthetic child password");
+  await expect(page.getByLabel("Include unrated games")).toHaveCount(0);
+  await page
+    .getByLabel("Games they can see")
+    .selectOption("Older kids · up to E10+ or PEGI 7");
+  await expect(page.getByLabel("Include unrated games")).not.toBeChecked();
+  await expect(page.getByText(/have no rating/)).toBeVisible();
+  for (const width of [1280, 375]) {
+    await page.setViewportSize({ width, height: 812 });
+    await page.getByText("Create player").scrollIntoViewIfNeeded();
+    await check();
+    await page.screenshot({ path: `test-results/preset-${width}.png` });
+  }
+  await page.getByText("Create player").click();
+  const wren = page.getByRole("article", { name: "wren" });
+  await wren.getByText("Play rules · revision 1").click();
+  await expect(
+    wren.getByRole("button", { name: "Older kids" }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await expect(wren.getByLabel("Daily limit")).toHaveValue("1440");
+  await page.screenshot({
+    path: "test-results/preset-rules.png",
+    fullPage: true,
+  });
+  await check();
+  await wren.getByRole("button", { name: "Every game" }).click();
+  await wren.getByRole("button", { name: "Save rules" }).click();
+  await expect(wren.getByText("Play rules · revision 2")).toBeVisible();
+  await expect(wren.getByLabel("Allow unrated games")).toBeChecked();
   await page.getByRole("link", { name: /^Collections/ }).click();
   await page.getByLabel("New collection for everyone").fill("Harbor picks");
   await page.getByRole("button", { name: "Create" }).click();

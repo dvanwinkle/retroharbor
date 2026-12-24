@@ -30,6 +30,13 @@ COVER = "https://images.igdb.com/igdb/image/upload/t_cover_big/{}.png"
 SHOT = "https://images.igdb.com/igdb/image/upload/t_720p/{}.jpg"
 SHOTS = 10  # screenshots kept for a game
 BATCH = 25  # games whose screenshots are fetched before looking for new games
+# IGDB's names for the ratings that play rules know, strictest last.
+RATINGS = {
+    "ESRB": {"EC": "E", "E": "E", "E10": "E10+", "E10+": "E10+", "T": "T"}
+    | {"M": "M", "AO": "AO"},
+    "PEGI": {"3": "3", "THREE": "3", "7": "7", "SEVEN": "7", "12": "12"}
+    | {"TWELVE": "12", "16": "16", "SIXTEEN": "16", "18": "18", "EIGHTEEN": "18"},
+}
 IMAGE = re.compile(r"[A-Za-z0-9_]{1,40}")
 log = logging.getLogger(__name__)
 PAUSE = 0.26  # IGDB allows four requests a second.
@@ -262,11 +269,56 @@ def match(db: Engine, client: Client) -> None:
     sent = False
     while True:
         identify(db, client)
-        if not sent:  # details and covers go to handhelds, screenshots do not
+        rated = ratings(db, client)
+        # Details and ratings decide what handhelds get, screenshots do not.
+        if rated or not sent:
             devices.refresh(db)
             sent = True
         if not screenshots(db, client, tried):
             return
+
+
+def rating(found: Any) -> str:
+    """The ESRB rating among IGDB's, or else PEGI's."""
+    names: dict[str, set[str]] = {}
+    for r in found if isinstance(found, list) else []:
+        try:
+            names.setdefault(str(r["organization"]["name"]).strip().upper(), set()).add(
+                str(r["rating_category"]["rating"]).strip().upper()
+            )
+        except KeyError, TypeError:
+            continue
+    for organization, known in RATINGS.items():
+        given = {known[n] for n in names.get(organization, ()) if n in known}
+        if given:
+            return max(given, key=list(known.values()).index)
+    return ""
+
+
+def ratings(db: Engine, client: Client) -> bool:
+    """Look up the age ratings of matched games. False if there were none to do."""
+    with db.connect() as c:
+        waiting = list(
+            c.exec_driver_sql(
+                "select distinct match from igdb where state='matched' and rating is null order by match"
+            ).scalars()
+        )
+    for i in range(0, len(waiting), 500):
+        batch = waiting[i : i + 500]
+        ids = ",".join(str(int(x)) for x in batch)
+        rows = client.query(
+            "games",
+            "fields age_ratings.organization.name,age_ratings.rating_category.rating;"
+            f" where id = ({ids}); limit 500;",
+        )
+        found = {r.get("id"): rating(r.get("age_ratings")) for r in rows}
+        with db.begin() as c:
+            for key in batch:
+                c.exec_driver_sql(
+                    "update igdb set rating=? where match=? and rating is null",
+                    (found.get(key, ""), key),
+                )
+    return bool(waiting)
 
 
 def screenshots(db: Engine, client: Client, tried: set[str]) -> bool:
@@ -529,5 +581,5 @@ def register(admin: APIRouter, db: Engine) -> None:
                 "update igdb set state='matched',match=? where game=?",
                 (form.match, game),
             )
-        launch(igdb)  # for its screenshots
+        launch(igdb)  # for its rating and screenshots
         return {"state": "matched"}

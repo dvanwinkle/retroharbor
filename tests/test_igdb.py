@@ -35,6 +35,19 @@ DETAILS = {
 }
 
 
+def rated(organization, name):
+    return {
+        "organization": {"name": organization},
+        "rating_category": {"rating": name},
+    }
+
+
+RATED = {
+    "1": [rated("PEGI", "Seven"), rated("ESRB", "T"), rated("CERO", "A")],
+    "5": [rated("PEGI", "12"), {"id": 4}],
+}
+
+
 def fake(monkeypatch, shots=(), broken=()):
     searches = []
 
@@ -54,6 +67,11 @@ def fake(monkeypatch, shots=(), broken=()):
         text = body.decode()
         if url.endswith("/platforms"):
             return b'[{"id":33,"slug":"gb"}]'
+        if text.startswith("fields age_ratings"):
+            ids = text.split("(")[1].split(")")[0].split(",")
+            return json.dumps(
+                [{"id": int(x), "age_ratings": RATED.get(x, [])} for x in ids]
+            ).encode()
         if text.startswith("fields screenshots.image_id;"):
             ids = text.split("(")[1].split(")")[0].split(",")
             images = [{"id": 1, "image_id": x} for x in shots]
@@ -143,6 +161,54 @@ def test_matches_games_and_keeps_the_owners_metadata(folder, monkeypatch):  # no
         assert "Moon, Edited" in titles, "a sidecar added later replaces IGDB data"
         assert c.post("/api/v1/igdb/forget").is_success
         assert not c.get("/api/v1/igdb").json()["configured"]
+
+
+def test_age_ratings_decide_what_a_child_sees(folder, monkeypatch):  # noqa: F811
+    import sqlite3
+
+    fake(monkeypatch)
+    for name in ("Moon.gb", "Ocean - Blue Version.gb", "Fog.gb", "Lamp.gb"):
+        (folder / name).write_bytes(b"synthetic " + name.encode())
+    (folder / "Lamp.gb.json").write_text('{"title": "Lamp", "rating": "E"}')
+    form = {"client_id": "synthetic0id", "client_secret": "synthetic0secret"}
+    limits = {"esrb": "T", "pegi": "7", "unknown": False}
+    kids = {
+        "open": (None, {"Moon", "Lamp", "Fog", "Ocean"}),
+        "strict": ({"esrb": "E", "pegi": "3"}, {"Lamp"}),
+        "teen": (limits, {"Moon", "Lamp"}),
+        "unrated": ({**limits, "unknown": True}, {"Moon", "Lamp", "Fog"}),
+    }
+
+    def seen(c):
+        return {"Ocean" if g["id"] == ocean else g["title"] for g in view(c)["games"]}
+
+    with client() as c:
+        c.post("/api/v1/auth/setup", json=AUTH)
+        c.post("/api/v1/scan")
+        ocean = next(g["id"] for g in view(c)["games"] if "Ocean" in g["title"])
+        c.post("/api/v1/igdb/credentials", json=form)
+        c.post("/api/v1/igdb/match")
+        assert wait(c)["error"] == ""
+        family = c.get("/api/v1/family").json()
+        assert (family["games"], family["unrated"]) == (4, 1)
+        # A database from before ratings were kept fills them at the next lookup.
+        with sqlite3.connect(folder.parents[1] / "data/app.db") as db:
+            db.execute("update igdb set rating=null")
+        assert c.get("/api/v1/family").json()["unrated"] == 3
+        c.post("/api/v1/igdb/match")
+        wait(c)
+        ratings = {g["title"]: g["rating"] for g in view(c)["games"]}
+        assert ratings["Lamp"] == "E" and ratings["Fog"] == ""
+        assert sorted(g["rating"] for g in view(c)["games"]) == ["", "12", "E", "T"]
+        bad = {**AUTH, "name": "bad", "role": "child", "rules": {"esrb": "X"}}
+        assert c.post("/api/v1/people", json=bad).status_code == 422
+        for name, (rules, _) in kids.items():
+            body = {**AUTH, "name": name, "role": "child", "rules": rules}
+            assert c.post("/api/v1/people", json=body).is_success
+        assert len(c.get("/api/v1/policies").json()) == 3, "open needs no rules"
+        for name, (_, expected) in kids.items():
+            c.post("/api/v1/auth/login", json={**AUTH, "name": name})
+            assert seen(c) == expected, name
 
 
 def test_screenshots_are_kept_and_fetched_for_earlier_matches(folder, monkeypatch):  # noqa: F811

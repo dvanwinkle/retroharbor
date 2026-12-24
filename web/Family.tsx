@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Policy, Usage, type Entry } from "./Policy";
+import { open, Policy, presets, Usage, type Entry } from "./Policy";
 import {
   PasswordDialog,
   Pill,
@@ -28,6 +28,8 @@ export type FamilyData = {
     game: string | null;
   }[];
   waiting: { id: number; title: string }[];
+  games: number;
+  unrated: number;
 };
 
 export function Family({
@@ -46,6 +48,7 @@ export function Family({
   const [confirmation, confirm] = useConfirm();
   const [notice, tell] = useState("");
   const [resetting, reset] = useState<Item>();
+  const [preset, choose] = useState(0);
   const now = Date.now() / 1000;
   return (
     <>
@@ -90,7 +93,7 @@ export function Family({
                 <button
                   className="push"
                   disabled={busy}
-                  aria-label={"Allow 15 more minutes for " + p.name}
+                  aria-label={"+15 min now for " + p.name}
                   onClick={() =>
                     void run(async () => {
                       await api("policies/" + p.id + "/extend", {});
@@ -218,10 +221,18 @@ export function Family({
           onSubmit={(e) => {
             e.preventDefault();
             const form = e.currentTarget;
-            const body = Object.fromEntries(new FormData(form));
+            const { unknown, ...account } = Object.fromEntries(
+              new FormData(form),
+            );
+            const { esrb, pegi } = presets[preset];
+            const rules = preset
+              ? { ...open, esrb, pegi, unknown: !!unknown }
+              : null;
             void run(async () => {
-              await api("people", body);
+              await api("people", { ...account, rules });
               form.reset();
+              choose(0);
+              policies.load();
               reload();
             });
           }}
@@ -249,8 +260,32 @@ export function Family({
             <option value="child">Child</option>
             <option value="standard">Standard</option>
           </select>
+          <select
+            aria-label="Games they can see"
+            value={preset}
+            onChange={(e) => choose(Number(e.target.value))}
+          >
+            {presets.map((p, i) => (
+              <option key={p.label} value={i}>
+                {p.label}
+                {i ? ` · up to ${p.esrb} or PEGI ${p.pegi}` : ""}
+              </option>
+            ))}
+          </select>
+          {preset > 0 && (
+            <label className="inline">
+              <input type="checkbox" name="unknown" /> Include unrated games
+            </label>
+          )}
           <button disabled={busy}>Create player</button>
         </form>
+        <p className="note">
+          {preset > 0 &&
+            family &&
+            `${family.unrated} of ${plural(family.games, "game")} in the library ${family.unrated === 1 ? "has" : "have"} no rating. Ratings come from IGDB or your own files. `}
+          You can change this any time under the player’s Play rules. A child
+          also needs your approval for each game on a handheld.
+        </p>
       </section>
     </>
   );

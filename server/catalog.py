@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import Connection, Engine
 
 from .accounts import caller
-from .policy import blocked
+from .policy import RATING, blocked
 from .shelves import contents, visible
 
 
@@ -19,7 +19,7 @@ class Rename(BaseModel):
 
 
 # Its first argument is a JSON list of games to leave out.
-VIEW = """WITH inventory AS (
+VIEW = f"""WITH inventory AS (
  SELECT g.id,coalesce(json_extract(cast(m.body as text),'$.title'),g.title) title,
  json_extract(cast(m.body as text),'$.description') description,
  json_extract(cast(m.body as text),'$.genre') genre,
@@ -27,7 +27,7 @@ VIEW = """WITH inventory AS (
  json_extract(cast(m.body as text),'$.developer') developer,
  json_extract(cast(m.body as text),'$.publisher') publisher,
  json_extract(cast(m.body as text),'$.players') players,
- json_extract(cast(m.body as text),'$.rating') rating,
+ {RATING} rating,
  exists(select 1 from media where game=g.id and kind='png') cover,coalesce(p.label,g.platform) platform,
  (SELECT count(*) FROM files WHERE game=g.id AND present=1) copies
  FROM games g left join media m on m.game=g.id and m.kind='json' LEFT JOIN platform_names p ON p.source=g.platform
