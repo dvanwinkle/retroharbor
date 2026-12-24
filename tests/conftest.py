@@ -1,10 +1,24 @@
 import hashlib
+import random
 import secrets
+import socket
 import time
 
 import httpx
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+
+def free_port():
+    """Below the range systems use for outgoing connections, so nothing else
+    takes the port between this check and its use."""
+    while True:
+        port = random.randrange(20000, 30000)
+        try:
+            with socket.create_server(("", port)):
+                return port
+        except OSError:
+            continue
 
 
 class Signer(httpx.Auth):

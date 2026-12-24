@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 
 from server import provision
 from server.main import create
+from tests.conftest import free_port
 
 warnings.filterwarnings("ignore", message="DSA is deprecated")
 import asyncssh  # noqa: E402
@@ -26,12 +27,6 @@ URL = "http://localhost:8000"
 AUTH = {"name": "player", "password": "synthetic test password"}
 REMOTE = "/userdata/system/retroharbor"
 DEVICE_PASSWORD = "synthetic-handheld-secret"
-
-
-def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 class Handheld:

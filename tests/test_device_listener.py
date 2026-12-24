@@ -1,7 +1,6 @@
 import hashlib
 import http.client
 import json
-import socket
 import ssl
 
 import pytest
@@ -9,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from server import identity
 from server.main import create
+from tests.conftest import free_port
 
 URL = "http://localhost:8000"
 AUTH = {"name": "player", "password": "synthetic test password"}
@@ -51,12 +51,6 @@ def test_identity_rejects_shared_or_mismatched_files(tmp_path):
     cert.write_bytes(identity.ensure(other)[1].read_bytes())
     with pytest.raises(RuntimeError, match="does not match"):
         identity.ensure(tmp_path)
-
-
-def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 def device_request(port, method, path, body=None, headers=None):
