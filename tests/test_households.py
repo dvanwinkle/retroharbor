@@ -1,5 +1,6 @@
 """Users, app sign-in, and global, personal and handheld collections."""
 
+import hashlib
 import sqlite3
 import time
 
@@ -418,3 +419,44 @@ def test_upgrade_keeps_collections_and_what_handhelds_hold(tmp_path):
         assert rows("select collection from wants") == [(5,)]
         assert rows("select login,person from tokens") == [(0, None)]
         assert rows("pragma foreign_key_check") == []
+
+
+def test_a_game_that_comes_back_renamed_keeps_its_name_on_a_handheld(home):
+    """The handheld still has it under the old name, and refuses a new one."""
+    c, folder, ids, _, _ = home  # noqa: F811
+    token = "a" * 64
+    with data(folder) as db:
+        db.execute(
+            "update devices set token=? where id='ann1'",
+            (hashlib.sha256(token.encode()).hexdigest(),),
+        )
+    headers = {"Origin": URL, "X-Requested-With": "web"}
+    headers["Authorization"] = "Bearer " + token
+    agent = TestClient(c.app, base_url=URL, headers=headers)
+
+    def edit(**change):
+        shelf = shelf_of(c, "ann1")["id"]
+        assert c.post(f"{API}/collections/{shelf}", json=change).is_success
+
+    def finish():
+        body = {"revision": revision(folder, "ann1"), "status": "applied"}
+        assert agent.post(API + "/agent/report", json=body).is_success
+
+    edit(add=[ids["Star"], ids["Moon"]])
+    finish()
+    edit(remove=[ids["Star"]])  # while the handheld is off
+    (folder / "Star.gb").rename(folder / "Star (USA).gb")
+    c.post(API + "/scan")
+    eventually(lambda: view(c)["job"]["state"] == "complete")
+    edit(add=[ids["Star"]])
+    assert held(folder, "ann1") == {"Star", "Moon"}
+    [file] = [
+        f
+        for f in agent.get(API + "/agent/manifest").json()["files"]
+        if f["game"] == ids["Star"]
+    ]
+    assert agent.get(API + "/agent/files/" + file["id"]).content == b"synthetic Star"
+    edit(remove=[ids["Star"]])
+    finish()  # the handheld no longer has it, so the new name is fine
+    edit(add=[ids["Star"]])
+    assert held(folder, "ann1") == {"Star (USA)", "Moon"}

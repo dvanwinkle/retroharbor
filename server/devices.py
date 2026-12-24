@@ -256,8 +256,10 @@ def sync(c: Connection, key: str, force: bool = False) -> int:
     ]
     held = {r[:4] for r in old if r[4]}
     known: dict[str, list[tuple[Any, ...]]] = {}
-    for r in old:
-        known.setdefault(r[3], []).append(r[:4])
+    for r in c.exec_driver_sql(
+        "select path,sha,size,game from sent where device=? order by path", (key,)
+    ):
+        known.setdefault(r.game, []).append(tuple(r))
     kept = sorted(r for r in held if reasons.get(r[3]) == "missing")
     c.exec_driver_sql("savepoint syncing")
     c.exec_driver_sql("delete from desired where device=?", (key,))
@@ -277,7 +279,8 @@ def sync(c: Connection, key: str, force: bool = False) -> int:
             )
         ]
         # A handheld refuses a known game under a new name, so a file renamed
-        # in the library keeps the name it was sent with.
+        # in the library keeps the name it was sent with, even if the game left
+        # the collection and came back before the handheld synced.
         before_rename = known.get(game, [])
         same = sorted(r[1] for r in now) == sorted(r[1] for r in before_rename)
         rows += before_rename if same else now
@@ -288,6 +291,14 @@ def sync(c: Connection, key: str, force: bool = False) -> int:
             "insert into desired(device,id,path,sha,size,game,held) values(?,?,?,?,?,?,?)",
             (key, secrets.token_hex(16), *row, row in held),
         )
+    c.exec_driver_sql(
+        "delete from sent where device=:id and game in (select game from desired where device=:id)",
+        {"id": key},
+    )
+    c.exec_driver_sql(
+        "insert into sent select device,path,sha,size,game from desired where device=?",
+        (key,),
+    )
     if not force and snapshot(c, key) == before:
         c.exec_driver_sql("rollback to syncing")
         c.exec_driver_sql("release syncing")
@@ -567,5 +578,9 @@ def register(
                 if form.status == "applied":
                     c.exec_driver_sql(
                         "update desired set held=1 where device=?", (d.id,)
+                    )
+                    c.exec_driver_sql(
+                        "delete from sent where device=:id and game not in (select game from desired where device=:id)",
+                        {"id": d.id},
                     )
             return {"ok": True}
