@@ -175,9 +175,12 @@ class Archive:
             note = ""
             if self.counts:
                 found = self.match(want)
-                note = (
-                    self.bring(want, *found) if found else "It isn’t in your archive."
-                )
+                if not found:
+                    note = "It isn’t in your archive."
+                elif not os.access(self.root, os.W_OK):
+                    note = "The library is read-only, so it can’t be added."
+                else:
+                    note = self.bring(want, *found)
             if note != want.note:
                 with self.db.begin() as c:
                     c.exec_driver_sql(
@@ -202,8 +205,11 @@ class Archive:
             self.tried[want.id] = attempt
             return f"{Path(path).name} is damaged or uses an unsupported format."
         except OSError:
-            log.exception("Copying a wanted game from the archive failed")
-            return "It couldn’t be copied. Check the archive and library storage."
+            # Storage can come back, so this is tried again. Log it once.
+            note = "It couldn’t be copied. Check the archive and library storage."
+            if want.note != note:
+                log.exception("Copying a wanted game from the archive failed")
+            return note
 
     def place(self, want: Any, into: str, path: str, f: BinaryIO) -> None:
         name = Path(path).name

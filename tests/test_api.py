@@ -381,6 +381,16 @@ def test_device_lifecycle(folder, monkeypatch, signer):
             for f in c.get(agent + "manifest", auth=device_key).json()["files"]
         ]
         assert paths == ["gb/Moon.gb", "gb/Star.gb"], "the edit reached the device"
+        # Renaming a file in the library must not change what a handheld has.
+        (folder / "Star.gb").rename(folder / "Star (USA).gb")
+        c.post("/api/v1/scan")
+        view(c)
+        assert c.post(edit, json={"name": "Again", "add": [star]}).is_success
+        listed = c.get(agent + "manifest", auth=device_key).json()
+        assert [f["path"] for f in listed["files"]] == ["gb/Moon.gb", "gb/Star.gb"]
+        assert listed["revision"] == 2
+        moved = c.get(agent + "files/" + listed["files"][1]["id"], auth=device_key)
+        assert moved.content == b"another synthetic game"
         emptied = c.post(edit, json={"remove": [game, star]})
         assert emptied.is_success, "a handheld may be left without games"
         assert c.get(agent + "manifest", auth=device_key).json()["files"] == []

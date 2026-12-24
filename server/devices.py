@@ -110,7 +110,7 @@ def chunks(stream: BinaryIO, count: int) -> Iterator[bytes]:
             count -= len(block)
 
 
-def download(req: Request, root: Path, row: Any) -> Response:
+def download(req: Request, root: Path, row: Any, path: str) -> Response:
     size = row.size
     start, end = 0, size - 1
     headers = {"Accept-Ranges": "bytes", "ETag": '"' + row.sha + '"'}
@@ -126,7 +126,7 @@ def download(req: Request, root: Path, row: Any) -> Response:
             )
         headers["Content-Range"] = f"bytes {start}-{end}/{size}"
     try:
-        f = open_regular(root, row.path)
+        f = open_regular(root, path)
         if os.fstat(f.fileno()).st_size != size:
             f.close()
             raise OSError
@@ -247,14 +247,18 @@ def sync(c: Connection, key: str, force: bool = False) -> int:
     before = snapshot(c, key)
     # An installed game stays while its file is missing, for example when the
     # storage is offline. Removing it from the library removes it here too.
-    held = [
+    old = [
         tuple(r)
         for r in c.exec_driver_sql(
-            "select path,sha,size,game from desired where device=? and held=1 order by path",
+            "select path,sha,size,game,held from desired where device=? order by path",
             (key,),
         )
     ]
-    kept = [r for r in held if reasons.get(r[3]) == "missing"]
+    held = {r[:4] for r in old if r[4]}
+    known: dict[str, list[tuple[Any, ...]]] = {}
+    for r in old:
+        known.setdefault(r[3], []).append(r[:4])
+    kept = sorted(r for r in held if reasons.get(r[3]) == "missing")
     c.exec_driver_sql("savepoint syncing")
     c.exec_driver_sql("delete from desired where device=?", (key,))
     c.exec_driver_sql("delete from extras where device=?", (key,))
@@ -262,7 +266,7 @@ def sync(c: Connection, key: str, force: bool = False) -> int:
     for game in sorted(games):
         if game in reasons:
             continue
-        rows += [
+        now = [
             tuple(r)
             for r in c.exec_driver_sql(
                 """with recursive parts(path) as (
@@ -272,6 +276,11 @@ def sync(c: Connection, key: str, force: bool = False) -> int:
                 (game, game),
             )
         ]
+        # A handheld refuses a known game under a new name, so a file renamed
+        # in the library keeps the name it was sent with.
+        before_rename = known.get(game, [])
+        same = sorted(r[1] for r in now) == sorted(r[1] for r in before_rename)
+        rows += before_rename if same else now
     for game in sorted({r[3] for r in rows}):
         include(c, key, game)
     for row in rows:
@@ -529,7 +538,12 @@ def register(
 
             if d.person and not permits(c, d.person, row.game):
                 raise HTTPException(403, "Blocked by policy")
-            return download(req, root, row)
+            # The library's file may have been renamed or moved since.
+            path = c.exec_driver_sql(
+                "select path from files where sha=? and size=? and present=1 order by path!=?,path limit 1",
+                (row.sha, row.size, row.path),
+            ).scalar()
+            return download(req, root, row, path or row.path)
 
     @api.post("/agent/report")
     def report(req: Request, form: Report) -> dict[str, bool]:

@@ -138,6 +138,23 @@ def test_says_why_a_game_cannot_be_used(stock, monkeypatch):
         assert listed(c)["Rust"]["state"] == "arrived"
 
 
+def test_read_only_library(stock, monkeypatch):
+    (stock / "Moon.zip").write_bytes(packed(Moon__gb=b"moon"))
+    root = stock.parents[2]
+    with client() as c:
+        [moon] = start(c, monkeypatch, "Moon")
+        want(c, monkeypatch, moon)
+        root.chmod(0o555)
+        try:
+            c.app.state.archive.run()
+        finally:
+            root.chmod(0o755)
+        assert listed(c)["Moon"]["state"] == "waiting"
+        assert "read-only" in listed(c)["Moon"]["detail"]
+        settle(c)
+        assert listed(c)["Moon"]["state"] == "arrived"
+
+
 def test_paths_inside_a_zip_cannot_escape(stock, monkeypatch):
     (stock / "Moon.zip").write_bytes(packed(**{"../../../../evil__gb": b"moon"}))
     with client() as c:
