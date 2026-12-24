@@ -559,6 +559,12 @@ small {
   border-radius: 12px;
   padding: 6px 6px 6px 14px;
 }
+.removed {
+  background: var(--sunk);
+  border-radius: 12px;
+  padding: 2px 14px;
+  margin: 8px 0;
+}
 .grid {
   list-style: none;
   padding: 0;

@@ -16,7 +16,7 @@ curl -H "Authorization: Bearer $TOKEN" "https://games.example.org/api/v1/library
 - **Read and manage** tokens also use the POST routes. Each such call is audited.
 - A token is shown once, and the server keeps only its hash. Store it in the phone's keychain or a secret store, never in source control or a URL. Revoke it in Settings and it stops working right away.
 - Use the address you open RetroHarbor with. Requests for any other host are refused. Web pages on other sites cannot call the API, because the server sends no CORS headers.
-- Tokens cannot manage accounts, passwords, IGDB credentials, play rules or other tokens. They cannot pair, set up, approve or revoke handhelds, or restore saves. They cannot download game files.
+- Tokens cannot manage accounts, passwords, IGDB credentials, play rules or other tokens. They cannot pair, set up, approve or revoke handhelds, or restore saves. They cannot remove missing games or download game files.
 
 POST bodies are JSON unless noted. Errors return `{"detail": "..."}` with 401 for an unknown or revoked token, 403 for something the token may not do, 404 for something unknown, 409 for a conflict and 422 for invalid input. `/openapi.json` lists every route, including ones tokens cannot use. All paths below start with `/api/v1`.
 

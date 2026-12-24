@@ -35,6 +35,7 @@ from . import (
     igdb,
     inbox,
     integrations,
+    missing,
     policy,
     provision,
     saves,
@@ -357,6 +358,7 @@ def create() -> FastAPI:
             }
 
     catalog.register(private, db, public)
+    missing.register(private, db, root)
 
     @private.get("/identity")
     def server_identity() -> dict[str, Any]:

@@ -76,6 +76,11 @@ function pageList(current: number, count: number) {
   );
 }
 
+type Removed = {
+  removed: number;
+  kept: { title: string; reason: string }[];
+};
+
 export function Library({
   api,
   data,
@@ -92,6 +97,7 @@ export function Library({
   const [dialog, setDialog] = useState<
     "collect" | "rules" | "link" | "rename"
   >();
+  const [notice, setNotice] = useState<Removed>();
   const last = useRef(-1);
   const job = data.job;
   const scanning = job?.state === "queued" || job?.state === "running";
@@ -153,6 +159,39 @@ export function Library({
         select([]);
         refresh();
       });
+  }
+
+  async function removeMissing(game?: Game) {
+    const count = game ? 1 : data.missing;
+    const ok = await confirm({
+      title: game
+        ? "Remove " + game.title + "?"
+        : "Remove " + plural(count, "missing game") + "?",
+      points: [
+        "Removes details, artwork and collection membership. This cannot be undone.",
+        "No game files are deleted. A file you add back later is a new entry.",
+        "Games with save backups stay.",
+        ...(game || data.missing === data.matched
+          ? []
+          : ["Includes missing games your other filters are hiding."]),
+        "If a whole system is missing, check your storage first.",
+      ],
+      confirm: game ? "Remove game" : "Remove games",
+      danger: true,
+    });
+    if (!ok) return;
+    setDetail(undefined);
+    setNotice(undefined);
+    await run(async () => {
+      setNotice(
+        await api<Removed>("games/remove-missing", {
+          games: game ? [game.id] : null,
+          count,
+        }),
+      );
+      select([]);
+      refresh();
+    });
   }
 
   return (
@@ -274,6 +313,35 @@ export function Library({
               ))}
               <button className="chip quiet" onClick={() => set(cleared)}>
                 Clear all
+              </button>
+            </div>
+          )}
+          {notice && (
+            <div className="removed" role="status">
+              <p>{plural(notice.removed, "game")} removed.</p>
+              {notice.kept.length > 0 && (
+                <>
+                  <p>{plural(notice.kept.length, "game")} kept:</p>
+                  <ul>
+                    {notice.kept.map((k, i) => (
+                      <li key={i}>
+                        <b>{k.title}</b>: {k.reason}
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
+            </div>
+          )}
+          {filters.health === "missing" && data.missing > 0 && (
+            <div className="shelf">
+              <span>These files were gone at the last scan.</span>
+              <button
+                className="quiet small"
+                disabled={busy || scanning}
+                onClick={() => void removeMissing()}
+              >
+                Remove all {data.missing} missing
               </button>
             </div>
           )}
@@ -452,6 +520,7 @@ export function Library({
           collections={data.collections}
           selected={selected.includes(detail.id)}
           onToggle={() => toggle(visible.indexOf(detail), false)}
+          onRemove={() => void removeMissing(detail)}
           onClose={() => setDetail(undefined)}
         />
       )}
@@ -614,12 +683,14 @@ function Detail({
   collections,
   selected,
   onToggle,
+  onRemove,
   onClose,
 }: {
   game: Game;
   collections: Shelf[];
   selected: boolean;
   onToggle: () => void;
+  onRemove: () => void;
   onClose: () => void;
 }) {
   const shelves = collections.filter((c) => game.shelves.includes(c.id));
@@ -664,6 +735,11 @@ function Detail({
         <button className={selected ? "quiet" : ""} onClick={onToggle}>
           {selected ? "Deselect" : "Select"}
         </button>
+        {!game.copies && (
+          <button className="danger" onClick={onRemove}>
+            Remove from library
+          </button>
+        )}
       </div>
     </Modal>
   );

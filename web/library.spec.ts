@@ -516,3 +516,74 @@ test("create and revoke an API token", async ({ page, playwright }) => {
   expect((await app.get(url + "library?page=0")).status()).toBe(401);
   await app.dispose();
 });
+
+test("remove missing games after confirming", async ({ page }) => {
+  let gone = true;
+  const sent: unknown[] = [];
+  await page.route("**/api/v1/library?*", async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    if (gone && json.games) {
+      json.missing = 2;
+      json.games.forEach((g: { copies: number }, i: number) => {
+        if (i < 2) g.copies = 0;
+      });
+    }
+    await route.fulfill({ response, json });
+  });
+  await page.route("**/api/v1/games/remove-missing", async (route) => {
+    sent.push(route.request().postDataJSON());
+    gone = false;
+    await route.fulfill({
+      json: {
+        removed: 1,
+        kept: [{ title: "Star Quest", reason: "It has save backups." }],
+      },
+    });
+  });
+  await page.goto("http://127.0.0.1:8000");
+  await page.getByLabel("Username").fill("player");
+  await page.getByLabel("Password").fill("synthetic test password");
+  await page.getByText("Sign in", { exact: true }).click();
+  await page.locator(".card .open").first().click();
+  await page.getByRole("button", { name: "Remove from library" }).click();
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("button", { name: "Close" }).click();
+  expect(sent).toEqual([]);
+  // The filter is applied by the server, so the mocked games need its reply.
+  await page.route("**/api/v1/library?*health=missing*", async (route) => {
+    const url = route.request().url().replace("health=missing", "health=");
+    const response = await route.fetch({ url });
+    const json = await response.json();
+    json.missing = gone ? 2 : 0;
+    json.games = gone ? json.games.slice(0, 2) : [];
+    json.matched = json.games.length;
+    json.games.forEach((g: { copies: number }) => (g.copies = 0));
+    await route.fulfill({ response, json });
+  });
+  await page.getByRole("button", { name: /^Missing\s*2$/ }).click();
+  const all = page.getByRole("button", { name: "Remove all 2 missing" });
+  await expect(all).toBeVisible();
+  for (const width of [1280, 375]) {
+    await page.setViewportSize({ width, height: 812 });
+    expect(
+      (await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id),
+    ).toEqual([]);
+  }
+  await all.click();
+  await expect(page.getByRole("dialog")).toContainText("cannot be undone");
+  await page.screenshot({ path: "test-results/missing.png" });
+  await page.getByRole("button", { name: "Remove games" }).click();
+  await expect(page.getByText("1 game removed.")).toBeVisible();
+  await expect(page.getByText("It has save backups.")).toBeVisible();
+  await expect(all).toHaveCount(0);
+  expect(sent).toEqual([{ games: null, count: 2 }]);
+  expect(
+    (await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id),
+  ).toEqual([]);
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true);
+});
