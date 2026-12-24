@@ -3,9 +3,13 @@
 import json
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException, Query, Response
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import Engine
+from sqlalchemy import Connection, Engine
+
+from .accounts import caller
+from .policy import blocked
+from .shelves import contents, visible
 
 
 class Rename(BaseModel):
@@ -14,6 +18,7 @@ class Rename(BaseModel):
     label: str = Field(min_length=1, max_length=80)
 
 
+# Its first argument is a JSON list of games to leave out.
 VIEW = """WITH inventory AS (
  SELECT g.id,coalesce(json_extract(cast(m.body as text),'$.title'),g.title) title,
  json_extract(cast(m.body as text),'$.description') description,
@@ -26,21 +31,25 @@ VIEW = """WITH inventory AS (
  exists(select 1 from media where game=g.id and kind='png') cover,coalesce(p.label,g.platform) platform,
  (SELECT count(*) FROM files WHERE game=g.id AND present=1) copies
  FROM games g left join media m on m.game=g.id and m.kind='json' LEFT JOIN platform_names p ON p.source=g.platform
+ WHERE g.id NOT IN (select value from json_each(?))
 ) """
 
 SCREENSHOTS = "(select json_group_array(image) from (select image from screenshots where game=inventory.id order by position)) screenshots"
 
 
-def describe(row: Any) -> dict[str, Any]:
+def describe(row: Any, shelves: set[int]) -> dict[str, Any]:
     return dict(
         row._mapping,
-        shelves=json.loads(row.shelves),
+        shelves=[s for s in json.loads(row.shelves) if s in shelves],
         screenshots=json.loads(row.screenshots),
     )
 
 
-def register(router: APIRouter, db: Engine, public: str) -> None:
-    @router.post("/platforms")
+def register(admin: APIRouter, router: APIRouter, db: Engine, public: str) -> None:
+    def hidden(c: Connection, req: Request) -> str:
+        return json.dumps(blocked(c, caller(req).person))
+
+    @admin.post("/platforms")
     def rename(form: Rename) -> dict[str, str]:
         with db.begin() as c:
             if not c.exec_driver_sql(
@@ -55,22 +64,25 @@ def register(router: APIRouter, db: Engine, public: str) -> None:
         return {"label": form.label}
 
     @router.get("/games/{key}")
-    def game(key: str) -> dict[str, Any]:
+    def game(req: Request, key: str) -> dict[str, Any]:
         with db.connect() as c:
+            shelves = {r.id for r in visible(c, caller(req))}
             row = c.exec_driver_sql(
                 VIEW
                 + "select *,(select json_group_array(collection) from members where game=inventory.id) shelves,"
                 + SCREENSHOTS
                 + " from inventory where id=?",
-                (key,),
+                (hidden(c, req), key),
             ).first()
         if not row:
             raise HTTPException(404, "Unknown game")
-        return describe(row)
+        return describe(row, shelves)
 
     @router.get("/games/{key}/screenshots/{image}")
-    def screenshot(key: str, image: str) -> Response:
+    def screenshot(req: Request, key: str, image: str) -> Response:
         with db.connect() as c:
+            if key in blocked(c, caller(req).person):
+                raise HTTPException(404, "No such screenshot")
             body = c.exec_driver_sql(
                 "select body from screenshots where game=? and image=?", (key, image)
             ).scalar()
@@ -78,18 +90,9 @@ def register(router: APIRouter, db: Engine, public: str) -> None:
             raise HTTPException(404, "No such screenshot")
         return Response(body, media_type="image/jpeg")
 
-    @router.get("/collections")
-    def collections() -> list[dict[str, Any]]:
-        with db.connect() as c:
-            return [
-                dict(r._mapping, games=json.loads(r.games))
-                for r in c.exec_driver_sql(
-                    "select id,name,(select json_group_array(game) from members where collection=collections.id) games from collections order by name"
-                )
-            ]
-
     @router.get("/library")
     def library(
+        req: Request,
         page: int | None = Query(None, ge=0, le=10000000),
         q: str = Query("", max_length=255),
         platform: str = "",
@@ -99,6 +102,8 @@ def register(router: APIRouter, db: Engine, public: str) -> None:
     ) -> dict[str, Any]:
         with db.connect() as c:
             c.exec_driver_sql("begin")
+            who = caller(req)
+            hide = hidden(c, req)
             job = c.exec_driver_sql(
                 "select * from jobs order by id desc limit 1"
             ).first()
@@ -108,31 +113,39 @@ def register(router: APIRouter, db: Engine, public: str) -> None:
                 ).all()
             )
             groups = [
-                dict(r._mapping, games=[])
-                for r in c.exec_driver_sql("select * from collections order by name")
+                {"id": r.id, "name": r.name, "kind": r.kind, "games": []}
+                for r in visible(c, who)
             ]
+            lookup = {g["id"]: g["games"] for g in groups}
             if page is None:
-                lookup = {g["id"]: g["games"] for g in groups}
-                for row in c.exec_driver_sql("select * from members"):
-                    lookup[row.collection].append(row.game)
+                for row in c.exec_driver_sql(
+                    "select * from members where game not in (select value from json_each(?))",
+                    (hide,),
+                ):
+                    if row.collection in lookup:
+                        lookup[row.collection].append(row.game)
             totals = c.exec_driver_sql(
                 VIEW
-                + "select count(*) total,count(*) filter(where copies=0) missing,count(*) filter(where copies>1) duplicates from inventory"
+                + "select count(*) total,count(*) filter(where copies=0) missing,count(*) filter(where copies>1) duplicates from inventory",
+                (hide,),
             ).one()
             platforms: dict[str, int] = dict(
                 c.exec_driver_sql(
                     VIEW
-                    + "select platform,count(*) from inventory group by platform order by platform"
+                    + "select platform,count(*) from inventory group by platform order by platform",
+                    (hide,),
                 ).all()
             )
             conditions = ["instr(lower(title),lower(?))"]
-            args: list[Any] = [q]
+            args: list[Any] = [hide, q]
             if platform:
                 conditions.append("platform=?")
                 args.append(platform)
             if shelf:
-                conditions.append("id in (select game from members where collection=?)")
-                args.append(shelf)
+                if shelf not in lookup:
+                    raise HTTPException(404, "Unknown collection")
+                conditions.append("id in (select value from json_each(?))")
+                args.append(json.dumps(contents(c, shelf)))
             if health:
                 conditions.append(
                     {
@@ -159,7 +172,9 @@ def register(router: APIRouter, db: Engine, public: str) -> None:
             if page is not None:
                 sql += " limit 40 offset ?"
                 args.append(page * 40)
-            games = [describe(r) for r in c.exec_driver_sql(sql, tuple(args))]
+            games = [
+                describe(r, set(lookup)) for r in c.exec_driver_sql(sql, tuple(args))
+            ]
             return dict(
                 totals._mapping,
                 games=games,

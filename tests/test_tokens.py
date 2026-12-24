@@ -32,9 +32,9 @@ def test_tokens_read_or_manage_until_revoked(folder):  # noqa: F811
         assert read.get(API + "/library?page=0").json()["matched"] == 1
         assert read.post(API + "/collections", json=made).status_code == 403
         shelf = manage.post(API + "/collections", json=made).json()["id"]
-        assert read.get(API + "/collections").json() == [
-            {"id": shelf, "name": "Pocket", "games": [star]}
-        ]
+        [listed] = read.get(API + "/collections").json()
+        assert (listed["id"], listed["kind"]) == (shelf, "global")
+        assert (listed["name"], listed["games"]) == ("Pocket", [star])
         game = read.get(API + "/games/" + star).json()
         assert (game["title"], game["shelves"]) == ("Star", [shelf])
         assert read.get(API + "/games/unknown").status_code == 404

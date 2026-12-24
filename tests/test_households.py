@@ -1,0 +1,351 @@
+"""Users, app sign-in, and global, personal and handheld collections."""
+
+import sqlite3
+
+import pytest
+from alembic import command
+from alembic.config import Config
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+
+from tests.test_api import AUTH, URL, client, folder, view  # noqa: F401
+
+API = "/api/v1"
+
+
+def data(folder):  # noqa: F811
+    db = sqlite3.connect(folder.parents[1] / "data/app.db")
+    db.execute("pragma foreign_keys=on")
+    return db
+
+
+def sign_in(c, name, password=AUTH["password"]):
+    """Sign in the way a phone app does: no cookies and no web headers."""
+    fresh = TestClient(c.app, base_url=URL)
+    reply = fresh.post(
+        API + "/auth/token", json={"name": name, "password": password, "app": "Phone"}
+    )
+    assert reply.is_success, reply.text
+    fresh.headers["Authorization"] = "Bearer " + reply.json()["token"]
+    fresh.cookies.clear()
+    return fresh, reply.json()
+
+
+def add_user(c, name, role="standard"):
+    reply = c.post(API + "/people", json={**AUTH, "name": name, "role": role})
+    return reply.json()["id"]
+
+
+def add_device(c, folder, key, person=None):  # noqa: F811
+    with data(folder) as db:
+        db.execute(
+            "insert into devices(id,name,token,state) values(?,?,?,'pending')",
+            (key, key, key),
+        )
+    assert c.post(f"{API}/devices/{key}/access/approve").is_success
+    assert c.post(f"{API}/devices/{key}/owner", json={"person": person}).is_success
+
+
+def make(c, name, *games, follow=()):
+    reply = c.post(
+        API + "/collections",
+        json={"name": name, "games": list(games), "follow": list(follow)},
+    )
+    assert reply.status_code == 201, reply.text
+    return reply.json()["id"]
+
+
+def shelf_of(c, device):
+    return next(s for s in c.get(API + "/collections").json() if s["device"] == device)
+
+
+def held(folder, device):  # noqa: F811
+    with data(folder) as db:
+        return {
+            p.partition("/")[2].removesuffix(".gb")
+            for (p,) in db.execute("select path from desired where device=?", (device,))
+        }
+
+
+def revision(folder, device):  # noqa: F811
+    with data(folder) as db:
+        return db.execute(
+            "select revision from devices where id=?", (device,)
+        ).fetchone()[0]
+
+
+@pytest.fixture
+def home(request):
+    """An administrator, two users with handhelds, and four games."""
+    path = request.getfixturevalue("folder")
+    for name in ("Star", "Moon", "Fog", "Tide"):
+        (path / f"{name}.gb").write_bytes(b"synthetic " + name.encode())
+    with client() as c:
+        c.post(API + "/auth/setup", json=AUTH)
+        c.post(API + "/scan")
+        ids = {g["title"]: g["id"] for g in view(c)["games"]}
+        ann, bob = add_user(c, "Ann"), add_user(c, "Bob")
+        add_device(c, path, "ann1", ann)
+        add_device(c, path, "ann2", ann)
+        add_device(c, path, "bob1", bob)
+        yield c, path, ids, ann, bob
+
+
+def test_app_sign_in(home):
+    c, folder, _, ann, _ = home  # noqa: F811
+    phone, reply = sign_in(c, "ann")
+    assert (reply["role"], reply["person"], reply["name"]) == ("standard", ann, "Ann")
+    session = phone.get(API + "/session").json()
+    assert session["signed"] and session["person"] == {"id": ann, "name": "Ann"}
+    assert phone.get(API + "/player").is_success
+    for route in ("family", "tokens", "inbox", "saves", "policies"):
+        assert phone.get(f"{API}/{route}").status_code == 403, route
+    for route in ("scan", "tokens", "people", "devices/ann1/owner", "pairing"):
+        assert phone.post(f"{API}/{route}", json={}).status_code == 403, route
+
+    fresh = TestClient(c.app, base_url=URL)
+    wrong = {"name": "ann", "password": "not the right password"}
+    assert fresh.post(API + "/auth/token", json=wrong).status_code == 401
+    web = {"Origin": "https://other.example"}
+    good = {"name": "ann", "password": AUTH["password"]}
+    assert fresh.post(API + "/auth/token", json=good, headers=web).status_code == 403
+
+    [listed] = c.get(API + "/tokens").json()
+    assert (listed["name"], listed["access"], listed["person"]) == (
+        "Phone",
+        "user",
+        "Ann",
+    )
+    assert phone.post(API + "/logout").is_success
+    assert phone.get(API + "/player").status_code == 401
+
+    idle, _ = sign_in(c, "ann")
+    with data(folder) as db:
+        db.execute("update tokens set created=0,used=null")
+    assert idle.get(API + "/player").status_code == 401, "unused for 90 days"
+    phone, _ = sign_in(c, "ann")
+    assert c.post(f"{API}/people/{ann}/disable").is_success
+    assert phone.get(API + "/player").status_code == 401
+
+
+def test_owner_app_sign_in(home):
+    c, *_ = home
+    phone, reply = sign_in(c, AUTH["name"])
+    assert (reply["role"], reply["person"]) == ("admin", None)
+    assert phone.get(API + "/session").json()["role"] == "admin"
+    assert make(phone, "Everyone")
+    assert phone.get(API + "/tokens").status_code == 403, "still limited like a token"
+    assert phone.post(API + "/logout").is_success
+    assert phone.get(API + "/library").status_code == 401
+
+
+def test_sign_in_attempts_are_limited(home):
+    c, *_ = home
+    fresh = TestClient(c.app, base_url=URL)
+    wrong = {"name": "ann", "password": "not the right password"}
+    codes = [fresh.post(API + "/auth/token", json=wrong).status_code for _ in range(9)]
+    assert codes == [401] * 8 + [429]
+
+
+def test_who_may_see_and_change_collections(home):
+    c, _, ids, ann, bob = home
+    shared = make(c, "Party", ids["Star"])
+    a, _ = sign_in(c, "Ann")
+    b, _ = sign_in(c, "Bob")
+
+    mine = make(a, "Party", ids["Fog"], follow=[shared])  # the name is hers to use
+    assert a.post(API + "/collections", json={"name": "party"}).status_code == 409
+    seen = {s["id"]: s for s in a.get(API + "/collections").json()}
+    assert (seen[shared]["kind"], seen[shared]["editable"]) == ("global", False)
+    assert (seen[mine]["kind"], seen[mine]["editable"]) == ("personal", True)
+    assert seen[mine]["games"] == [ids["Fog"]] and seen[mine]["total"] == 2
+    assert seen[mine]["follows"] == [{"id": shared, "name": "Party", "kind": "global"}]
+    assert {s["device"] for s in seen.values()} == {None, "ann1", "ann2"}
+    detail = a.get(f"{API}/collections/{mine}").json()["contents"]
+    assert {(g["title"], g["own"], tuple(g["from"])) for g in detail} == {
+        ("Fog", True, ()),
+        ("Star", False, (shared,)),
+    }
+
+    # Only the administrator changes global ones.
+    for path, body in (
+        (f"/collections/{shared}", {"add": [ids["Fog"]]}),
+        (f"/collections/{shared}", {"name": "Mine now"}),
+        (f"/collections/{shared}/remove", {}),
+    ):
+        assert a.post(API + path, json=body).status_code == 403
+    # Another user's, and even the administrator's view, leave hers out.
+    for other in (b, c):
+        assert mine not in {s["id"] for s in other.get(API + "/collections").json()}
+        assert other.get(f"{API}/collections/{mine}").status_code == 404
+        assert other.post(f"{API}/collections/{mine}/remove").status_code == 404
+        assert other.get(f"{API}/library?shelf={mine}").status_code == 404
+    star = c.get(f"{API}/games/{ids['Fog']}").json()
+    assert star["shelves"] == [], "membership does not reveal it either"
+
+    # What can follow what.
+    hers = shelf_of(a, "ann1")["id"]
+
+    def edit(who, key, source):
+        body = {"follow": [source]}
+        return who.post(f"{API}/collections/{key}", json=body).status_code
+
+    assert edit(a, hers, mine) == 200
+    assert edit(a, hers, shared) == 200
+    assert edit(a, mine, hers) == 404, "a handheld's cannot be followed"
+    assert edit(b, shelf_of(b, "bob1")["id"], mine) == 404
+    assert edit(c, shared, make(c, "Second")) == 409
+    second = make(a, "Second")
+    assert edit(a, second, mine) == 409, "personal ones follow global ones only"
+
+    page = a.get(f"{API}/library?page=0&shelf={mine}").json()
+    assert {g["title"] for g in page["games"]} == {"Fog", "Star"}
+    assert page["total"] == 4, "the whole library is everyone's"
+    assert a.post(f"{API}/collections/{mine}", json={"add": ["x"]}).status_code == 409
+
+
+def test_handhelds_follow_and_add_single_games(home):
+    c, folder, ids, ann, bob = home  # noqa: F811
+    shared = make(c, "Everyone", ids["Star"])
+    a, _ = sign_in(c, "Ann")
+    b, _ = sign_in(c, "Bob")
+    assert [d["id"] for d in a.get(API + "/devices").json()] == ["ann1", "ann2"]
+    for path in ("sync", "assign"):
+        reply = b.post(f"{API}/devices/ann1/{path}", json={"collection": None})
+        assert reply.status_code == 404
+
+    mine = make(a, "Mine", ids["Fog"], follow=[shared])
+    one, two = (shelf_of(a, d) for d in ("ann1", "ann2"))
+    edit = f"{API}/collections/{one['id']}"
+    assert a.post(edit, json={"name": "New"}).status_code == 409
+    assert a.post(edit + "/remove").status_code == 409
+    assert a.post(edit, json={"follow": [mine], "add": [ids["Tide"]]}).is_success
+    assert held(folder, "ann1") == {"Star", "Fog", "Tide"}
+    assert held(folder, "ann2") == set() and two["total"] == 0
+
+    # A change to a global collection reaches handhelds through a personal one.
+    before = revision(folder, "ann1")
+    c.post(f"{API}/collections/{shared}", json={"add": [ids["Moon"]]})
+    assert held(folder, "ann1") == {"Star", "Moon", "Fog", "Tide"}
+    assert revision(folder, "ann1") == before + 1
+    # One that changes nothing on it does not make it sync again.
+    c.post(f"{API}/collections/{shared}", json={"add": [ids["Tide"]]})
+    assert revision(folder, "ann1") == before + 1
+    states = a.get(edit).json()["contents"]
+    assert {g["state"] for g in states} == {"queued"}
+    with data(folder) as db:
+        db.execute("update devices set applied=revision where id='ann1'")
+
+    # A missing file leaves an installed game alone and holds nothing up.
+    (folder / "Moon.gb").unlink()
+    c.post(API + "/scan")
+    view(c)
+    c.post(f"{API}/collections/{shared}", json={"remove": [ids["Star"]]})
+    assert held(folder, "ann1") == {"Moon", "Fog", "Tide"}
+    assert a.post(f"{API}/devices/ann2/assign", json={"collection": mine}).is_success
+    assert held(folder, "ann2") == {"Fog", "Tide"}
+    moon = next(
+        g
+        for g in a.get(f"{API}/collections/{two['id']}").json()["contents"]
+        if g["title"] == "Moon"
+    )
+    assert moon["state"] == "missing"
+
+    # Removing the global collection leaves the rest in place.
+    assert c.post(f"{API}/collections/{shared}/remove").is_success
+    assert held(folder, "ann1") == {"Fog", "Tide"}
+    assert c.get(f"{API}/library").json()["total"] == 4, "games stay in the library"
+
+    # A new owner does not inherit the old one's collections.
+    assert c.post(f"{API}/devices/ann1/owner", json={"person": bob}).is_success
+    assert held(folder, "ann1") == {"Tide"}
+    assert {d["id"] for d in b.get(API + "/devices").json()} == {"ann1", "bob1"}
+    assert c.post(f"{API}/devices/ann1/owner", json={"person": 99}).status_code == 404
+    with data(folder) as db:
+        assert db.execute("pragma foreign_key_check").fetchall() == []
+
+
+def test_a_childs_handheld_needs_approval(home):
+    c, folder, ids, *_ = home  # noqa: F811
+    shared = make(c, "Everyone", ids["Star"], ids["Moon"])
+    kid = add_user(c, "Kid", "child")
+    add_device(c, folder, "kid1", kid)
+    k, _ = sign_in(c, "Kid")
+    for path in ("find", "find/systems", "wants"):
+        assert k.get(f"{API}/{path}").status_code == 403
+    assert k.post(API + "/wants", json={"id": 7}).status_code == 403
+
+    shelf = shelf_of(k, "kid1")["id"]
+    edit = f"{API}/collections/{shelf}"
+    assert k.post(edit, json={"follow": [shared], "add": [ids["Fog"]]}).is_success
+    assert held(folder, "kid1") == set()
+    states = lambda: {  # noqa: E731
+        g["title"]: g["state"] for g in k.get(edit).json()["contents"]
+    }
+    assert set(states().values()) == {"approval"}
+    [asked] = c.get(API + "/family").json()["requests"]
+    assert (asked["title"], asked["status"]) == ("Fog", "pending"), "only what it added"
+    c.post(f"{API}/requests/{kid}/{asked['offer']}/approved")
+    assert held(folder, "kid1") == {"Fog"}, "approval sends it"
+    assert c.post(edit, json={"add": [ids["Star"]]}).is_success
+    assert held(folder, "kid1") == {"Fog", "Star"}, "the owner adding it approves it"
+
+    # Rules hide games from the library and take them off the handheld.
+    rules = {"unknown": True, "deny": [ids["Fog"]]}
+    c.post(f"{API}/policies/{kid}", json=rules)
+    assert held(folder, "kid1") == {"Star"}
+    assert "Fog" not in states()
+    page = k.get(API + "/library?page=0").json()
+    assert page["total"] == page["matched"] == 3
+    assert k.get(f"{API}/games/{ids['Fog']}").status_code == 404
+    assert k.post(edit, json={"add": [ids["Fog"]]}).status_code == 409
+
+
+def test_upgrade_keeps_collections_and_what_handhelds_hold(tmp_path):
+    engine = create_engine(f"sqlite:///{tmp_path}/app.db")
+
+    def upgrade(to):
+        with engine.begin() as c:
+            c.exec_driver_sql("pragma foreign_keys=on")
+            cfg = Config()
+            cfg.set_main_option("script_location", "server/migrations")
+            cfg.attributes["connection"] = c
+            command.upgrade(cfg, to)
+
+    upgrade("018")
+    with engine.begin() as c:
+        for sql in (
+            "insert into games values('g1','Star','GB'),('g2','Moon','GB')",
+            "insert into collections values(3,'Pocket'),(5,'Spare')",
+            "insert into members values(3,'g1'),(5,'g2')",
+            "insert into devices(id,name,state,collection,revision,applied) values"
+            "('d1','Purple','approved',3,4,4),('d2','Old','approved',null,1,1),"
+            "('d3','Gone','revoked',3,1,1),('d4','New','pending',null,0,0)",
+            "insert into desired values('d1','f1','gb/Star.gb','s',1,'g1'),('d2','f2','gb/Moon.gb','s',1,'g2')",
+            "insert into wants(id,name,systems,folders,collection) values(7,'Fog','[]','[]',5)",
+            "insert into tokens(name,hash,manage) values('Phone','h',1)",
+        ):
+            c.exec_driver_sql(sql)
+    upgrade("head")
+    with engine.begin() as c:
+        rows = lambda sql: [tuple(r) for r in c.exec_driver_sql(sql)]  # noqa: E731
+        assert rows("select id,name from collections where device is null") == [
+            (3, "Pocket"),
+            (5, "Spare"),
+        ]
+        assert rows(
+            "select d.id,s.name,f.source from devices d join collections s on s.id=d.collection left join follows f on f.collection=s.id order by d.id"
+        ) == [("d1", "Purple", 3), ("d2", "Old", None)]
+        assert rows(
+            "select game from members m join collections s on s.id=m.collection where device='d2'"
+        ) == [("g2",)]
+        assert rows("select id,revision from devices order by id") == [
+            ("d1", 4),
+            ("d2", 1),
+            ("d3", 1),
+            ("d4", 0),
+        ], "no handheld is told to sync"
+        assert rows("select count(*) from desired") == [(2,)]
+        assert rows("select collection from wants") == [(5,)]
+        assert rows("select login,person from tokens") == [(0, None)]
+        assert rows("pragma foreign_key_check") == []

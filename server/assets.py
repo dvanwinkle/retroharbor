@@ -13,6 +13,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import Connection, Engine
 
+from .accounts import caller
 from .devices import authorize, open_regular
 from .discs import InvalidDisc
 
@@ -150,7 +151,9 @@ def include(c: Connection, key: str, game: str) -> None:
             )
 
 
-def register(admin: APIRouter, api: APIRouter, db: Engine, root: Path) -> None:
+def register(
+    admin: APIRouter, members: APIRouter, api: APIRouter, db: Engine, root: Path
+) -> None:
     @admin.get("/firmware")
     def list_firmware() -> list[dict[str, Any]]:
         with db.connect() as c:
@@ -161,9 +164,13 @@ def register(admin: APIRouter, api: APIRouter, db: Engine, root: Path) -> None:
                 )
             ]
 
-    @admin.get("/covers/{game}")
-    def cover(game: str) -> Response:
+    @members.get("/covers/{game}")
+    def cover(req: Request, game: str) -> Response:
+        from .policy import blocked
+
         with db.connect() as c:
+            if game in blocked(c, caller(req).person):
+                raise HTTPException(404, "No artwork")
             body = c.exec_driver_sql(
                 "select body from media where game=? and kind='png'", (game,)
             ).scalar()

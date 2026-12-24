@@ -12,8 +12,6 @@ from sqlalchemy import Connection, Engine
 from . import devices
 
 SAVES = "It has save backups."
-STUCK = "A handheld’s collection has other missing games. Take the missing games out of it first."
-DIRECT = "A handheld still has it. Send that handheld a collection first."
 BACK = "Its file is back. Rescan the library."
 
 
@@ -57,41 +55,14 @@ def drop(c: Connection, games: list[str]) -> None:
         c.exec_driver_sql("delete from games where id=?", (game,))
 
 
-def remove(c: Connection, games: list[str], kept: dict[str, str]) -> list[str]:
-    """Remove what handhelds can accept. A collection that one cannot sync
-    without its missing games keeps them, and nothing else is held up."""
-    while games:
-        chosen = json.dumps(games)
-        shelves = {
-            shelf: set(
-                c.exec_driver_sql(
-                    "select game from members where collection=? and game in (select value from json_each(?))",
-                    (shelf, chosen),
-                ).scalars()
-            )
-            for shelf in c.exec_driver_sql(
-                "select distinct collection from members where game in (select value from json_each(?))",
-                (chosen,),
-            )
-            .scalars()
-            .all()
-        }
-        c.exec_driver_sql("savepoint removal")
-        drop(c, games)
-        for shelf, members in shelves.items():
-            try:
-                devices.resync(c, shelf)
-            except HTTPException as exc:
-                c.exec_driver_sql("rollback to removal")
-                reason = STUCK if "is missing" in exc.detail else str(exc.detail)
-                kept.update(dict.fromkeys(members, reason))
-                games = [g for g in games if g not in members]
-                break
-        else:
-            c.exec_driver_sql("release removal")
-            return games
-        c.exec_driver_sql("release removal")
-    return []
+def remove(c: Connection, games: list[str]) -> None:
+    holders = c.exec_driver_sql(
+        "select distinct device from desired join devices d on d.id=device where d.state='approved' and game in (select value from json_each(?))",
+        (json.dumps(games),),
+    ).all()
+    drop(c, games)
+    for row in holders:
+        devices.sync(c, row.device, force=True)
 
 
 def register(admin: APIRouter, db: Engine, root: Path) -> None:
@@ -124,18 +95,13 @@ def register(admin: APIRouter, db: Engine, root: Path) -> None:
                 raise HTTPException(409, "The library looks empty. Check its storage.")
             saved = set(c.exec_driver_sql("select game from saves").scalars())
             kept = {k: SAVES for k in titles if k in saved}
-            # Assigned before collections were tracked, so nothing resyncs it.
-            for game in c.exec_driver_sql(
-                "select game from desired join devices d on d.id=device where d.state='approved' and d.collection is null"
-            ).scalars():
-                if game in titles:
-                    kept[game] = DIRECT
             for row in c.exec_driver_sql(
                 "select game,path from files where present=0 and game is not null"
             ).all():
                 if row.game in titles and exists(root / row.path):
                     kept[row.game] = BACK
-            removed = remove(c, [k for k in titles if k not in kept], kept)
+            removed = [k for k in titles if k not in kept]
+            remove(c, removed)
             for key in removed:
                 c.exec_driver_sql(
                     "insert into audit(event) values(?)",

@@ -8,6 +8,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import Connection, Engine
 
+from . import devices
 from .devices import authorize
 
 ESRB = ("E", "E10+", "T", "M", "AO")
@@ -40,21 +41,43 @@ class Receipt(BaseModel):
     days: dict[date, int] = Field(max_length=100)
 
 
-def permits(c: Connection, person: int, game: str | None) -> bool:
+def rules(c: Connection, person: int | None) -> Rules | None:
     raw = c.exec_driver_sql(
         "select rules from policies where person=?", (person,)
     ).scalar()
-    if not raw:
-        return True
-    policy = Rules.model_validate_json(raw)
-    if game in policy.deny:
-        return False
-    if game in policy.allow:
+    return Rules.model_validate_json(raw) if raw else None
+
+
+def permits(c: Connection, person: int, game: str | None) -> bool:
+    policy = rules(c, person)
+    if not policy:
         return True
     rating = c.exec_driver_sql(
         "select json_extract(cast(body as text),'$.rating') from media where game=? and kind='json'",
         (game,),
     ).scalar()
+    return allows(policy, game, rating)
+
+
+def blocked(c: Connection, person: int | None) -> list[str]:
+    """Library games a user's rules hide. The administrator has no rules."""
+    policy = rules(c, person)
+    if not policy:
+        return []
+    return [
+        r.id
+        for r in c.exec_driver_sql(
+            "select g.id,json_extract(cast(m.body as text),'$.rating') rating from games g left join media m on m.game=g.id and m.kind='json'"
+        )
+        if not allows(policy, r.id, r.rating)
+    ]
+
+
+def allows(policy: Rules, game: str | None, rating: str | None) -> bool:
+    if game in policy.deny:
+        return False
+    if game in policy.allow:
+        return True
     if rating in ESRB:
         return ESRB.index(rating) <= ESRB.index(policy.esrb)
     if rating in PEGI:
@@ -99,6 +122,7 @@ def register(admin: APIRouter, api: APIRouter, db: Engine) -> None:
                 "insert into audit(event) values(?)",
                 (f"policy {person} revision {rev}",),
             )
+            devices.resync_person(c, person)
             return {"revision": rev}
 
     @admin.post("/policies/{person}/extend")

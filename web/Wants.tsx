@@ -6,7 +6,9 @@ type Want = {
   year: number | null;
   systems: string[];
   collection: number | null;
-  state: "waiting" | "arrived" | "sent";
+  state: "waiting" | "importing" | "arrived" | "sent";
+  by: string | null;
+  editable: boolean;
   file: string;
   detail: string;
 };
@@ -15,7 +17,7 @@ type Status = {
   collections: { id: number; name: string; devices: string[] }[];
 };
 
-export function Wants({ api }: { api: Api }) {
+export function Wants({ api, admin = false }: { api: Api; admin?: boolean }) {
   const { data, error, load } = usePoll<Status>(api, "wants", 5000);
   const { run, busy, alert } = useAction();
   if (!data)
@@ -26,7 +28,8 @@ export function Wants({ api }: { api: Api }) {
     ) : (
       <Skeleton />
     );
-  const waiting = data.items.filter((w) => w.state === "waiting").length;
+  const here = (w: Want) => w.state === "arrived" || w.state === "sent";
+  const waiting = data.items.filter((w) => !here(w)).length;
   const post = (path: string, body: object) =>
     void run(() => api(path, body).then(load));
   return (
@@ -43,10 +46,16 @@ export function Wants({ api }: { api: Api }) {
       {data.items.length ? (
         <section className="panel">
           <p className="note">
-            Put a file in the <a href="#inbox">Inbox</a>, such as your own
-            cartridge dump. When it matches a game here, the game is ticked off
-            and added to the collection you choose. Handhelds using that
-            collection sync it.
+            {admin ? (
+              <>
+                A game in your archive folder is added to the library for
+                everyone. Otherwise put its file in the{" "}
+                <a href="#inbox">Inbox</a>.
+              </>
+            ) : (
+              "A game the household already has a file for is added to the library for everyone."
+            )}{" "}
+            Choose a collection to send it on to a handheld.
           </p>
           <ul className="list wants">
             {data.items.map((w) => {
@@ -59,12 +68,15 @@ export function Wants({ api }: { api: Api }) {
                     <strong>{w.name}</strong>
                     <p className="note">
                       {[w.systems.join(", "), w.year]
+                        .concat(w.by ? "wanted by " + w.by : [])
                         .filter(Boolean)
                         .join(" · ")}
                     </p>
                     <p className="row inbox-steps">
                       {w.state === "waiting" ? (
                         <Pill>Waiting for a file</Pill>
+                      ) : w.state === "importing" ? (
+                        <Pill tone="warn">Adding to the library</Pill>
                       ) : (
                         <Pill tone="good">In library</Pill>
                       )}
@@ -75,21 +87,15 @@ export function Wants({ api }: { api: Api }) {
                       )}
                       {w.file && <span className="note">{w.file}</span>}
                     </p>
-                    {w.detail && (
-                      <p className="alert" role="status">
-                        Couldn’t add it to the collection: {w.detail}
-                      </p>
-                    )}
+                    {w.detail && <p className="note">{w.detail}</p>}
                   </div>
-                  <div className="row">
+                  <div className="row" hidden={!w.editable}>
                     {w.state !== "sent" && (
                       <label>
-                        {w.state === "waiting"
-                          ? "When it arrives"
-                          : "Add to collection"}
+                        {!here(w) ? "When it arrives" : "Add to collection"}
                         <select
                           aria-label={
-                            (w.state === "waiting"
+                            (!here(w)
                               ? "When it arrives: "
                               : "Add to collection: ") + w.name
                           }
@@ -115,13 +121,11 @@ export function Wants({ api }: { api: Api }) {
                     <button
                       type="button"
                       className="quiet"
-                      aria-label={
-                        (w.state === "waiting" ? "Remove " : "Clear ") + w.name
-                      }
+                      aria-label={(!here(w) ? "Remove " : "Clear ") + w.name}
                       disabled={busy}
                       onClick={() => post(`wants/${w.id}/remove`, {})}
                     >
-                      {w.state === "waiting" ? "Remove" : "Clear"}
+                      {!here(w) ? "Remove" : "Clear"}
                     </button>
                   </div>
                 </li>

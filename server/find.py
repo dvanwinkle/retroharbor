@@ -9,13 +9,14 @@ from pathlib import Path
 from threading import Lock
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException, Query, Response
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import Engine
 
-from . import igdb, wants
+from . import igdb, shelves, wants
+from .accounts import adult
 from .assets import valid_png
-from .inbox import folders
+from .inbox import Inbox, folders
 
 PAGE = 40
 COVERS = 400  # kept in memory, so paging back does not fetch them again
@@ -116,13 +117,16 @@ def releases(
 class Want(BaseModel):
     id: int = Field(gt=0)
     system: str = Field(default="", max_length=40)
+    collection: int | None = Field(default=None, gt=0)
 
 
-def register(admin: APIRouter, db: Engine, root: Path) -> None:
+def register(members: APIRouter, db: Engine, root: Path, box: Inbox) -> None:
     finder = Finder(db, root)
 
-    @admin.get("/find/systems")
-    def systems() -> dict[str, Any]:
+    # IGDB is not filtered by age, so children cannot browse it.
+    @members.get("/find/systems")
+    def systems(req: Request) -> dict[str, Any]:
+        adult(req)
         with db.connect() as c:
             if not igdb.credentials(c):
                 return {"configured": False, "systems": []}
@@ -134,13 +138,15 @@ def register(admin: APIRouter, db: Engine, root: Path) -> None:
             "systems": sorted(unique.values(), key=lambda s: s["name"].lower()),
         }
 
-    @admin.get("/find")
+    @members.get("/find")
     def find(
+        req: Request,
         q: str = Query("", max_length=120),
         system: str = Query("", max_length=40),
         sort: Literal["name", "popular", "newest"] = "name",
         page: int = Query(0, ge=0, le=1000),
     ) -> dict[str, Any]:
+        adult(req)
         platforms = finder.platforms()
         if system and system not in platforms:
             raise HTTPException(404, "IGDB does not list that system.")
@@ -185,8 +191,10 @@ def register(admin: APIRouter, db: Engine, root: Path) -> None:
             games.append(game)
         return {"games": games, "more": len(rows) > PAGE}
 
-    @admin.post("/wants", status_code=201)
-    def want(form: Want) -> dict[str, int]:
+    @members.post("/wants", status_code=201)
+    def want(req: Request, form: Want) -> dict[str, int]:
+        """Want a game for the household. It is filed for everyone once found."""
+        who = adult(req)
         platforms = finder.platforms()
         if form.system and form.system not in platforms:
             raise HTTPException(404, "IGDB does not list that system.")
@@ -200,8 +208,10 @@ def register(admin: APIRouter, db: Engine, root: Path) -> None:
         if not folders:
             raise HTTPException(409, "That game wasn’t released for your systems.")
         with db.begin() as c:
+            if form.collection:
+                shelves.find(c, who, form.collection, edit=True)
             c.exec_driver_sql(
-                "insert or ignore into wants(id,name,year,cover,system,systems,folders) values(?,?,?,?,?,?,?)",
+                "insert or ignore into wants(id,name,year,cover,system,systems,folders,person,collection) values(?,?,?,?,?,?,?,?,?)",
                 (
                     form.id,
                     game["name"],
@@ -210,13 +220,17 @@ def register(admin: APIRouter, db: Engine, root: Path) -> None:
                     form.system,
                     json.dumps(game["systems"]),
                     json.dumps(folders),
+                    who.person,
+                    form.collection,
                 ),
             )
+        box.wake.set()
         return {"id": form.id}
 
-    @admin.get("/find/cover/{image}")
-    def cover(image: str) -> Response:
+    @members.get("/find/cover/{image}")
+    def cover(req: Request, image: str) -> Response:
         """Covers come through the server, so browsers never contact IGDB."""
+        adult(req)
         if not re.fullmatch(r"[A-Za-z0-9_]{1,40}", image):
             raise HTTPException(404, "Unknown cover")
         body = finder.covers.get(image)

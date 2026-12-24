@@ -13,9 +13,10 @@ import secrets
 import stat
 import time
 import xml.etree.ElementTree as ET
+from collections.abc import Callable
 from pathlib import Path
 from threading import Event, Lock
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -24,6 +25,9 @@ from sqlalchemy import Connection, Engine
 from . import igdb, wants
 from .discs import DESCRIPTORS, TRACKS
 from .library import FORMATS
+
+if TYPE_CHECKING:
+    from .archive import Archive
 
 log = logging.getLogger(__name__)
 
@@ -189,9 +193,13 @@ class Inbox:
         self.uploaded: set[str] = set()
         self.writable = False
 
-    def worker(self, stop: Event) -> None:
+    def worker(self, stop: Event, fill: Callable[[], None]) -> None:
         while not stop.is_set():
             waiting = False
+            try:
+                fill()
+            except Exception:
+                log.exception("Filling wanted games failed")
             try:
                 waiting = self.process()
             except Exception:
@@ -502,9 +510,12 @@ class Decision(BaseModel):
     system: str | None = Field(default=None, pattern=FOLDER.pattern)
 
 
-def register(admin: APIRouter, db: Engine, root: Path, box: Inbox) -> None:
+def register(
+    admin: APIRouter, db: Engine, root: Path, box: Inbox, stock: "Archive"
+) -> None:
     @admin.get("/inbox")
     def status() -> dict[str, Any]:
+        stock.load()
         with db.connect() as c:
             listed = items(c)
             configured = igdb.credentials(c) is not None
@@ -515,6 +526,12 @@ def register(admin: APIRouter, db: Engine, root: Path, box: Inbox) -> None:
             "dats": [
                 {"system": k, "games": v} for k, v in sorted(box.dats.counts.items())
             ],
+            "archive": {
+                "systems": [
+                    {"system": k, "games": v} for k, v in sorted(stock.counts.items())
+                ],
+                "unknown": stock.unknown,
+            },
             "items": listed,
         }
 

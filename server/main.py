@@ -19,12 +19,12 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Respons
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import create_engine, event
-from sqlalchemy.exc import IntegrityError
+from pydantic import BaseModel, Field
+from sqlalchemy import Connection, create_engine, event
 from starlette.concurrency import run_in_threadpool
 
 from . import (
+    archive,
     assets,
     catalog,
     device_listener,
@@ -39,10 +39,12 @@ from . import (
     policy,
     provision,
     saves,
+    shelves,
     signatures,
     tokens,
     wants,
 )
+from .accounts import Caller
 from .library import recover, worker
 
 
@@ -51,17 +53,8 @@ class Credentials(BaseModel):
     password: str = Field(min_length=12, max_length=256)
 
 
-class Collection(BaseModel):
-    model_config = ConfigDict(str_strip_whitespace=True)
-    name: str = Field(min_length=1, max_length=80)
-    games: list[str] = Field(max_length=5000)
-
-
-class CollectionEdit(BaseModel):
-    model_config = ConfigDict(str_strip_whitespace=True)
-    name: str | None = Field(default=None, min_length=1, max_length=80)
-    add: list[str] = Field(default_factory=list, max_length=5000)
-    remove: list[str] = Field(default_factory=list, max_length=5000)
+class AppSignIn(Credentials):
+    app: str = Field(default="App", min_length=1, max_length=60)
 
 
 class Look(BaseModel):
@@ -71,6 +64,9 @@ class Look(BaseModel):
 def create() -> FastAPI:
     data = Path(os.getenv("DATA_DIR", "data")).resolve()
     root = Path(os.getenv("LIBRARY_DIR", "library")).absolute()
+    archive_dir = Path(
+        os.getenv("ARCHIVE_DIR") or root / ".retroharbor" / "archive"
+    ).absolute()
     mapping: dict[str, str] = json.loads(os.getenv("PLATFORMS") or "{}")
     if not isinstance(mapping, dict) or not all(
         isinstance(v, str) and v.strip() for v in mapping.values()
@@ -132,7 +128,7 @@ def create() -> FastAPI:
             stop = Event()
             thread = Thread(target=worker, args=(db, root, mapping, stop), daemon=True)
             thread.start()
-            filing = Thread(target=box.worker, args=(stop,), daemon=True)
+            filing = Thread(target=box.worker, args=(stop, stock.run), daemon=True)
             filing.start()
             listener = None
             try:
@@ -153,7 +149,9 @@ def create() -> FastAPI:
 
     state: dict[str, str] = {}
     box = inbox.Inbox(db, root)
+    stock = archive.Archive(db, root, archive_dir, box)
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None)
+    app.state.archive = stock  # so tests can run a pass without the worker
     api = APIRouter(prefix="/api/v1")
     hasher = PasswordHasher()
     guard = Lock()
@@ -161,25 +159,29 @@ def create() -> FastAPI:
     def digest(token: str) -> str:
         return hashlib.sha256(token.encode()).hexdigest()
 
-    def principal(req: Request) -> tuple[int | None, str]:
+    def identify(req: Request) -> Caller:
+        if tokens.presented(req):
+            return tokens.authorize(db, req)
         with db.connect() as c:
             row = c.exec_driver_sql(
                 "select person,coalesce(role,'admin') from sessions left join people on people.id=person where token=? and expires>unixepoch() and (person is null or active=1)",
                 (digest(req.cookies.get("session", "")),),
             ).first()
-            if not row:
-                raise HTTPException(401, "Sign in again.")
-            return row[0], row[1]
+        if not row:
+            raise HTTPException(401, "Sign in again.")
+        return Caller(row[0], row[1])
+
+    def anyone(req: Request) -> None:
+        """Any signed-in account. Routes narrow it down with the caller."""
+        req.state.caller = identify(req)
 
     def admin(req: Request) -> None:
-        if tokens.presented(req):
-            tokens.authorize(db, req)
-            return
-        if principal(req)[0] is not None:
+        anyone(req)
+        if not req.state.caller.admin:
             raise HTTPException(403, "Administrator required")
 
     def member(req: Request) -> int:
-        person, _ = principal(req)
+        person = identify(req).person
         if person is None:
             raise HTTPException(403, "Player required")
         return person
@@ -241,7 +243,14 @@ def create() -> FastAPI:
                     )
                     # A page on another site cannot send this header, and a token
                     # never uses the session. Apps may carry a proxy's cookies.
-                    and not (tokens.presented(req) and "origin" not in req.headers)
+                    # An app signs in the same way, with a password instead.
+                    and not (
+                        "origin" not in req.headers
+                        and (
+                            tokens.presented(req)
+                            or req.url.path == "/api/v1/auth/token"
+                        )
+                    )
                     and (
                         req.headers.get("origin") not in origins
                         or req.headers.get("x-requested-with") != "web"
@@ -269,16 +278,68 @@ def create() -> FastAPI:
             theme = c.exec_driver_sql(
                 "select value from settings where key='theme'"
             ).scalar()
-        try:
-            role = principal(req)[1]
-        except HTTPException:
-            role = None
+            try:
+                who = identify(req)
+            except HTTPException:
+                who = None
+            person = (
+                who
+                and c.exec_driver_sql(
+                    "select id,name from people where id=?", (who.person,)
+                ).first()
+            )
+        role = who.role if who else None
         return {
             "setup": setup,
             "signed": bool(role),
             "role": role,
+            "person": dict(person._mapping) if person else None,
             "theme": theme or "harbor",
         }
+
+    def check(c: Connection, form: Credentials) -> tuple[int | None, str]:
+        """The account for a username and password: its person ID and role."""
+        if (
+            c.exec_driver_sql(
+                "select count(*) from audit where event='denied' and at>unixepoch()-60"
+            ).scalar_one()
+            >= 8
+        ):
+            raise HTTPException(429, "Wait one minute before trying again.")
+        row = (
+            c.exec_driver_sql(
+                "select id,name,password,role from people where name=? and active=1",
+                (form.name,),
+            ).first()
+            or c.exec_driver_sql(
+                "select null id,name,password,'admin' role from admin"
+            ).first()
+        )
+        if not row:
+            raise HTTPException(409, "Set up the server first.")
+        try:
+            hasher.verify(row.password, form.password)
+            if row.name.casefold() != form.name.casefold():
+                raise VerifyMismatchError
+        except VerifyMismatchError:
+            c.exec_driver_sql("insert into audit(event) values('denied')")
+            c.commit()
+            raise HTTPException(401, "Check your username and password.") from None
+        return row.id, row.role
+
+    @api.post("/auth/token")
+    def app_sign_in(form: AppSignIn) -> dict[str, Any]:
+        """Sign an app in. Its token acts as this account until it signs out,
+        goes unused for 90 days or is revoked."""
+        with guard, db.begin() as c:
+            person, role = check(c, form)
+            _, secret = tokens.issue(c, form.app, person is None, person, login=True)
+            c.exec_driver_sql("insert into audit(event) values('app login')")
+            name = c.exec_driver_sql(
+                "select name from people where id=? union all select name from admin where ? is null",
+                (person, person),
+            ).scalar_one()
+        return {"token": secret, "role": role, "person": person, "name": name}
 
     @api.post("/auth/{action}")
     def authenticate(
@@ -298,30 +359,7 @@ def create() -> FastAPI:
                     (form.name, hasher.hash(form.password)),
                 )
             elif action == "login" and row:
-                if (
-                    c.exec_driver_sql(
-                        "select count(*) from audit where event='denied' and at>unixepoch()-60"
-                    ).scalar_one()
-                    >= 8
-                ):
-                    raise HTTPException(429, "Wait one minute before trying again.")
-                account = c.exec_driver_sql(
-                    "select id,name,password from people where name=? and active=1",
-                    (form.name,),
-                ).first()
-                if account:
-                    person = account.id
-                    row = account
-                try:
-                    hasher.verify(row.password, form.password)
-                    if row.name.casefold() != form.name.casefold():
-                        raise VerifyMismatchError
-                except VerifyMismatchError:
-                    c.exec_driver_sql("insert into audit(event) values('denied')")
-                    c.commit()
-                    raise HTTPException(
-                        401, "Check your username and password."
-                    ) from None
+                person = check(c, form)[0]
             else:
                 raise HTTPException(400, "Invalid action")
             token = secrets.token_urlsafe(32)
@@ -342,10 +380,14 @@ def create() -> FastAPI:
             return {"signed": True}
 
     private = APIRouter(dependencies=[Depends(admin)])
+    members = APIRouter(dependencies=[Depends(anyone)])
 
     @api.post("/logout")
     def logout(req: Request, response: Response) -> None:
-        principal(req)
+        identify(req)
+        if tokens.presented(req):
+            tokens.sign_out(db, req)
+            return
         with db.begin() as c:
             c.exec_driver_sql(
                 "delete from sessions where token=?", (digest(req.cookies["session"]),)
@@ -362,7 +404,8 @@ def create() -> FastAPI:
                 ).scalar_one()
             }
 
-    catalog.register(private, db, public)
+    catalog.register(private, members, db, public)
+    shelves.register(members, db)
     missing.register(private, db, root)
 
     @private.get("/identity")
@@ -382,68 +425,20 @@ def create() -> FastAPI:
             )
         return {"theme": form.theme}
 
-    @private.post("/collections", status_code=201)
-    def collect(form: Collection) -> dict[str, int]:
-        try:
-            with db.begin() as c:
-                key = c.exec_driver_sql(
-                    "insert into collections(name) values(?) returning id", (form.name,)
-                ).scalar_one()
-                for game in set(form.games):
-                    c.exec_driver_sql("insert into members values (?,?)", (key, game))
-                c.exec_driver_sql(
-                    "insert into audit(event) values('collection created')"
-                )
-                return {"id": key}
-        except IntegrityError:
-            raise HTTPException(409, "Choose a unique name and valid games.") from None
-
-    @private.post("/collections/{key}")
-    def edit_collection(key: int, form: CollectionEdit) -> dict[str, int]:
-        """Rename a collection or change its members, and resync devices using it."""
-        try:
-            with db.begin() as c:
-                c.exec_driver_sql("begin immediate")
-                if not c.exec_driver_sql(
-                    "select 1 from collections where id=?", (key,)
-                ).first():
-                    raise HTTPException(404, "Unknown collection")
-                if form.name:
-                    c.exec_driver_sql(
-                        "update collections set name=? where id=?", (form.name, key)
-                    )
-                for game in set(form.add):
-                    c.exec_driver_sql(
-                        "insert or ignore into members values (?,?)", (key, game)
-                    )
-                for game in set(form.remove):
-                    c.exec_driver_sql(
-                        "delete from members where collection=? and game=?",
-                        (key, game),
-                    )
-                c.exec_driver_sql(
-                    "insert into audit(event) values(?)",
-                    (f"collection {key} edited",),
-                )
-                if form.add or form.remove:
-                    devices.resync(c, key)
-                return {"id": key}
-        except IntegrityError:
-            raise HTTPException(409, "Choose a unique name and valid games.") from None
-
     integrations.register(api, db, public)
     tokens.register(private, db)
     policy.register(private, api, db)
     family.register(private, api, db, member, hasher)
-    devices.register(private, api, db, root, public, device_port is not None)
+    devices.register(private, members, api, db, root, public, device_port is not None)
     provision.register(private, db, device_files, device_port, device_url, state)
-    assets.register(private, api, db, root)
+    assets.register(private, members, api, db, root)
     saves.register(private, api, db)
     igdb.register(private, db)
-    find.register(private, db, root)
-    wants.register(private, db)
-    inbox.register(private, db, root, box)
+    find.register(members, db, root, box)
+    wants.register(members, db)
+    inbox.register(private, db, root, box, stock)
     api.include_router(private)
+    api.include_router(members)
     app.include_router(api)
     if Path("web/dist").is_dir():
         app.mount("/", StaticFiles(directory="web/dist", html=True))

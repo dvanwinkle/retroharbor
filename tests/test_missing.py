@@ -95,7 +95,7 @@ def test_unavailable_storage_removes_nothing(folder):  # noqa: F811
         assert view(c)["total"] == 2
 
 
-def test_handheld_collections_resync_or_keep_their_games(folder):  # noqa: F811
+def test_handhelds_drop_removed_games(folder):  # noqa: F811
     with client() as c:
         ids = start(c, folder, "Star", "Moon", "Fog", "Loose")
         for name, games in (("Pocket", ["Star", "Moon"]), ("Solo", ["Fog"])):
@@ -105,21 +105,20 @@ def test_handheld_collections_resync_or_keep_their_games(folder):  # noqa: F811
             ).json()["id"]
             with data(folder) as db:
                 db.execute(
-                    "insert into devices(id,name,token,state,revision) values(?,?,?,'approved',0)",
+                    "insert into devices(id,name,token,state,revision) values(?,?,?,'pending',0)",
                     (name, name, name),
                 )
+            assert c.post(f"{API}/devices/{name}/access/approve").is_success
             assert c.post(
                 f"{API}/devices/{name}/assign", json={"collection": shelf}
             ).is_success
         lose(c, folder, "Moon", "Fog", "Loose")
         reply = c.post(URL, json={"count": 3}).json()
-        assert reply["removed"] == 2
-        assert [k["title"] for k in reply["kept"]] == ["Fog"]
-        assert "at least one game" in reply["kept"][0]["reason"]
+        assert reply == {"removed": 3, "kept": []}
         with data(folder) as db:
             assert dict(db.execute("select id,revision from devices")) == {
                 "Pocket": 2,
-                "Solo": 1,
+                "Solo": 2,
             }
             assert db.execute(
                 "select game from desired where device='Pocket'"

@@ -4,7 +4,9 @@ import { ago, CopyButton, Pill, useAction, useConfirm, type Api } from "./ui";
 type Token = {
   id: number;
   name: string;
-  access: "read" | "manage";
+  access: "read" | "manage" | "user";
+  login: number;
+  person: string | null;
   created: number;
   used: number | null;
 };
@@ -20,11 +22,12 @@ export function Tokens({ api }: { api: Api }) {
   }, []);
   return (
     <section className="panel">
-      <h2>API tokens</h2>
+      <h2>API tokens and apps</h2>
       <p className="note">
         Let your own apps and scripts use RetroHarbor. Tokens never reach
         passwords, accounts, handheld setup or other tokens. Read tokens can see
-        player names, requests and play time.
+        player names, requests and play time. Apps people sign in to are listed
+        here too, and can do what that person can.
       </p>
       {alert}
       {element}
@@ -52,7 +55,13 @@ export function Tokens({ api }: { api: Api }) {
                 <b>{t.name}</b>
                 <small>{t.used ? "Used " + ago(t.used) : "Never used"}</small>
               </span>
-              <Pill>{t.access === "manage" ? "Read and manage" : "Read"}</Pill>
+              <Pill>
+                {t.login
+                  ? "Signed in: " + (t.person ?? "you")
+                  : t.access === "manage"
+                    ? "Read and manage"
+                    : "Read"}
+              </Pill>
               <button
                 className="quiet small"
                 disabled={busy}

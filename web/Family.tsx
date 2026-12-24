@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Policy, Usage, type Entry } from "./Policy";
 import { Pill, plural, useAction, useConfirm, usePoll, type Api } from "./ui";
 
-type Item = { id: number; name: string };
+type Item = { id: number; name: string; kind?: string };
 export type FamilyData = {
   people: (Item & { role: string })[];
   devices: {
@@ -56,9 +56,6 @@ export function Family({
       {family?.people.map((p) => {
         const entry = policies.data?.find((x) => x.person === p.id);
         const devices = family.devices.filter((d) => d.person === p.id);
-        const free = family.devices.filter(
-          (d) => d.person === null && !d.revision,
-        );
         return (
           <article
             className="panel"
@@ -89,42 +86,9 @@ export function Family({
             </div>
             <Usage entry={entry} />
             <p>
-              Devices ·{" "}
-              {devices.map((d) => d.name).join(", ") || "None assigned"}
+              Devices · {devices.map((d) => d.name).join(", ") || "None"} ·{" "}
+              <a href="#devices">Change in Devices</a>
             </p>
-            {free.length > 0 && (
-              <div className="row">
-                {free.map((d) => (
-                  <button
-                    className="quiet"
-                    disabled={busy}
-                    key={d.id}
-                    onClick={async () => {
-                      if (
-                        await confirm({
-                          title: "Assign " + d.name + " to " + p.name + "?",
-                          points: [
-                            "Only games approved for " +
-                              p.name +
-                              " can be sent to it.",
-                            "Its save backups move to " +
-                              p.name +
-                              "’s restore scope.",
-                          ],
-                          confirm: "Assign device",
-                        })
-                      )
-                        void run(async () => {
-                          await api("people/" + p.id + "/device/" + d.id, {});
-                          reload();
-                        });
-                    }}
-                  >
-                    Assign {d.name}
-                  </button>
-                ))}
-              </div>
-            )}
             <Policy
               api={api}
               person={p.id}
@@ -202,11 +166,13 @@ export function Family({
             <div className="row">
               <select name="collection" aria-label="Shared collection">
                 <option value="">Choose collection</option>
-                {collections.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
+                {collections
+                  .filter((c) => c.kind === "global")
+                  .map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
               </select>
               <input
                 name="title"

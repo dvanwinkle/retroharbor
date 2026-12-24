@@ -688,6 +688,7 @@ small {
   margin-top: 14px;
   box-shadow: 0 12px 30px rgb(0 0 0 / 0.3);
 }
+.row[hidden],
 .dock[hidden] {
   display: none;
 }
@@ -1206,8 +1207,8 @@ small.ok {
   .more-tab {
     position: relative;
     display: flex;
-    flex: 1 1 0;
-    min-width: 0;
+    flex: 1 1 auto;
+    min-width: min-content;
     min-height: 44px;
     align-items: center;
     justify-content: center;
@@ -1225,10 +1226,10 @@ small.ok {
     box-shadow: inset 0 3px 0 var(--mint);
   }
   .tabs .more-tab:not(.here),
-  .tabs .more-tab:hover {
+  .tabs .more-tab:hover:not(:disabled) {
     background: none;
   }
-  .tabs .more-tab[aria-expanded="true"] {
+  .tabs .more-tab[aria-expanded="true"]:not(:disabled) {
     background: var(--rail-hover);
   }
   .tabs .rest {

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { Collections } from "./Collections";
 import { Devices, type Device } from "./Devices";
 import { Find } from "./Find";
 import { Inbox } from "./Inbox";
@@ -61,6 +62,7 @@ const views = [
   ["library", "Library"],
   ["find", "Find games"],
   ["wants", "Want list"],
+  ["collections", "Collections"],
   ["inbox", "Inbox"],
   ["requests", "Requests"],
   ["family", "Family"],
@@ -69,9 +71,35 @@ const views = [
   ["settings", "Settings"],
 ] as const;
 type View = (typeof views)[number][0];
-function currentView(): View {
-  const hash = location.hash.slice(1);
-  return views.find(([key]) => key === hash)?.[0] ?? "library";
+const userViews = [
+  ["games", "My games"],
+  ["find", "Find games"],
+  ["wants", "Want list"],
+  ["collections", "Collections"],
+] as const;
+// Finding and wanting games is for adults: IGDB is not filtered by age.
+const childViews = [userViews[0], userViews[3]] as const;
+
+/** The section named in the address, or the first one. */
+function useView<K extends string>(views: readonly (readonly [K, string])[]) {
+  const current = () => {
+    const hash = location.hash.slice(1);
+    return (views.find(([key]) => key === hash) ?? views[0]!)[0];
+  };
+  const [view, setView] = useState(current);
+  const heading = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const change = () => {
+      setView(current);
+      heading.current?.focus();
+    };
+    addEventListener("hashchange", change);
+    return () => removeEventListener("hashchange", change);
+  }, []);
+  useEffect(() => {
+    document.title = "RetroHarbor · " + views.find(([k]) => k === view)?.[1];
+  }, [view]);
+  return [view, heading] as const;
 }
 
 /** All sections on a wide screen; on a phone, the first four and a More menu. */
@@ -248,29 +276,17 @@ function SignIn({
 }
 
 function Admin() {
-  const [view, setView] = useState(currentView);
+  const [view, heading] = useView<View>(views);
   const [filters, setFilters] = useState<Filters>(noFilters);
   const [data, setData] = useState<LibraryData>();
   const [libraryError, setLibraryError] = useState("");
   const [revision, invalidate] = useState(0);
   const family = usePoll<FamilyData>(api, "family", 15000);
   const devices = usePoll<Device[]>(api, "devices", 15000);
-  const heading = useRef<HTMLElement>(null);
   const refresh = () => invalidate((n) => n + 1);
   const scanning =
     data?.job?.state === "queued" || data?.job?.state === "running";
 
-  useEffect(() => {
-    const change = () => {
-      setView(currentView());
-      heading.current?.focus();
-    };
-    addEventListener("hashchange", change);
-    return () => removeEventListener("hashchange", change);
-  }, []);
-  useEffect(() => {
-    document.title = "RetroHarbor · " + views.find(([k]) => k === view)?.[1];
-  }, [view]);
   useEffect(() => {
     let active = true;
     const { query, platform, shelf, health, sort, page } = filters;
@@ -345,7 +361,9 @@ function Admin() {
         ) : view === "find" ? (
           <Find api={api} />
         ) : view === "wants" ? (
-          <Wants api={api} />
+          <Wants api={api} admin />
+        ) : view === "collections" ? (
+          <Collections api={api} admin />
         ) : view === "inbox" ? (
           <Inbox api={api} />
         ) : view === "requests" ? (
@@ -360,7 +378,6 @@ function Admin() {
         ) : view === "devices" ? (
           <Devices
             api={api}
-            collections={collections}
             people={people}
             remote={!!data.endpoint}
             onChange={() => {
@@ -385,6 +402,27 @@ function Admin() {
   );
 }
 
+function User({ child }: { child: boolean }) {
+  const views = child ? childViews : userViews;
+  const [view, heading] = useView<(typeof userViews)[number][0]>(views);
+  return (
+    <>
+      <Tabs views={views} view={view} />
+      <main ref={heading} className="content" tabIndex={-1}>
+        {view === "find" ? (
+          <Find api={api} />
+        ) : view === "wants" ? (
+          <Wants api={api} />
+        ) : view === "collections" ? (
+          <Collections api={api} admin={false} />
+        ) : (
+          <Player api={api} />
+        )}
+      </main>
+    </>
+  );
+}
+
 function App() {
   const [session, setSession] = useState<Session>();
   const [error, setError] = useState("");
@@ -399,7 +437,7 @@ function App() {
   }, []);
   const admin = session?.signed && session.role === "admin";
   return (
-    <div className={"app" + (admin ? " admin" : "")}>
+    <div className={"app" + (session?.signed ? " admin" : "")}>
       <header className="top">
         <Brand />
         {session?.signed && (
@@ -438,9 +476,7 @@ function App() {
       ) : admin ? (
         <Admin />
       ) : (
-        <main className="content">
-          <Player api={api} />
-        </main>
+        <User child={session.role === "child"} />
       )}
     </div>
   );

@@ -405,6 +405,8 @@ test("choose what happens when wanted games arrive", async ({ page }) => {
     state,
     file: state === "waiting" ? "" : name + ".gb",
     detail: "",
+    by: null,
+    editable: true,
   });
   let items = [
     want(1, "Moon", "waiting"),
@@ -639,4 +641,80 @@ test("see a game's screenshots", async ({ page }) => {
   }
   await shots.scrollIntoViewIfNeeded();
   await page.screenshot({ path: "test-results/screenshots.png" });
+});
+
+test("users keep their own collections and follow shared ones", async ({
+  page,
+}) => {
+  const check = async () => {
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    ).toBe(true);
+    expect(
+      (await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id),
+    ).toEqual([]);
+  };
+  const signIn = async (name: string, password: string) => {
+    await page.getByLabel("Username", { exact: true }).fill(name);
+    await page.getByLabel("Password", { exact: true }).fill(password);
+    await page.getByText("Sign in", { exact: true }).click();
+  };
+  const add = async (game: string) => {
+    await page.getByLabel("Add a game").fill(game);
+    await page.getByRole("button", { name: "Add " + game }).click();
+    await expect(
+      page.getByRole("button", { name: "Remove " + game }),
+    ).toBeVisible();
+  };
+  await page.goto(base);
+  await signIn("player", "synthetic test password");
+  await page.getByRole("link", { name: /^Family/ }).click();
+  await page.getByLabel("Player username").fill("robin");
+  await page.getByLabel("Player password").fill("synthetic adult password");
+  await page.getByLabel("Account type").selectOption("standard");
+  await page.getByText("Create player").click();
+  await expect(page.getByRole("heading", { name: "robin" })).toBeVisible();
+  await page.getByRole("link", { name: /^Collections/ }).click();
+  await page.getByLabel("New collection for everyone").fill("Harbor picks");
+  await page.getByRole("button", { name: "Create" }).click();
+  await add("Seabird");
+  await check();
+  await page.getByRole("button", { name: "Close" }).click();
+  await page.getByText("Sign out").click();
+
+  await signIn("robin", "synthetic adult password");
+  await expect(page.getByRole("heading", { name: "Your games" })).toBeVisible();
+  await check();
+  await page.getByRole("link", { name: /^Collections/ }).click();
+  await page.getByRole("button", { name: "Open Harbor picks" }).click();
+  await expect(page.getByRole("dialog")).toContainText("Seabird");
+  await expect(page.getByRole("button", { name: /^Remove/ })).toHaveCount(0);
+  await expect(page.getByLabel("Add a game")).toHaveCount(0);
+  await page.getByRole("button", { name: "Close" }).click();
+  await page.getByLabel("New collection").fill("Robin’s");
+  await page.getByRole("button", { name: "Create" }).click();
+  const follows = page.getByRole("checkbox", { name: "Harbor picks" });
+  await follows.click(); // it changes once the server has saved it
+  await expect(follows).toBeChecked();
+  await expect(page.getByText("from Harbor picks")).toBeVisible();
+  await add("Sky Port");
+  await expect(page.getByRole("heading", { name: "2 games" })).toBeVisible();
+  for (const width of [1280, 375]) {
+    await page.setViewportSize({ width, height: 812 });
+    await check();
+    await page.screenshot({ path: `test-results/collection-${width}.png` });
+  }
+  await page.getByRole("button", { name: "Close" }).click();
+  await expect(page.getByText("follows Harbor picks")).toBeVisible();
+  await page.screenshot({ path: "test-results/collections.png" });
+  await check();
+  await page.getByRole("button", { name: "Open Robin’s" }).click();
+  await page.getByRole("button", { name: "Delete collection" }).click();
+  await page
+    .getByRole("dialog", { name: /Delete Robin/ })
+    .getByRole("button", { name: "Delete collection" })
+    .click();
+  await expect(page.getByText("None yet. Create one above.")).toBeVisible();
 });

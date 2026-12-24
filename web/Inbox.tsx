@@ -29,6 +29,10 @@ type Status = {
   igdb: boolean;
   folders: string[];
   dats: { system: string; games: number }[];
+  archive?: {
+    systems: { system: string; games: number }[];
+    unknown: string[];
+  };
   items: Item[];
 };
 
@@ -198,6 +202,19 @@ export function Inbox({ api }: { api: Api }) {
                 .join(", ") +
               "."
             : "Add No-Intro or Redump DAT files to .retroharbor/dats to check dumps and tell systems apart."}
+        </p>
+        <p className="note">
+          {data.archive?.systems.length
+            ? "Archive for wanted games: " +
+              data.archive.systems
+                .map((s) => `${s.system} (${s.games.toLocaleString()})`)
+                .join(", ") +
+              "."
+            : "Keep your own zipped games in .retroharbor/archive, in one folder per system, and wanted ones are added by themselves."}
+          {!!data.archive?.unknown.length &&
+            " These folders don’t match a system in your library: " +
+              data.archive.unknown.join(", ") +
+              "."}
         </p>
         {uploading && <p role="status">{uploading}</p>}
         {alert}

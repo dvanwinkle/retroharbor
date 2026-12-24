@@ -1,10 +1,47 @@
 # API
 
-This is the full brief for building an app on RetroHarbor: how to connect, every route a token can use, the exact response shapes, and behavior that is easy to get wrong.
+This is the full brief for building an app on RetroHarbor: how to sign in, every route an app can use, the exact response shapes, and behavior that is easy to get wrong.
 
 RetroHarbor's web app runs on a JSON API that your own apps and scripts can use too. It is a preview, so routes can change between releases. Read [the release notes](https://github.com/dvanwinkle/retroharbor/releases) before updating.
 
-## Tokens
+## Sign in
+
+An app for the household signs people in with their own username and password:
+
+```sh
+curl -X POST "https://games.example.org/api/v1/auth/token" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "ann", "password": "...", "app": "Ann’s iPhone"}'
+```
+
+```json
+{ "token": "rh_…", "role": "standard", "person": 1, "name": "Ann" }
+```
+
+- Send the token as `Authorization: Bearer rh_…` with every request. It acts as that account. Discard the password.
+- `role` is `admin`, `standard` or `child`. `person` is null for the administrator. Show or hide controls by role, but expect a 403 anyway.
+- `app` is the name shown under **Settings → API tokens**, where the administrator can end the sign-in. It is optional, up to 60 characters.
+- Do not send an `Origin` header here either. No cookie or web header is needed.
+- 401 is a wrong name or password. 429 means too many wrong attempts across the household: wait a minute.
+- `POST /logout` ends this sign-in. It also ends when the account is disabled or the app goes unused for 90 days. Any later 401 means sign in again.
+- `GET /session` returns `{"setup", "signed", "role", "person": {"id", "name"}, "theme"}`, with `person` null for the administrator. It answers 200 even when signed out, so check `signed`.
+- `setup: true` means the server has no accounts yet. The administrator creates the other accounts in the web app under **Family**.
+
+## Who can do what
+
+| | Administrator | Standard user | Child |
+| --- | --- | --- | --- |
+| See the library and global collections | yes | yes, within their play rules | yes, within their play rules |
+| Change global collections | yes | no (403) | no (403) |
+| Have their own collections | no, theirs are the global ones | yes | yes |
+| Choose games for handhelds | all of them | their own | their own, each game needs approval |
+| Find games and use the want list | yes | yes | no (403) |
+| `/player`, their own requests and play time | no (403) | yes | yes |
+| Everything under **Administrator only** below | yes | no (403) | no (403) |
+
+An administrator signed in through an app can use only the routes in this guide, like a manage token.
+
+## Tokens for scripts
 
 Create a token under **Settings → API tokens** and send it with every request:
 
@@ -22,18 +59,26 @@ POST bodies are JSON unless noted. Errors return `{"detail": "..."}` with 401 fo
 
 ## Read
 
+Any signed-in user can call these. They return only what that user may see.
+
 | Route | Returns |
 | --- | --- |
-| `GET /library?page=0` | 40 games a page, with `matched`, totals, platforms, collections and the latest scan. Filter with `q`, `platform` (display name), `shelf` (collection ID) and `health` (`present`, `missing` or `copies`). `sort` is `title` or `platform`. Without `page` it returns every game. |
+| `GET /library?page=0` | 40 games a page, with `matched`, totals, platforms, collections and the latest scan. Filter with `q`, `platform` (display name), `shelf` (collection ID, including the games it follows) and `health` (`present`, `missing` or `copies`). `sort` is `title` or `platform`. Without `page` it returns every game. |
 | `GET /games/{id}` | One game with its details, number of copies and collection IDs in `shelves` |
 | `GET /games/{id}/screenshots/{image}` | A JPEG named in the game's `screenshots` |
 | `GET /covers/{id}` | A game's PNG cover, or 404 |
-| `GET /collections` | Collections with their game IDs |
+| `GET /collections` | Global collections, the user’s own, and one for each of their handhelds |
+| `GET /collections/{id}` | One collection with every game in it, where each comes from and, for a handheld, what became of it |
 | `GET /wants` | The want list in `items`. Each `state` is `waiting`, `arrived` or `sent`. |
 | `GET /find?q=&system=&sort=&page=0` | IGDB games for the library's systems, marked `owned` and `wanted`. `sort` is `name`, `popular` or `newest`. |
 | `GET /find/systems` | Values for `system` |
 | `GET /find/cover/{cover}` | The cover named by a found or wanted game |
-| `GET /devices` | Handhelds, whether they are online, and their last sync |
+| `GET /devices` | The user’s handhelds (all of them for the administrator), whether they are online, and their last sync |
+
+### Administrator only
+
+| Route | Returns |
+| --- | --- |
 | `GET /inbox` | Files waiting or recently filed |
 | `GET /family` | Players, their handhelds and requests |
 | `GET /policies` | Play rules and today's reported seconds |
@@ -45,13 +90,22 @@ POST bodies are JSON unless noted. Errors return `{"detail": "..."}` with 401 fo
 
 | Route | Body | Does |
 | --- | --- | --- |
-| `POST /scan` | none | Queues a library scan |
-| `POST /collections` | `{"name": "Trip", "games": ["<id>"]}` | Creates a collection |
-| `POST /collections/{id}` | `{"name": "...", "add": [], "remove": []}`, all optional | Edits a collection and syncs handhelds using it |
-| `POST /devices/{id}/assign` | `{"collection": 1}` or `null` | Sends a collection to a handheld |
-| `POST /wants` | `{"id": <IGDB ID>, "system": ""}` | Adds a game to the want list |
+| `POST /collections` | `{"name": "Trip", "games": ["<id>"], "follow": [2]}`; only `name` is required | Creates a global collection for the administrator, and a personal one for anyone else |
+| `POST /collections/{id}` | `{"name": "...", "add": [], "remove": [], "follow": [], "unfollow": []}`, all optional | Edits a collection and syncs the handhelds that get games from it |
+| `POST /collections/{id}/remove` | none | Deletes a collection. Its games stay in the library. |
+| `POST /devices/{id}/sync` | none | Sends a handheld its collection again |
+| `POST /devices/{id}/assign` | `{"collection": 1}` or `null` | Makes the handheld follow just this collection, or none. Games added to it singly stay. |
+| `POST /wants` | `{"id": <IGDB ID>, "system": "", "collection": 5}`; only `id` is required | Wants a game for the household |
 | `POST /wants/{id}/arrival` | `{"collection": 1}` or `null` | Chooses where it goes when it arrives |
 | `POST /wants/{id}/remove` | none | Takes it off the list |
+| `POST /logout` | none | Ends an app’s sign-in |
+
+### Administrator only
+
+| Route | Body | Does |
+| --- | --- | --- |
+| `POST /devices/{id}/owner` | `{"person": 1}` or `null` | Gives a handheld to a user, or takes it back. A user can have several. |
+| `POST /scan` | none | Queues a library scan |
 | `POST /inbox/upload?name=Game.gb` | the file's bytes | Uploads one game to the inbox, up to 4 GB. A name already in the inbox is a 409. |
 | `POST /inbox/check` | none | Checks the inbox now |
 | `POST /inbox/{id}` | `{"action": "add", "system": "gb"}` or `{"action": "remove"}` | Files a waiting game, or permanently deletes the inbox file |
@@ -65,11 +119,11 @@ POST bodies are JSON unless noted. Errors return `{"detail": "..."}` with 401 fo
 
 ## Building an app
 
-- Ask for the server address and a token on first run. Check them with `GET /collections`: 200 means both work, 401 means the token is wrong or revoked, and 403 with `Invalid origin` means the address is not the one the server is set up for. An HTML page or a redirect means a proxy's sign-in is in the way.
+- Ask for the server address, username and password on first run. Check the address with `GET /session`. 403 with `Invalid origin` means the address is not the one the server is set up for. An HTML page or a redirect means a proxy's sign-in is in the way.
 - Require HTTPS, keep the token in the platform's secure storage, and send it only to that address. Do not follow redirects to another host with it.
 - Do not send an `Origin` header. Native HTTP clients do not, but a web view or browser fetch does, and POST is then refused.
 - Send `Content-Type: application/json` with a JSON body. Routes marked "none" need no body.
-- A token does not say whether it can manage. Treat a 403 with `This token is read-only` as the answer and hide the editing controls.
+- Use `editable` on collections and wants to decide which controls to show.
 - `detail` is written for people, so show it as it is. Do not match on its text beyond the cases above.
 - Nothing is pushed. Refresh when the screen opens or is pulled down. While a scan, inbox check or sync is running, poll every few seconds and stop when it settles.
 - Responses are sent with `Cache-Control: no-store`, so keep covers in the app's own cache, keyed by game ID or cover name.
@@ -118,7 +172,7 @@ Everything from `description` to `rating` can be null. `cover` is 0 or 1; ask `/
   "games": [],
   "platforms": { "Game Boy": 1 },
   "mappings": { "Game Boy": "Game Boy" },
-  "collections": [{ "id": 1, "name": "Trip", "games": [] }],
+  "collections": [{ "id": 1, "name": "Trip", "kind": "global", "games": [] }],
   "job": { "id": 1, "state": "complete", "attempts": 1, "message": "1 files indexed", "started": 1798016279 },
   "endpoint": "https://games.example.org",
   "firmware": []
@@ -132,10 +186,59 @@ Everything from `description` to `rating` can be null. `cover` is 0 or 1; ask `/
 `GET /collections`:
 
 ```json
-[{ "id": 1, "name": "Trip", "games": ["ef58…1133"] }]
+[
+  {
+    "id": 5,
+    "name": "Ann’s handheld",
+    "kind": "device",
+    "person": 1,
+    "device": "d1",
+    "editable": true,
+    "games": ["ef58…1133"],
+    "follows": [{ "id": 1, "name": "Trip", "kind": "global" }],
+    "total": 12
+  }
+]
 ```
 
-Creating or editing returns `{"id": 1}`. Names are unique. An edit that a handheld using the collection cannot accept is refused with 409 and changes nothing, for example removing its last game. Collections cannot be deleted.
+- `kind` is `global`, `personal` or `device`. Every approved handheld has exactly one `device` collection, with the handheld's ID in `device` and its name. It cannot be renamed or deleted (409).
+- `games` holds only the games added to it directly. `total` also counts the ones it gets by following.
+- A personal collection can follow global ones. A handheld's can follow global ones and its owner's personal ones. Anything else is refused with 404 or 409. Following is live: when the followed collection changes, so does this one.
+- To leave out one game of a followed collection, unfollow it and add the others singly. There is no per-game exception.
+- Personal collections are private. The administrator sees only the names of ones that a handheld follows.
+- Names are unique among global collections, and among each user's own.
+- Creating or editing returns `{"id": 5}`.
+
+`GET /collections/{id}` returns the same fields and `contents`:
+
+```json
+{
+  "contents": [
+    {
+      "id": "ef584403f19a277feb01d3cdccf2395bde6c575f4cab8d683733cc10ebdd1133",
+      "title": "Star Quest",
+      "platform": "Game Boy",
+      "cover": 1,
+      "own": false,
+      "from": [1],
+      "state": "queued"
+    }
+  ]
+}
+```
+
+`own` means it was added directly, and can be removed. `from` lists the followed collections it comes through, which can be ones this collection does not follow itself. `state` is only there for a handheld's collection:
+
+| `state` | Meaning |
+| --- | --- |
+| `installed` | The handheld confirmed it |
+| `queued` | It downloads at the next sync |
+| `waiting` | Not sent yet: sync the handheld |
+| `missing` | The library's file is gone |
+| `blocked` | The owner's play rules do not allow it |
+| `approval` | A child's game that needs approval |
+
+A game that cannot be sent never holds up the others. A child adding a game to their handheld asks for it, and it is sent once approved under Requests. For a game that is only followed, add it to ask. The administrator adding it approves it.
 
 ### Want list
 
@@ -153,14 +256,18 @@ Creating or editing returns `{"id": 1}`. Names are unique. An edit that a handhe
       "collection": 1,
       "state": "waiting",
       "file": "",
-      "detail": ""
+      "detail": "It isn’t in your archive.",
+      "by": "Ann",
+      "editable": true
     }
   ],
-  "collections": [{ "id": 1, "name": "Trip", "devices": ["Handheld"] }]
+  "collections": [{ "id": 1, "name": "Trip", "kind": "global", "devices": ["Handheld"] }]
 }
 ```
 
-`id` is the IGDB ID. `state` is `waiting` for a file, `arrived` in the library, or `sent` to the chosen collection. `collection` is null when the game should only stay in the library. `file` is the library file name once it arrives. `detail` says why it could not be sent yet. `year` and `cover` can be null. `collections` lists the choices for `/wants/{id}/arrival` and the handhelds each one reaches. A sent game's destination can no longer change (404).
+The list is shared by the household. Wanting a game looks for it in the owner's own archive folder, and if it is there, adds it to the library for everyone. This takes seconds to a few minutes, so poll while anything is `importing`. Nothing is ever downloaded from the internet. A game that is not in the archive waits until its file is added some other way.
+
+`id` is the IGDB ID. `state` is `waiting` for a file, `importing` while it is being added, `arrived` in the library, or `sent` to the chosen collection. `by` is who wanted it, or null for the administrator. Only that person and the administrator can change or remove it (403), which `editable` tells you. `collection` is null when the game should only stay in the library. `file` is the library file name once it arrives. `detail` says what is holding it up, and is empty otherwise. `year` and `cover` can be null. `collections` lists the collections this user may choose for `/wants/{id}/arrival` and the handhelds each one reaches. Choose a handheld's own collection to install the game on it. A sent game's destination can no longer change (404).
 
 ### Find games
 
@@ -201,6 +308,7 @@ There is no total: load the next page while `more` is true. `owned` names the sy
     "person": 1,
     "name": "Handheld",
     "state": "approved",
+    "collection": 5,
     "seen": 1798016279,
     "version": "v0.1.0",
     "free": 1000000000,
@@ -213,9 +321,9 @@ There is no total: load the next page while `more` is true. `owned` names the sy
 ]
 ```
 
-`state` is `pending`, `approved` or `revoked`. `online` is 0 or 1, and `free` is in bytes. `person`, `seen`, `version` and `free` can be null. `report` is empty, `queued`, `downloading`, `deferred`, `applied` or `failed`, with the reason in `report_detail`. The handheld is up to date when `applied` equals `revision`.
+`person` is the user it belongs to, or null for the administrator. `collection` is its own collection, where its games are chosen. `state` is `pending`, `approved` or `revoked`. `online` is 0 or 1, and `free` is in bytes. `person`, `seen`, `version` and `free` can be null. `report` is empty, `queued`, `downloading`, `deferred`, `applied` or `failed`, with the reason in `report_detail`. The handheld is up to date when `applied` equals `revision`.
 
-Assigning returns `{"revision": 2}` and only queues the sync. A handheld fetches it when it is next on, so say "queued", not "synced". Assigning `null` makes the handheld remove the games RetroHarbor put there, so confirm it first. A player's handheld accepts only games approved for that player (403).
+Editing its collection queues a sync by itself. `/sync` and `/assign` return `{"revision": 2}` and queue one even if nothing changed. A handheld fetches it when it is next on, so say "queued", not "synced". Taking a game out of its collection makes the handheld remove that game, so confirm large changes first.
 
 ### Inbox
 
@@ -227,6 +335,7 @@ Assigning returns `{"revision": 2}` and only queues the sync. A handheld fetches
   "igdb": true,
   "folders": ["gb"],
   "dats": [{ "system": "gb", "games": 1200 }],
+  "archive": { "systems": [{ "system": "gb", "games": 900 }], "unknown": ["Misc"] },
   "items": [
     {
       "id": 1,
@@ -307,10 +416,11 @@ Hide uploads when `writable` is false. Send the raw file as the body, not a mult
 
 ## Suggested first version
 
-1. Connection screen with address, token and a check.
+1. Sign in with address, username and password, and keep only the token.
 2. Library with search, platform filter, paging, covers and a game page.
-3. Want list, with Find games to add to it.
-4. Collections: create, add and remove games, and send to a handheld with its sync state.
-5. Requests to approve or decline, for household owners.
+3. Find games with a Want button, and the want list with its progress.
+4. Collections: global ones to look at, the user's own to make and edit, and following.
+5. Handhelds: open one to its collection, choose what it follows, add single games and see each game's state.
+6. For the administrator: edit global collections, and approve or decline requests.
 
 Build against a local server with made-up games, as the [README](../README.md) describes, not the owner's live library. Never put a real address or token in source control, logs or test fixtures.

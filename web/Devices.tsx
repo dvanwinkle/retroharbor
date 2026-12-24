@@ -25,17 +25,17 @@ export type Device = {
   applied: number;
   report: string;
   report_detail: string;
+  collection?: number | null;
 };
 type Props = {
   api: Api;
-  collections: { id: number; name: string }[];
   people: { id: number; name: string }[];
   remote: boolean;
   onChange: () => void;
 };
 
 function Sync({ d }: { d: Device }) {
-  if (!d.revision) return <p className="note">No collection assigned yet.</p>;
+  if (!d.revision) return <p className="note">No games chosen yet.</p>;
   if (d.applied === d.revision)
     return (
       <p>
@@ -68,7 +68,7 @@ function Sync({ d }: { d: Device }) {
   );
 }
 
-export function Devices({ api, collections, people, remote, onChange }: Props) {
+export function Devices({ api, people, remote, onChange }: Props) {
   const { data: list, error, load } = usePoll<Device[]>(api, "devices", 5000);
   const { run, busy, alert } = useAction();
   const [confirmation, confirm] = useConfirm();
@@ -88,8 +88,6 @@ export function Devices({ api, collections, people, remote, onChange }: Props) {
       await load();
       onChange();
     });
-  const owner = (d: Device) =>
-    people.find((p) => p.id === d.person)?.name ?? "Administrator";
   const pending = list?.filter((d) => d.state === "pending") ?? [];
   const approved = list?.filter((d) => d.state === "approved") ?? [];
   const revoked = list?.filter((d) => d.state === "revoked") ?? [];
@@ -206,62 +204,54 @@ export function Devices({ api, collections, people, remote, onChange }: Props) {
             </span>
           </div>
           <p className="note">
-            {owner(d)}
-            {d.seen ? " · " + bytes(d.free) + " free · agent " + d.version : ""}
+            {d.seen
+              ? bytes(d.free) + " free · agent " + d.version
+              : "Not seen yet"}
           </p>
           <Sync d={d} />
-          <form
-            className="row"
-            onSubmit={async (e) => {
-              e.preventDefault();
-              const id = Number(
-                new FormData(e.currentTarget).get("collection"),
-              );
-              const name = collections.find((c) => c.id === id)?.name;
-              if (
-                await confirm({
-                  title: id
-                    ? "Send “" + name + "” to " + d.name + "?"
-                    : "Remove managed games?",
-                  points: id
-                    ? [
-                        "Games in the collection are queued for download.",
-                        "Managed games not in it are archived on the device.",
-                        "Saves and games you copied yourself stay untouched.",
-                      ]
-                    : [
-                        "All managed games are archived on " + d.name + ".",
-                        "Saves and games you copied yourself stay untouched.",
+          <div className="row">
+            <label>
+              Belongs to
+              <select
+                aria-label={"Owner of " + d.name}
+                value={d.person ?? 0}
+                disabled={busy}
+                onChange={async (e) => {
+                  const person = Number(e.target.value) || null;
+                  const name =
+                    people.find((p) => p.id === person)?.name ??
+                    "the administrator";
+                  if (
+                    await confirm({
+                      title: "Give " + d.name + " to " + name + "?",
+                      points: [
+                        "They choose its games, within their play rules.",
+                        "It stops following the previous owner’s own collections.",
+                        "Its save backups move with it.",
                       ],
-                  confirm: "Queue change",
-                  danger: !id,
-                })
-              )
-                void act("devices/" + d.id + "/assign", {
-                  collection: id || null,
-                });
-            }}
-          >
-            <select
-              name="collection"
-              aria-label={"Collection for " + d.name}
-              required
-              defaultValue=""
+                      confirm: "Change owner",
+                    })
+                  )
+                    void act("devices/" + d.id + "/owner", { person });
+                }}
+              >
+                <option value={0}>Administrator</option>
+                {people.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <a href="#collections">Choose games</a>
+            <button
+              className="quiet"
+              disabled={busy}
+              onClick={() => void act("devices/" + d.id + "/sync")}
             >
-              <option value="" disabled>
-                Choose collection
-              </option>
-              {collections.map((c) => (
-                <option value={c.id} key={c.id}>
-                  {c.name}
-                </option>
-              ))}
-              <option value="0">Remove managed games</option>
-            </select>
-            <button className="quiet" disabled={busy}>
-              Queue change
+              Sync now
             </button>
-          </form>
+          </div>
           <details className="more">
             <summary>Details</summary>
             <p>

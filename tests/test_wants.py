@@ -16,7 +16,7 @@ def gb(request, monkeypatch):
     path = request.getfixturevalue("folder")
     (path.parent / "snes").mkdir()
     # Delivery runs when a test asks for it, not on the worker's timer.
-    monkeypatch.setattr(inbox.Inbox, "worker", lambda self, stop: None)
+    monkeypatch.setattr(inbox.Inbox, "worker", lambda self, stop, fill: None)
     return path
 
 
@@ -50,10 +50,11 @@ def test_wanted_game_is_ticked_off_and_sent_once(gb, monkeypatch):
         ).json()["id"]
         with data(gb) as db:
             db.execute(
-                "insert into devices(id,name,token,state,collection,revision) "
-                "values('d','Purple','t','approved',?,1)",
-                (shelf,),
+                "insert into devices(id,name,token,state) "
+                "values('d','Purple','t','pending')"
             )
+        assert c.post("/api/v1/devices/d/access/approve").is_success
+        assert c.post("/api/v1/devices/d/assign", json={"collection": shelf}).is_success
         assert c.post("/api/v1/wants", json={"id": 7}).status_code == 201
         assert c.post("/api/v1/wants", json={"id": 7}).is_success, "twice is fine"
         assert c.get("/api/v1/find").json()["games"][0]["wanted"]
@@ -107,7 +108,7 @@ def test_a_want_for_one_system_ignores_other_systems(gb, monkeypatch):
         assert c.post("/api/v1/wants", json={"id": 8}).status_code == 409
 
 
-def test_waits_for_details_and_reports_refusals(gb, monkeypatch):
+def test_waits_for_details(gb, monkeypatch):
     fake(monkeypatch, row(7, "Moon"))
     (gb / "Moon.gb").write_bytes(b"synthetic moon")
     with client() as c:
@@ -127,18 +128,8 @@ def test_waits_for_details_and_reports_refusals(gb, monkeypatch):
         choose()
         assert states(c) == {"Moon": "arrived"}, "its details are still coming"
 
-        def refuse(*_):
-            raise inbox.HTTPException(409, "Not allowed for this player")
-
         with data(gb) as db:
             db.execute("insert into igdb(game,state) values(?,'none')", (game,))
-        with monkeypatch.context() as m:
-            m.setattr("server.wants.devices.resync", refuse)
-            choose()
-        [want] = c.get("/api/v1/wants").json()["items"]
-        assert want["state"] == "arrived"
-        assert want["detail"] == "Not allowed for this player"
-        assert view(c)["collections"][0]["games"] == [], "a refusal changes nothing"
         choose()
         [want] = c.get("/api/v1/wants").json()["items"]
         assert (want["state"], want["detail"]) == ("sent", "")

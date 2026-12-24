@@ -8,6 +8,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import Connection, Engine
 
+from . import devices
 from .policy import permits
 
 
@@ -47,22 +48,43 @@ def rows(c: Connection, sql: str, *args: Any) -> list[dict[str, Any]]:
     return [dict(r._mapping) for r in c.exec_driver_sql(sql, args)]
 
 
-def validate_assignment(c: Connection, key: str, games: list[str]) -> None:
-    person = c.exec_driver_sql("select person from devices where id=?", (key,)).scalar()
-    if person is None:
+def approved(c: Connection, person: int) -> set[str]:
+    return set(
+        c.exec_driver_sql(
+            "select o.game from requests r join offers o on o.id=r.offer join eligible e using(person,offer) where r.person=? and r.status='approved' and o.game is not null",
+            (person,),
+        ).scalars()
+    )
+
+
+def offer_for(c: Connection, game: str | None, title: str) -> int:
+    key = c.exec_driver_sql("select id from offers where game=?", (game,)).scalar()
+    if key is None:
+        key = c.exec_driver_sql(
+            "insert into offers(game,title) values(?,?) returning id", (game, title)
+        ).scalar_one()
+    return int(key)
+
+
+def ask(c: Connection, person: int | None, game: str, approve: bool) -> None:
+    """A game picked for a child's handheld needs approval. Picking it is the
+    request, or the approval when the administrator does it."""
+    if (
+        person is None
+        or not c.exec_driver_sql(
+            "select 1 from people where id=? and role='child'", (person,)
+        ).first()
+    ):
         return
-    for game in games:
-        if (
-            not permits(c, person, game)
-            or not c.exec_driver_sql(
-                """select 1 from eligible e join requests r using(person,offer) join people p on p.id=e.person join offers o on o.id=e.offer
-  where e.person=? and p.active and o.game=? and r.status='approved'""",
-                (person, game),
-            ).first()
-        ):
-            raise HTTPException(
-                403, "Every assigned game needs approval for this player."
-            )
+    title = c.exec_driver_sql(
+        "select title from games where id=?", (game,)
+    ).scalar_one()
+    offer = offer_for(c, game, title)
+    c.exec_driver_sql("insert or ignore into eligible values(?,?)", (person, offer))
+    c.exec_driver_sql(
+        "insert into requests values(?,?,?) on conflict(person,offer) do update set status=excluded.status where excluded.status='approved' or status='cancelled'",
+        (person, offer, "approved" if approve else "pending"),
+    )
 
 
 def register(
@@ -96,6 +118,7 @@ def register(
         with db.begin() as c:
             c.exec_driver_sql("update people set active=0 where id=?", (person,))
             c.exec_driver_sql("delete from sessions where person=?", (person,))
+            c.exec_driver_sql("delete from tokens where person=?", (person,))
             c.exec_driver_sql(
                 "update devices set state='revoked' where person=?", (person,)
             )
@@ -103,23 +126,6 @@ def register(
                 "insert into audit(event) values(?)", (f"disabled {person}",)
             )
         return {"disabled": True}
-
-    @private.post("/people/{person}/device/{device}")
-    def assign(person: int, device: str) -> dict[str, bool]:
-        with db.begin() as c:
-            if not c.exec_driver_sql(
-                """update devices set person=? where id=? and state='approved' and person is null and revision=0
-    and exists(select 1 from people where id=? and active=1) returning id""",
-                (person, device, person),
-            ).first():
-                raise HTTPException(
-                    409, "Use a freshly approved device for this account."
-                )
-            c.exec_driver_sql(
-                "insert into audit(event) values(?)",
-                (f"assigned device {device} to {person}",),
-            )
-        return {"assigned": True}
 
     @private.post("/share")
     def share(form: Share) -> dict[str, list[int]]:
@@ -139,14 +145,7 @@ def register(
                 raise HTTPException(422, "Choose games or enter a catalog title.")
             ids = []
             for item in choices:
-                key = c.exec_driver_sql(
-                    "select id from offers where game=?", (item["game"],)
-                ).scalar()
-                if key is None:
-                    key = c.exec_driver_sql(
-                        "insert into offers(game,title) values(?,?) returning id",
-                        (item["game"], item["title"]),
-                    ).scalar_one()
+                key = offer_for(c, item["game"], item["title"])
                 for person in set(form.people):
                     if not c.exec_driver_sql(
                         "select 1 from people where id=? and active=1", (person,)
@@ -197,6 +196,7 @@ def register(
                     "insert or ignore into fulfillment(offer) select id from offers where id=? and game is null",
                     (offer,),
                 )
+                devices.resync_person(c, person)
             c.exec_driver_sql(
                 "insert into notices(person,message) select ?,title||' · '||? from offers where id=?",
                 (person, action, offer),

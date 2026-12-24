@@ -116,7 +116,7 @@ def test_library(folder):
         assert rom.read_bytes() == b"synthetic"
     with sqlite3.connect(folder.parents[1] / "data/app.db") as db:
         assert db.execute("select version_num from alembic_version").fetchone() == (
-            "018",
+            "019",
         )
         db.execute("insert into jobs(state,attempts) values('running',1)")
     with client() as c:
@@ -382,11 +382,9 @@ def test_device_lifecycle(folder, monkeypatch, signer):
         ]
         assert paths == ["gb/Moon.gb", "gb/Star.gb"], "the edit reached the device"
         emptied = c.post(edit, json={"remove": [game, star]})
-        assert (
-            emptied.status_code == 409
-            and "at least one game" in emptied.json()["detail"]
-        )
-        assert c.get("/api/v1/devices").json()[0]["revision"] == 2, "nothing changed"
+        assert emptied.is_success, "a handheld may be left without games"
+        assert c.get(agent + "manifest", auth=device_key).json()["files"] == []
+        assert c.post(edit, json={"add": [game, star]}).is_success
         c.post(device + "assign", json={"collection": collection})
         moon = c.get(agent + "manifest", auth=device_key).json()["files"][0]
         assert moon["path"] == "gb/Moon.gb"
@@ -529,7 +527,7 @@ def test_family_boundaries(folder):
         login("small")
         child = c.cookies.get("session")
         assert c.get("/api/v1/session").json()["role"] == "child"
-        for route in ["family", "library", "saves", "devices", "firmware"]:
+        for route in ["family", "saves", "firmware", "find", "wants", "inbox"]:
             assert c.get("/api/v1/" + route).status_code == 403
         for route in ["scan", "pairing", f"requests/{a}/{shared}/approved"]:
             assert c.post("/api/v1/" + route).status_code == 403
@@ -567,9 +565,10 @@ def test_family_boundaries(folder):
         assert c.post(f"/api/v1/fulfillment/{shared}", json={"game": game}).is_success
         with sqlite3.connect(folder.parents[1] / "data/app.db") as db:
             db.execute(
-                "insert into devices(id,name,state) values('pocket','Pocket','approved')"
+                "insert into devices(id,name,state) values('pocket','Pocket','pending')"
             )
-        assert c.post(f"/api/v1/people/{a}/device/pocket").is_success
+        assert c.post("/api/v1/devices/pocket/access/approve").is_success
+        assert c.post("/api/v1/devices/pocket/owner", json={"person": a}).is_success
         assert c.post(
             "/api/v1/devices/pocket/assign", json={"collection": shelf}
         ).is_success

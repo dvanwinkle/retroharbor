@@ -14,6 +14,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import Connection, Engine
 
+from .accounts import caller
 from .device_listener import DEVICE_SCOPE
 from .signatures import VERIFIED
 
@@ -49,6 +50,10 @@ class Report(BaseModel):
 
 class Assignment(BaseModel):
     collection: int | None = Field(gt=0, lt=2**63)
+
+
+class Owner(BaseModel):
+    person: int | None = Field(gt=0, lt=2**63)
 
 
 def authorize(c: Connection, req: Request, pending: bool = False) -> Any:
@@ -138,101 +143,167 @@ def download(req: Request, root: Path, row: Any) -> Response:
 
 
 def resync(c: Connection, collection: int) -> None:
-    """Queue a sync on every handheld that uses a changed collection."""
-    for device in (
+    """Sync every handheld that gets games from a changed collection."""
+    from .shelves import users
+
+    for device in users(c, collection):
+        sync(c, device.id)
+
+
+def resync_person(c: Connection, person: int) -> None:
+    """Sync a user's handhelds after their rules or approvals change."""
+    for device in c.exec_driver_sql(
+        "select id from devices where person=? and state='approved'", (person,)
+    ).all():
+        sync(c, device.id)
+
+
+def skipped(c: Connection, device: Any, games: list[str]) -> dict[str, str]:
+    """Games that cannot be sent, and why. One never holds up the rest."""
+    from .family import approved
+    from .policy import blocked
+
+    reasons = {}
+    if device.person is not None:
+        role = c.exec_driver_sql(
+            "select role from people where id=?", (device.person,)
+        ).scalar()
+        if role == "child":
+            allowed = approved(c, device.person)
+            reasons = {g: "approval" for g in games if g not in allowed}
+        reasons |= dict.fromkeys(blocked(c, device.person), "blocked")
+    present = set(
         c.exec_driver_sql(
-            "select id from devices where collection=? and state='approved'",
-            (collection,),
+            "select distinct game from files where present=1 and game is not null"
+        ).scalars()
+    )
+    for game in games:
+        if game not in present:
+            reasons.setdefault(game, "missing")
+    return {g: r for g, r in reasons.items() if g in games}
+
+
+def states(c: Connection, key: str) -> dict[str, str]:
+    """What became of each game in a handheld's collection."""
+    from .shelves import contents
+
+    device = c.exec_driver_sql("select * from devices where id=?", (key,)).one()
+    games = contents(c, device.collection)
+    reasons = skipped(c, device, games)
+    sent = set(
+        c.exec_driver_sql("select game from desired where device=?", (key,)).scalars()
+    )
+    done = "installed" if device.applied == device.revision else "queued"
+    return {g: done if g in sent else reasons.get(g, "waiting") for g in games}
+
+
+def snapshot(c: Connection, key: str) -> set[tuple[Any, ...]]:
+    """What a handheld is asked to hold, without the IDs new on every sync."""
+    return {
+        tuple(r)
+        for r in c.exec_driver_sql(
+            "select 'file',game,path,sha from desired where device=:id union all "
+            "select kind,case kind when 'bios' then '' else game end,name,sha from extras where device=:id",
+            {"id": key},
         )
-        .scalars()
-        .all()
-    ):
-        try:
-            assign_collection(c, device, collection)
-        except HTTPException as exc:
-            reason = (
-                "Keep at least one game in it."
-                if exc.detail == "Choose a nonempty collection"
-                else exc.detail
-            )
-            raise HTTPException(
-                409, f"A handheld uses this collection. {reason}"
-            ) from None
+    }
 
 
-def assign_collection(c: Connection, key: str, collection: int | None) -> int:
-    """Replace a device's desired files with a collection's and queue a sync."""
-    rev = c.exec_driver_sql(
-        "update devices set revision=revision+1,report='queued',report_detail='',collection=? where id=? and state='approved' returning revision",
-        (collection, key),
-    ).scalar()
-    if rev is None:
+def sync(c: Connection, key: str, force: bool = False) -> int:
+    """Replace a device's desired files with its collection's and queue a sync,
+    unless nothing changed. Returns the revision it should reach."""
+    from .assets import include
+    from .shelves import contents
+
+    device = c.exec_driver_sql(
+        "select * from devices where id=? and state='approved'", (key,)
+    ).first()
+    if device is None:
         raise HTTPException(409, "Approve this device first")
+    games = contents(c, device.collection)
+    reasons = skipped(c, device, games)
+    before = snapshot(c, key)
+    # An installed game stays while its file is missing, for example when the
+    # storage is offline. Removing it from the library removes it here too.
+    kept = [
+        tuple(r)
+        for r in c.exec_driver_sql(
+            "select path,sha,size,game from desired where device=? order by path",
+            (key,),
+        )
+        if device.applied == device.revision and reasons.get(r.game) == "missing"
+    ]
+    c.exec_driver_sql("savepoint syncing")
     c.exec_driver_sql("delete from desired where device=?", (key,))
     c.exec_driver_sql("delete from extras where device=?", (key,))
-    if collection is not None:
-        games = (
-            c.exec_driver_sql(
-                "select game from members where collection=?",
-                (collection,),
-            )
-            .scalars()
-            .all()
-        )
-        if not games:
-            raise HTTPException(409, "Choose a nonempty collection")
-        from .family import validate_assignment
-
-        validate_assignment(c, key, list(games))
-        for game in games:
-            rows = c.exec_driver_sql(
+    rows = list(kept)
+    for game in sorted(games):
+        if game in reasons:
+            continue
+        rows += [
+            tuple(r)
+            for r in c.exec_driver_sql(
                 """with recursive parts(path) as (
        select min(path) from files where game=? and present=1
        union select components.path from components join parts on components.root=parts.path
-     ) select files.* from files join parts using(path) where present=1""",
-                (game,),
-            ).all()
-            if not rows:
-                raise HTTPException(409, "A game is missing. Rescan before assigning.")
-            from .assets import include
-
-            include(c, key, game)
-            for row in rows:
-                c.exec_driver_sql(
-                    "insert into desired values(?,?,?,?,?,?)",
-                    (
-                        key,
-                        secrets.token_hex(16),
-                        row.path,
-                        row.sha,
-                        row.size,
-                        game,
-                    ),
-                )
+     ) select path,sha,size,? from files join parts using(path) where present=1""",
+                (game, game),
+            )
+        ]
+    for game in sorted({r[3] for r in rows}):
+        include(c, key, game)
+    for row in rows:
+        c.exec_driver_sql(
+            "insert into desired values(?,?,?,?,?,?)",
+            (key, secrets.token_hex(16), *row),
+        )
+    if not force and snapshot(c, key) == before:
+        c.exec_driver_sql("rollback to syncing")
+        c.exec_driver_sql("release syncing")
+        return int(device.revision)
+    c.exec_driver_sql("release syncing")
+    rev = c.exec_driver_sql(
+        "update devices set revision=revision+1,report='queued',report_detail='' where id=? returning revision",
+        (key,),
+    ).scalar_one()
     c.exec_driver_sql(
-        "insert into audit(event) values(?)",
-        (f"assigned {key} revision {rev}",),
+        "insert into audit(event) values(?)", (f"assigned {key} revision {rev}",)
     )
     return int(rev)
 
 
 def register(
     admin: APIRouter,
+    members: APIRouter,
     api: APIRouter,
     db: Engine,
     root: Path,
     public: str,
     lan: bool = False,
 ) -> None:
-    @admin.get("/devices")
-    def devices() -> list[dict[str, Any]]:
+    from .shelves import create_for, find, follow, release
+
+    @members.get("/devices")
+    def devices(req: Request) -> list[dict[str, Any]]:
+        """Every handheld for the administrator, and a user's own for them."""
+        who = caller(req)
         with db.connect() as c:
             return [
                 dict(row._mapping)
                 for row in c.exec_driver_sql(
-                    "select id,person,name,state,seen,version,free,revision,applied,report,report_detail,coalesce(seen>unixepoch()-90,0) online from devices order by name"
+                    "select id,person,name,state,collection,seen,version,free,revision,applied,report,report_detail,coalesce(seen>unixepoch()-90,0) online from devices where :admin or (person=:person and state='approved') order by name",
+                    {"admin": who.admin, "person": who.person},
                 )
             ]
+
+    def own(c: Connection, req: Request, key: str) -> Any:
+        who = caller(req)
+        device = c.exec_driver_sql("select * from devices where id=?", (key,)).first()
+        if not device or not (who.admin or device.person == who.person):
+            raise HTTPException(404, "Unknown device")
+        if device.state != "approved":
+            raise HTTPException(409, "Approve this device first")
+        return device
 
     @admin.post("/pairing")
     def pair() -> dict[str, str]:
@@ -296,6 +367,8 @@ def register(
                 (state, key, state),
             ).first():
                 raise HTTPException(409, "Invalid device transition")
+            if state == "approved":
+                create_for(c, key)
             c.exec_driver_sql(
                 "insert into audit(event) values(?)", (state + " " + key,)
             )
@@ -342,11 +415,52 @@ def register(
             )
         return {"rotated": True}
 
-    @admin.post("/devices/{key}/assign")
-    def assign(key: str, form: Assignment) -> dict[str, int]:
+    @members.post("/devices/{key}/assign")
+    def assign(req: Request, key: str, form: Assignment) -> dict[str, int]:
+        """Follow just this collection, or none. Games added to the handheld
+        one by one stay."""
         with db.begin() as c:
             c.exec_driver_sql("begin immediate")
-            return {"revision": assign_collection(c, key, form.collection)}
+            device = own(c, req, key)
+            c.exec_driver_sql(
+                "delete from follows where collection=?", (device.collection,)
+            )
+            if form.collection:
+                row = find(c, caller(req), device.collection)
+                follow(c, row, form.collection)
+            return {"revision": sync(c, key, force=True)}
+
+    @members.post("/devices/{key}/sync")
+    def sync_now(req: Request, key: str) -> dict[str, int]:
+        with db.begin() as c:
+            c.exec_driver_sql("begin immediate")
+            own(c, req, key)
+            return {"revision": sync(c, key, force=True)}
+
+    @admin.post("/devices/{key}/owner")
+    def owner(key: str, form: Owner) -> dict[str, bool]:
+        """Give a handheld to a user, or take it back with null."""
+        with db.begin() as c:
+            c.exec_driver_sql("begin immediate")
+            if (
+                form.person is not None
+                and not c.exec_driver_sql(
+                    "select 1 from people where id=? and active=1", (form.person,)
+                ).first()
+            ):
+                raise HTTPException(404, "Unknown user")
+            if not c.exec_driver_sql(
+                "update devices set person=?,policy_received=0 where id=? and state='approved' returning id",
+                (form.person, key),
+            ).first():
+                raise HTTPException(409, "Approve this device first")
+            release(c, key)
+            sync(c, key)
+            c.exec_driver_sql(
+                "insert into audit(event) values(?)",
+                (f"device {key} given to {form.person or 'administrator'}",),
+            )
+        return {"ok": True}
 
     @api.get("/agent/manifest")
     def manifest(req: Request) -> Response:

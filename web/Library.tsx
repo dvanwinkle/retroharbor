@@ -19,7 +19,12 @@ export type Game = {
   players?: number | string;
   rating?: string;
 };
-export type Shelf = { id: number; name: string; games: string[] };
+export type Shelf = {
+  id: number;
+  name: string;
+  kind?: string;
+  games: string[];
+};
 export type LibraryData = {
   firmware: { platform: string; name: string; state: string }[];
   total: number;
@@ -149,6 +154,7 @@ export function Library({
       title: "Remove from " + shelf.name + "?",
       points: [
         plural(selected.length, "game") + " will leave this collection.",
+        "Games it gets from a followed collection stay.",
         "Game files and other collections stay unchanged.",
         "Handhelds using this collection remove them at their next sync.",
       ],
@@ -351,12 +357,16 @@ export function Library({
               <span>
                 <b>{shelf.name}</b> · collection
               </span>
-              <button
-                className="quiet small"
-                onClick={() => setDialog("rename")}
-              >
-                Rename
-              </button>
+              {shelf.kind === "device" ? (
+                <a href="#collections">Change what it follows</a>
+              ) : (
+                <button
+                  className="quiet small"
+                  onClick={() => setDialog("rename")}
+                >
+                  Rename
+                </button>
+              )}
             </div>
           )}
           <div className="hint">
