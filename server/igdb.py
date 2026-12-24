@@ -24,6 +24,11 @@ from .assets import Metadata, valid_png
 TOKEN_URL = "https://id.twitch.tv/oauth2/token"
 API = "https://api.igdb.com/v4/"
 COVER = "https://images.igdb.com/igdb/image/upload/t_cover_big/{}.png"
+# Fits the whole picture, where the screenshot sizes crop old 4:3 screens.
+SHOT = "https://images.igdb.com/igdb/image/upload/t_720p/{}.jpg"
+SHOTS = 10  # screenshots kept for a game
+BATCH = 25  # games whose screenshots are fetched before looking for new games
+IMAGE = re.compile(r"[A-Za-z0-9_]{1,40}")
 log = logging.getLogger(__name__)
 PAUSE = 0.26  # IGDB allows four requests a second.
 
@@ -207,7 +212,7 @@ def details(client: Client, game: int) -> tuple[bytes, bytes | None]:
     image = (
         g.get("cover", {}).get("image_id") if isinstance(g.get("cover"), dict) else None
     )
-    if isinstance(image, str) and re.fullmatch(r"[A-Za-z0-9_]{1,40}", image):
+    if isinstance(image, str) and IMAGE.fullmatch(image):
         body = http(COVER.format(image))
         cover = body if valid_png(body) else None
     return meta.model_dump_json().encode(), cover
@@ -238,6 +243,68 @@ def credentials(c: Connection) -> tuple[str, str] | None:
 
 
 def match(db: Engine, client: Client) -> None:
+    """Identify new games, then fetch missing screenshots. New games go first,
+    even when many screenshots are waiting."""
+    tried: set[str] = set()
+    while True:
+        identify(db, client)
+        if not screenshots(db, client, tried):
+            return
+
+
+def screenshots(db: Engine, client: Client, tried: set[str]) -> bool:
+    """Fetch one batch of matched games' screenshots, or return False."""
+    with db.connect() as c:
+        waiting = c.exec_driver_sql(
+            "select game,match from igdb where state='matched' and shots is null order by game"
+        ).all()
+    games = [g for g in waiting if g.game not in tried][:BATCH]
+    if not games:
+        return False
+    ids = ",".join(str(x) for x in sorted({int(g.match) for g in games}))
+    rows = client.query(
+        "games", f"fields screenshots.image_id; where id = ({ids}); limit {BATCH};"
+    )
+    images = {
+        r.get("id"): [
+            s["image_id"]
+            for s in r.get("screenshots") or []
+            if isinstance(s, dict)
+            and isinstance(s.get("image_id"), str)
+            and IMAGE.fullmatch(s["image_id"])
+        ][:SHOTS]
+        for r in rows
+    }
+    failed = 0
+    for g in games:
+        tried.add(g.game)
+        found, complete = [], True
+        for position, image in enumerate(images.get(g.match, [])):
+            try:
+                body = http(SHOT.format(image))
+            except Failed:
+                complete = False
+                failed += 1
+                if failed > 5:  # the image server is down, not one picture
+                    raise
+                continue
+            if body.startswith(b"\xff\xd8\xff") and len(body) <= 2**21:
+                found.append((g.game, image, position, body))
+        with db.begin() as c:
+            # The owner may have changed the match or removed the game meanwhile.
+            if not c.exec_driver_sql(
+                "update igdb set shots=case when ? then 1 end where game=? and match=?",
+                (complete, g.game, g.match),
+            ).rowcount:
+                continue
+            for shot in found:
+                c.exec_driver_sql(
+                    "insert or replace into screenshots values(?,?,?,?)", shot
+                )
+    return True
+
+
+def identify(db: Engine, client: Client) -> None:
     """Look up every game that has no sidecar metadata and no answer yet."""
     with db.connect() as c:
         games = c.exec_driver_sql(
@@ -336,11 +403,15 @@ def register(admin: APIRouter, db: Engine) -> None:
                 )
             ]
             configured = credentials(c) is not None
+            waiting = c.exec_driver_sql(
+                "select count(*) from igdb where state='matched' and shots is null"
+            ).scalar_one()
         return {
             "configured": configured,
             "running": running,
             "error": last["error"],
             "counts": counts,
+            "screenshots_waiting": waiting,
             "review": review,
         }
 
@@ -368,11 +439,10 @@ def register(admin: APIRouter, db: Engine) -> None:
             )
         return {"ok": True}
 
-    @admin.post("/igdb/match", status_code=202)
-    def start() -> dict[str, bool]:
-        igdb = client()
+    def launch(igdb: Client) -> bool:
+        """Look up games in the background, unless a lookup is running."""
         if not busy.acquire(blocking=False):
-            raise HTTPException(409, "IGDB lookup is already running.")
+            return False
 
         def work() -> None:
             try:
@@ -387,6 +457,12 @@ def register(admin: APIRouter, db: Engine) -> None:
                 busy.release()
 
         Thread(target=work, daemon=True).start()
+        return True
+
+    @admin.post("/igdb/match", status_code=202)
+    def start() -> dict[str, bool]:
+        if not launch(client()):
+            raise HTTPException(409, "IGDB lookup is already running.")
         return {"ok": True}
 
     @admin.post("/igdb/review/{game}")
@@ -406,7 +482,8 @@ def register(admin: APIRouter, db: Engine) -> None:
         if form.match not in [x["id"] for x in json.loads(row.candidates)]:
             raise HTTPException(400, "Choose one of the listed games.")
         try:
-            meta, cover = details(client(), form.match)
+            igdb = client()
+            meta, cover = details(igdb, form.match)
         except Failed as exc:
             raise HTTPException(502, str(exc)) from None
         with db.begin() as c:
@@ -415,4 +492,5 @@ def register(admin: APIRouter, db: Engine) -> None:
                 "update igdb set state='matched',match=? where game=?",
                 (form.match, game),
             )
+        launch(igdb)  # for its screenshots
         return {"state": "matched"}

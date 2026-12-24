@@ -26,6 +26,7 @@ POST bodies are JSON unless noted. Errors return `{"detail": "..."}` with 401 fo
 | --- | --- |
 | `GET /library?page=0` | 40 games a page, with `matched`, totals, platforms, collections and the latest scan. Filter with `q`, `platform` (display name), `shelf` (collection ID) and `health` (`present`, `missing` or `copies`). `sort` is `title` or `platform`. Without `page` it returns every game. |
 | `GET /games/{id}` | One game with its details, number of copies and collection IDs in `shelves` |
+| `GET /games/{id}/screenshots/{image}` | A JPEG named in the game's `screenshots` |
 | `GET /covers/{id}` | A game's PNG cover, or 404 |
 | `GET /collections` | Collections with their game IDs |
 | `GET /wants` | The want list in `items`. Each `state` is `waiting`, `arrived` or `sent`. |
@@ -72,7 +73,7 @@ POST bodies are JSON unless noted. Errors return `{"detail": "..."}` with 401 fo
 - `detail` is written for people, so show it as it is. Do not match on its text beyond the cases above.
 - Nothing is pushed. Refresh when the screen opens or is pulled down. While a scan, inbox check or sync is running, poll every few seconds and stop when it settles.
 - Responses are sent with `Cache-Control: no-store`, so keep covers in the app's own cache, keyed by game ID or cover name.
-- Load cover images with the Authorization header. A plain image URL gets 401.
+- Load covers and screenshots with the Authorization header. A plain image URL gets 401.
 - Accept unknown fields and unknown state values, since both may be added.
 
 ## Response shapes
@@ -97,11 +98,12 @@ From `/games/{id}`, and `games` in `/library`:
   "cover": 0,
   "platform": "Game Boy",
   "copies": 1,
-  "shelves": [1]
+  "shelves": [1],
+  "screenshots": ["sc1abc"]
 }
 ```
 
-Everything from `description` to `rating` can be null. `cover` is 0 or 1; ask `/covers/{id}` only when it is 1. `copies` is 0 when the file is missing.
+Everything from `description` to `rating` can be null. `cover` is 0 or 1; ask `/covers/{id}` only when it is 1. `screenshots` lists up to 10 image names in order, and is empty when there are none. `copies` is 0 when the file is missing.
 
 ### Library page
 
@@ -300,7 +302,7 @@ Hide uploads when `writable` is false. Send the raw file as the body, not a mult
 ### Other reads
 
 - `GET /saves`: `{"versions": [{"id", "person", "game", "name", "sha", "created", "size", "title", "device"}], "restores": [{"id", "version", "state", "device"}]}`
-- `GET /igdb`: `{"configured", "running", "error", "counts", "review": [{"game", "title", "platform", "candidates": [{"id", "name", "year"}]}]}`. `counts` maps `matched`, `review` and `none` to numbers and leaves out zeros.
+- `GET /igdb`: `{"configured", "running", "error", "screenshots_waiting", "counts", "review": [{"game", "title", "platform", "candidates": [{"id", "name", "year"}]}]}`. `counts` maps `matched`, `review` and `none` to numbers and leaves out zeros.
 - `GET /firmware`: `[{"platform", "name", "sha", "state"}]`
 
 ## Suggested first version

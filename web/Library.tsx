@@ -10,6 +10,7 @@ export type Game = {
   copies: number;
   cover: number;
   shelves: number[];
+  screenshots?: string[];
   genre?: string;
   description?: string;
   year?: number | string;
@@ -693,6 +694,7 @@ function Detail({
   onRemove: () => void;
   onClose: () => void;
 }) {
+  const [large, setLarge] = useState("");
   const shelves = collections.filter((c) => game.shelves.includes(c.id));
   const facts = [
     ["Platform", game.platform],
@@ -719,6 +721,25 @@ function Detail({
         <Cover id={game.id} />
       )}
       {game.description && <p>{game.description}</p>}
+      {!!game.screenshots?.length && (
+        <div className="shots" role="group" aria-label="Screenshots">
+          {game.screenshots.map((s, i) => (
+            <button
+              key={s}
+              type="button"
+              aria-label={"Screenshot " + (i + 1)}
+              aria-pressed={large === s}
+              onClick={() => setLarge(large === s ? "" : s)}
+            >
+              <img
+                loading="lazy"
+                alt=""
+                src={"/api/v1/games/" + game.id + "/screenshots/" + s}
+              />
+            </button>
+          ))}
+        </div>
+      )}
       <dl className="facts">
         {facts.map(([k, v]) => (
           <div key={k}>

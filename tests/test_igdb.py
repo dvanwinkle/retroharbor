@@ -19,6 +19,7 @@ GAMES = {
         {"id": 3, "name": "Star Run"},
     ],
 }
+SHOT = b"\xff\xd8\xff synthetic jpeg "
 DETAILS = {
     "name": "Moon",
     "summary": "A synthetic test game.",
@@ -34,13 +35,18 @@ DETAILS = {
 }
 
 
-def fake(monkeypatch):
+def fake(monkeypatch, shots=(), broken=()):
     searches = []
 
     def http(url, body=None, headers=None):
         if url.startswith(igdb.TOKEN_URL):
             assert "client_secret=synthetic0secret" in url
             return b'{"access_token":"token","expires_in":3600}'
+        if "/t_720p/" in url:
+            image = url.rsplit("/", 1)[1].removesuffix(".jpg")
+            if image in broken:
+                raise igdb.Failed("IGDB answered 404.")
+            return b"<html>" if image == "scpage" else SHOT + image.encode()
         if url.startswith("https://images.igdb.com/"):
             assert url.endswith("/t_cover_big/co1abc.png")
             return COVER
@@ -48,6 +54,12 @@ def fake(monkeypatch):
         text = body.decode()
         if url.endswith("/platforms"):
             return b'[{"id":33,"slug":"gb"}]'
+        if text.startswith("fields screenshots.image_id;"):
+            ids = text.split("(")[1].split(")")[0].split(",")
+            images = [{"id": 1, "image_id": x} for x in shots]
+            return json.dumps(
+                [{"id": int(x), "screenshots": images} for x in ids]
+            ).encode()
         if "where id =" in text:
             game = int(text.rsplit("=", 1)[1].strip(" ;"))
             return json.dumps([dict(DETAILS, id=game)]).encode()
@@ -121,6 +133,7 @@ def test_matches_games_and_keeps_the_owners_metadata(folder, monkeypatch):  # no
             "Tide Works",
             "Harbor, Regional Co",
         )
+        wait(c)
         c.post("/api/v1/igdb/match")
         assert wait(c)["counts"]["matched"] == 4, "answered games are not looked up"
         assert len(searches) == 5
@@ -130,6 +143,44 @@ def test_matches_games_and_keeps_the_owners_metadata(folder, monkeypatch):  # no
         assert "Moon, Edited" in titles, "a sidecar added later replaces IGDB data"
         assert c.post("/api/v1/igdb/forget").is_success
         assert not c.get("/api/v1/igdb").json()["configured"]
+
+
+def test_screenshots_are_kept_and_fetched_for_earlier_matches(folder, monkeypatch):  # noqa: F811
+    import sqlite3
+
+    broken = ["sc2"]
+    shots = ["sc3", "sc1", "sc2", "../bad", "scpage", *(f"x{i}" for i in range(20))]
+    fake(monkeypatch, shots, broken)
+    (folder / "Moon.gb").write_bytes(b"synthetic moon")
+    form = {"client_id": "synthetic0id", "client_secret": "synthetic0secret"}
+    with client() as c:
+        c.post("/api/v1/auth/setup", json=AUTH)
+        c.post("/api/v1/scan")
+        game = view(c)["games"][0]
+        assert game["screenshots"] == []
+        c.post("/api/v1/igdb/credentials", json=form)
+        c.post("/api/v1/igdb/match")
+        state = wait(c)
+        assert state["error"] == "" and state["screenshots_waiting"] == 1
+        url = "/api/v1/games/" + game["id"]
+        names = c.get(url).json()["screenshots"]
+        assert names[:2] == ["sc3", "sc1"], "in IGDB's order, without the broken one"
+        assert "../bad" not in names and "scpage" not in names
+        broken.clear()
+        c.post("/api/v1/igdb/match")
+        assert wait(c)["screenshots_waiting"] == 0
+        names = view(c)["games"][0]["screenshots"]
+        assert names[:3] == ["sc3", "sc1", "sc2"]
+        assert len(names) == igdb.SHOTS - 1, "a page that is not a picture is skipped"
+        reply = c.get(url + "/screenshots/sc1")
+        assert reply.content == SHOT + b"sc1"
+        assert reply.headers["content-type"] == "image/jpeg"
+        assert c.get(url + "/screenshots/nope").status_code == 404
+        with sqlite3.connect(folder.parents[1] / "data/app.db") as db:
+            kinds = db.execute("select kind from media order by kind").fetchall()
+        assert kinds == [("json",), ("png",)], "handhelds are not sent screenshots"
+        c.cookies.clear()
+        assert c.get(url + "/screenshots/sc1").status_code == 401
 
 
 def test_all_clients_share_one_request_rate(monkeypatch):

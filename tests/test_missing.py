@@ -44,6 +44,9 @@ def test_removes_only_confirmed_missing_games(folder):  # noqa: F811
                 "insert into saves(id,device,game,name,body) values('s','d',?,'a.srm',x'00')",
                 (ids["Saved"],),
             )
+            db.execute(
+                "insert into screenshots values(?,'sc1',0,x'00')", (ids["Moon"],)
+            )
             db.execute("insert into offers values(1,'Moon',?)", (ids["Moon"],))
             db.execute(
                 "insert into wants(id,name,systems,folders,collection,sent) values(7,'Moon','[]','[\"gb\"]',?,?)",

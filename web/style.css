@@ -750,6 +750,28 @@ dialog.drawer {
   border-radius: 12px;
   margin: 6px 0 12px;
 }
+.shots {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 12px 0;
+}
+.shots button {
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+  background: #000;
+  border-radius: 8px;
+  overflow: hidden;
+  min-height: 80px;
+}
+.shots button[aria-pressed="true"] {
+  grid-column: 1 / -1;
+}
+.shots img {
+  display: block;
+  width: 100%;
+}
 .facts {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

@@ -13,6 +13,7 @@ PREFIX = "Bearer rh_"
 READ = {
     "/library",
     "/games/{key}",
+    "/games/{key}/screenshots/{image}",
     "/collections",
     "/covers/{game}",
     "/devices",

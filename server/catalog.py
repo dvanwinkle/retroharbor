@@ -3,7 +3,7 @@
 import json
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import Engine
 
@@ -28,6 +28,16 @@ VIEW = """WITH inventory AS (
  FROM games g left join media m on m.game=g.id and m.kind='json' LEFT JOIN platform_names p ON p.source=g.platform
 ) """
 
+SCREENSHOTS = "(select json_group_array(image) from (select image from screenshots where game=inventory.id order by position)) screenshots"
+
+
+def describe(row: Any) -> dict[str, Any]:
+    return dict(
+        row._mapping,
+        shelves=json.loads(row.shelves),
+        screenshots=json.loads(row.screenshots),
+    )
+
 
 def register(router: APIRouter, db: Engine, public: str) -> None:
     @router.post("/platforms")
@@ -49,12 +59,24 @@ def register(router: APIRouter, db: Engine, public: str) -> None:
         with db.connect() as c:
             row = c.exec_driver_sql(
                 VIEW
-                + "select *,(select json_group_array(collection) from members where game=inventory.id) shelves from inventory where id=?",
+                + "select *,(select json_group_array(collection) from members where game=inventory.id) shelves,"
+                + SCREENSHOTS
+                + " from inventory where id=?",
                 (key,),
             ).first()
         if not row:
             raise HTTPException(404, "Unknown game")
-        return dict(row._mapping, shelves=json.loads(row.shelves))
+        return describe(row)
+
+    @router.get("/games/{key}/screenshots/{image}")
+    def screenshot(key: str, image: str) -> Response:
+        with db.connect() as c:
+            body = c.exec_driver_sql(
+                "select body from screenshots where game=? and image=?", (key, image)
+            ).scalar()
+        if not body:
+            raise HTTPException(404, "No such screenshot")
+        return Response(body, media_type="image/jpeg")
 
     @router.get("/collections")
     def collections() -> list[dict[str, Any]]:
@@ -126,7 +148,9 @@ def register(router: APIRouter, db: Engine, public: str) -> None:
             order = "platform collate nocase," if sort == "platform" else ""
             sql = (
                 VIEW
-                + "select *,(select json_group_array(collection) from members where game=inventory.id) shelves"
+                + "select *,(select json_group_array(collection) from members where game=inventory.id) shelves,"
+                + SCREENSHOTS
+                + ""
                 + where
                 + " order by "
                 + order
@@ -135,10 +159,7 @@ def register(router: APIRouter, db: Engine, public: str) -> None:
             if page is not None:
                 sql += " limit 40 offset ?"
                 args.append(page * 40)
-            games = [
-                dict(r._mapping, shelves=json.loads(r.shelves))
-                for r in c.exec_driver_sql(sql, tuple(args))
-            ]
+            games = [describe(r) for r in c.exec_driver_sql(sql, tuple(args))]
             return dict(
                 totals._mapping,
                 games=games,

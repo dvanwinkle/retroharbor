@@ -587,3 +587,35 @@ test("remove missing games after confirming", async ({ page }) => {
     ),
   ).toBe(true);
 });
+
+test("see a game's screenshots", async ({ page }) => {
+  await page.route("**/api/v1/library?*", async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    if (json.games?.length) json.games[0].screenshots = ["sc1", "sc2", "sc3"];
+    await route.fulfill({ response, json });
+  });
+  await page.route("**/api/v1/games/*/screenshots/*", (route) =>
+    route.fulfill({ path: "public/icon192.png" }),
+  );
+  await page.goto("http://127.0.0.1:8000");
+  await page.getByLabel("Username").fill("player");
+  await page.getByLabel("Password").fill("synthetic test password");
+  await page.getByText("Sign in", { exact: true }).click();
+  await page.locator(".card .open").first().click();
+  const shots = page.getByRole("group", { name: "Screenshots" });
+  await expect(shots.getByRole("button")).toHaveCount(3);
+  const second = shots.getByRole("button", { name: "Screenshot 2" });
+  const before = (await second.boundingBox())!.width;
+  await second.click();
+  await expect(second).toHaveAttribute("aria-pressed", "true");
+  expect((await second.boundingBox())!.width).toBeGreaterThan(before * 1.8);
+  for (const width of [1280, 375]) {
+    await page.setViewportSize({ width, height: 812 });
+    expect(
+      (await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id),
+    ).toEqual([]);
+  }
+  await shots.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: "test-results/screenshots.png" });
+});

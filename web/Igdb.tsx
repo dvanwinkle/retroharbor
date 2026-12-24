@@ -5,6 +5,7 @@ type Candidate = { id: number; name: string; year: number | null };
 type Status = {
   configured: boolean;
   running: boolean;
+  screenshots_waiting?: number;
   error: string;
   counts: Record<string, number>;
   review: {
@@ -35,9 +36,9 @@ export function Igdb({ api, onChanged }: { api: Api; onChanged: () => void }) {
     <section className="panel">
       <h2>Game details from IGDB</h2>
       <p className="note">
-        Optional. Fills in titles, descriptions and covers for games without
-        your own <code>.json</code> or <code>.png</code> files, which always
-        win. Uses your own free Twitch developer app: create one at
+        Optional. Fills in titles, descriptions, covers and screenshots for
+        games without your own <code>.json</code> or <code>.png</code> files,
+        which always win. Uses your own free Twitch developer app: create one at
         dev.twitch.tv/console, then enter its Client ID and secret. IGDB is free
         for non-commercial use.
       </p>
@@ -78,6 +79,9 @@ export function Igdb({ api, onChanged }: { api: Api; onChanged: () => void }) {
             {counts.matched ? <span>{counts.matched} matched</span> : null}
             {counts.review ? <span>{counts.review} to review</span> : null}
             {counts.none ? <span>{counts.none} not found</span> : null}
+            {status.screenshots_waiting ? (
+              <span>{status.screenshots_waiting} waiting for screenshots</span>
+            ) : null}
           </p>
           {status.error && <p className="note">{status.error}</p>}
           <div className="row">
@@ -90,7 +94,7 @@ export function Igdb({ api, onChanged }: { api: Api; onChanged: () => void }) {
                 })
               }
             >
-              {status.running ? "Looking up games…" : "Look up new games"}
+              {status.running ? "Looking up games…" : "Look up games"}
             </button>
             <button
               className="quiet"

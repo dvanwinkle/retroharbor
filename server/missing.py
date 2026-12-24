@@ -44,7 +44,15 @@ def drop(c: Connection, games: list[str]) -> None:
         )
         c.exec_driver_sql("update offers set game=null where game=?", (game,))
         c.exec_driver_sql("update wants set sent=null where sent=?", (game,))
-        for table in ("members", "media", "igdb", "desired", "extras", "files"):
+        for table in (
+            "members",
+            "media",
+            "screenshots",
+            "igdb",
+            "desired",
+            "extras",
+            "files",
+        ):
             c.exec_driver_sql(f"delete from {table} where game=?", (game,))
         c.exec_driver_sql("delete from games where id=?", (game,))
 
