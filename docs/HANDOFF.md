@@ -38,6 +38,17 @@ Current state for whoever picks up development next. It merges the laptop Codex 
 3. [Metadata and firmware · #9](https://github.com/dvanwinkle/retroharbor/issues/9). Preview before filling missing fields, preserve existing edits and back up the gamelist. The agent now fills missing details and covers after each sync and checks firmware against KNULLI's own BIOS list. The owner saw details and artwork arrive on the test handheld. The issue still needs sanitized evidence before it is closed.
 4. [Offline play policies · #11](https://github.com/dvanwinkle/retroharbor/issues/11). Cached previews report limits and remaining time, and opt-in session tracking records usage. Native launch blocking, graceful exit and enforcement on a real device remain unverified. Never present the previews as working parental enforcement.
 
+## Ideas for later
+
+Not started. The owner decides when, after the core is verified.
+
+- **An app on the handheld,** opened from KNULLI's Ports menu and driven with the buttons, as a screen on top of the existing agent.
+  - First version: the handheld's games and their state, sync progress, plain errors and Sync now.
+  - Next: browse the library by collection and filter rather than typing, add and remove games, and let a child ask for one. A pairing code on screen could later replace SSH setup.
+  - It acts as the handheld's owner, so a child's age limits and approvals still apply. That needs new, narrow device permissions on the server; today a handheld can only fetch what it was assigned. Browsing works on the home network only.
+  - Start with a read-only look at which graphics and controller libraries KNULLI has, and the screen size. Other systems such as muOS need their own work.
+- **Agent updates from the server,** with an Update button in Devices and an automatic option.
+
 ## Web UI notes
 
 - Decisions 026 and 027 explain the per-task admin screens and the household look.
