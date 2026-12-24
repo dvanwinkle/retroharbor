@@ -9,6 +9,7 @@ def test_swarm_stack_keeps_handheld_setup_off_by_default():
     lines = [line.strip() for line in STACK.read_text().splitlines()]
     assert 'DEVICE_PORT: "${RETROHARBOR_DEVICE_PORT:-}"' in lines
     assert 'DEVICE_URL: "${RETROHARBOR_DEVICE_URL:-}"' in lines
+    assert 'IGDB_CLIENT_ID: "${RETROHARBOR_IGDB_CLIENT_ID:-}"' in lines
 
 
 def test_swarm_stack_publishes_no_host_ports():

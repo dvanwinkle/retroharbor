@@ -717,4 +717,15 @@ test("users keep their own collections and follow shared ones", async ({
     .getByRole("button", { name: "Delete collection" })
     .click();
   await expect(page.getByText("None yet. Create one above.")).toBeVisible();
+
+  await page.getByRole("button", { name: "Password" }).click();
+  await page.getByLabel("Current password").fill("synthetic adult password");
+  await page.getByLabel("New password").fill("another synthetic password");
+  await check();
+  await page.getByRole("button", { name: "Change password" }).click();
+  await expect(page.getByText(/^Password changed/)).toBeVisible();
+  await page.getByRole("button", { name: "Close" }).click();
+  await page.getByText("Sign out").click();
+  await signIn("robin", "another synthetic password");
+  await expect(page.getByRole("heading", { name: "Your games" })).toBeVisible();
 });

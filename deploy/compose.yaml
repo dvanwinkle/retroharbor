@@ -10,6 +10,9 @@ services:
       PLATFORMS: "${PLATFORMS:-}"
       EVENT_TOKEN_SHA256: "${EVENT_TOKEN_SHA256:-}"
       IMPORT_TOKEN_SHA256: "${IMPORT_TOKEN_SHA256:-}"
+      # Optional. Otherwise enter them under Settings.
+      IGDB_CLIENT_ID: "${IGDB_CLIENT_ID:-}"
+      IGDB_CLIENT_SECRET: "${IGDB_CLIENT_SECRET:-}"
     volumes:
       - state:/data
       # Set LIBRARY_MODE=rw to let the inbox add games (decision 030).

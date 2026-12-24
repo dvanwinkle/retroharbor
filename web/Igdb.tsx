@@ -4,6 +4,7 @@ import { Pill, useAction, type Api } from "./ui";
 type Candidate = { id: number; name: string; year: number | null };
 type Status = {
   configured: boolean;
+  managed?: boolean;
   running: boolean;
   screenshots_waiting?: number;
   error: string;
@@ -96,18 +97,20 @@ export function Igdb({ api, onChanged }: { api: Api; onChanged: () => void }) {
             >
               {status.running ? "Looking up games…" : "Look up games"}
             </button>
-            <button
-              className="quiet"
-              disabled={busy || status.running}
-              onClick={() =>
-                void run(async () => {
-                  await api("igdb/forget", {});
-                  await load();
-                })
-              }
-            >
-              Remove credentials
-            </button>
+            {!status.managed && (
+              <button
+                className="quiet"
+                disabled={busy || status.running}
+                onClick={() =>
+                  void run(async () => {
+                    await api("igdb/forget", {});
+                    await load();
+                  })
+                }
+              >
+                Remove credentials
+              </button>
+            )}
           </div>
           {status.review.length > 0 && (
             <table className="table">

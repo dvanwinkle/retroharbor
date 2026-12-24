@@ -207,3 +207,18 @@ def test_all_clients_share_one_request_rate(monkeypatch):
         t.join()
     assert len(sent) == 8
     assert max(sent) - min(sent) >= 0.3, "two clients together keep the pace"
+
+
+def test_environment_credentials_win(folder, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("IGDB_CLIENT_ID", " synthetic-env-id ")
+    with client() as c:
+        c.post("/api/v1/auth/setup", json=AUTH)
+        status = c.get("/api/v1/igdb").json()
+        assert not status["configured"] and not status["managed"], "both are needed"
+        monkeypatch.setenv("IGDB_CLIENT_SECRET", "synthetic-env-secret")
+        text = c.get("/api/v1/igdb").text
+        assert '"configured":true,"managed":true' in text
+        assert "synthetic-env" not in text
+        assert c.post("/api/v1/igdb/forget").status_code == 409
+        form = {"client_id": "synthetic0id", "client_secret": "synthetic0secret"}
+        assert c.post("/api/v1/igdb/credentials", json=form).status_code == 409

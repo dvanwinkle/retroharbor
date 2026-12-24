@@ -24,6 +24,7 @@ curl -X POST "https://games.example.org/api/v1/auth/token" \
 - Do not send an `Origin` header here either. No cookie or web header is needed.
 - 401 is a wrong name or password. 429 means too many wrong attempts across the household: wait a minute.
 - `POST /logout` ends this sign-in. It also ends when the account is disabled or the app goes unused for 90 days. Any later 401 means sign in again.
+- `POST /password` with `{"current": "...", "password": "..."}` changes a user's own password, at least 12 characters, and signs them out everywhere else. A wrong current password is a 401 here too, so do not treat that one as a lost sign-in. The administrator changes theirs in the web app (403).
 - `GET /session` returns `{"setup", "signed", "role", "person": {"id", "name"}, "theme"}`, with `person` null for the administrator. It answers 200 even when signed out, so check `signed`.
 - `setup: true` means the server has no accounts yet. The administrator creates the other accounts in the web app under **Family**.
 
@@ -231,7 +232,7 @@ Everything from `description` to `rating` can be null. `cover` is 0 or 1; ask `/
 
 | `state` | Meaning |
 | --- | --- |
-| `installed` | The handheld confirmed it |
+| `installed` | The handheld confirmed it, even if a newer sync is waiting |
 | `queued` | It downloads at the next sync |
 | `waiting` | Not sent yet: sync the handheld |
 | `missing` | The library's file is gone |

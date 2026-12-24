@@ -102,6 +102,16 @@ def sign_out(db: Engine, req: Request) -> None:
             raise HTTPException(403, "Revoke this token in Settings")
 
 
+def end_sign_ins(c: Connection, person: int | None, keep: str = "") -> None:
+    """End an account's browser and app sign-ins, except one by its hash."""
+    c.exec_driver_sql(
+        "delete from sessions where person is ? and token!=?", (person, keep)
+    )
+    c.exec_driver_sql(
+        "delete from tokens where login=1 and person is ? and hash!=?", (person, keep)
+    )
+
+
 def authorize(db: Engine, req: Request) -> Caller:
     """Admit a token. It never falls back to a session."""
     with db.connect() as c:

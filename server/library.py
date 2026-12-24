@@ -1,4 +1,5 @@
 import hashlib
+import logging
 import os
 import stat
 from pathlib import Path
@@ -6,9 +7,10 @@ from threading import Event
 
 from sqlalchemy import Connection, Engine
 
-from . import assets
+from . import assets, devices
 from .discs import DESCRIPTORS, TRACKS, InvalidDisc, identities, references
 
+log = logging.getLogger(__name__)
 FORMATS = set(
     [
         "nes",
@@ -162,6 +164,7 @@ def worker(db: Engine, root: Path, mapping: dict[str, str], stop: Event) -> None
             )
         try:
             scan(db, root, mapping, stop)
+            update_handhelds(db)
         except InterruptedError:
             if stop.is_set():
                 return
@@ -175,6 +178,14 @@ def worker(db: Engine, root: Path, mapping: dict[str, str], stop: Event) -> None
             )
         except Exception:
             mark_failed(db)
+
+
+def update_handhelds(db: Engine) -> None:
+    """Separate from the scan, which is already complete and must stay so."""
+    try:
+        devices.refresh(db)
+    except Exception:
+        log.exception("Syncing handhelds after a scan failed")
 
 
 def mark_failed(

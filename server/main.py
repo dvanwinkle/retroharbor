@@ -57,6 +57,11 @@ class AppSignIn(Credentials):
     app: str = Field(default="App", min_length=1, max_length=60)
 
 
+class NewPassword(BaseModel):
+    current: str = Field(min_length=1, max_length=256)
+    password: str = Field(min_length=12, max_length=256)
+
+
 class Look(BaseModel):
     theme: Literal["harbor", "cartridge"]
 
@@ -393,6 +398,29 @@ def create() -> FastAPI:
                 "delete from sessions where token=?", (digest(req.cookies["session"]),)
             )
         response.delete_cookie("session")
+
+    @members.post("/password")
+    def change_password(req: Request, form: NewPassword) -> dict[str, bool]:
+        """Change the caller's own password and sign them out everywhere else."""
+        who = req.state.caller
+        table, key = ("admin", 1) if who.admin else ("people", who.person)
+        with guard, db.begin() as c:
+            name = c.exec_driver_sql(
+                f"select name from {table} where id=?", (key,)
+            ).scalar_one()
+            check(c, Credentials.model_construct(name=name, password=form.current))
+            c.exec_driver_sql(
+                f"update {table} set password=? where id=?",
+                (hasher.hash(form.password), key),
+            )
+            keep = digest(
+                tokens.sent(req)
+                if tokens.presented(req)
+                else req.cookies.get("session", "")
+            )
+            tokens.end_sign_ins(c, who.person, keep)
+            c.exec_driver_sql("insert into audit(event) values('password changed')")
+        return {"ok": True}
 
     @private.post("/scan", status_code=202)
     def enqueue() -> dict[str, int]:

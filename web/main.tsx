@@ -11,7 +11,14 @@ import { Requests } from "./Requests";
 import { Saves } from "./Saves";
 import { Settings } from "./Settings";
 import { Wants } from "./Wants";
-import { applyLook, Cover, Skeleton, useAction, usePoll } from "./ui";
+import {
+  applyLook,
+  Cover,
+  PasswordDialog,
+  Skeleton,
+  useAction,
+  usePoll,
+} from "./ui";
 
 type Session = {
   role: string | null;
@@ -425,6 +432,7 @@ function User({ child }: { child: boolean }) {
 
 function App() {
   const [session, setSession] = useState<Session>();
+  const [changing, setChanging] = useState(false);
   const [error, setError] = useState("");
   const { run, busy } = useAction();
   async function load() {
@@ -441,21 +449,36 @@ function App() {
       <header className="top">
         <Brand />
         {session?.signed && (
-          <button
-            className="quiet small"
-            disabled={busy}
-            onClick={() =>
-              void run(async () => {
-                await api("logout", {});
-                location.hash = "";
-                location.reload();
-              })
-            }
-          >
-            Sign out
-          </button>
+          <span className="row">
+            <button className="quiet small" onClick={() => setChanging(true)}>
+              Password
+            </button>
+            <button
+              className="quiet small"
+              disabled={busy}
+              onClick={() =>
+                void run(async () => {
+                  await api("logout", {});
+                  location.hash = "";
+                  location.reload();
+                })
+              }
+            >
+              Sign out
+            </button>
+          </span>
         )}
       </header>
+      {changing && (
+        <PasswordDialog
+          api={api}
+          path="password"
+          title="Change your password"
+          note="Other browsers and apps you signed in to are signed out."
+          own
+          onClose={() => setChanging(false)}
+        />
+      )}
       {error ? (
         <main className="content">
           <p role="alert" className="alert">

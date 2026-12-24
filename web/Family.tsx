@@ -1,6 +1,14 @@
 import { useState } from "react";
 import { Policy, Usage, type Entry } from "./Policy";
-import { Pill, plural, useAction, useConfirm, usePoll, type Api } from "./ui";
+import {
+  PasswordDialog,
+  Pill,
+  plural,
+  useAction,
+  useConfirm,
+  usePoll,
+  type Api,
+} from "./ui";
 
 type Item = { id: number; name: string; kind?: string };
 export type FamilyData = {
@@ -37,6 +45,7 @@ export function Family({
   const { run, busy, alert } = useAction();
   const [confirmation, confirm] = useConfirm();
   const [notice, tell] = useState("");
+  const [resetting, reset] = useState<Item>();
   const now = Date.now() / 1000;
   return (
     <>
@@ -53,6 +62,15 @@ export function Family({
       </section>
       {alert}
       {confirmation}
+      {resetting && (
+        <PasswordDialog
+          api={api}
+          path={"people/" + resetting.id + "/password"}
+          title={"New password for " + resetting.name}
+          note={resetting.name + " is signed out everywhere."}
+          onClose={() => reset(undefined)}
+        />
+      )}
       {family?.people.map((p) => {
         const entry = policies.data?.find((x) => x.person === p.id);
         const devices = family.devices.filter((d) => d.person === p.id);
@@ -96,6 +114,13 @@ export function Family({
               entry={entry}
               reload={policies.load}
             />
+            <button
+              className="quiet"
+              aria-label={"Reset password for " + p.name}
+              onClick={() => reset(p)}
+            >
+              Reset password
+            </button>{" "}
             <button
               className="danger subtle"
               disabled={busy}

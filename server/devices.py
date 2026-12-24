@@ -158,6 +158,22 @@ def resync_person(c: Connection, person: int) -> None:
         sync(c, device.id)
 
 
+def refresh(db: Engine) -> None:
+    """Sync handhelds whose games, details or firmware changed on the server,
+    for example after a scan. The rest are left alone."""
+    with db.connect() as c:
+        keys = list(
+            c.exec_driver_sql("select id from devices where state='approved'").scalars()
+        )
+    for key in keys:
+        with db.begin() as c:
+            c.exec_driver_sql("begin immediate")
+            if c.exec_driver_sql(
+                "select 1 from devices where id=? and state='approved'", (key,)
+            ).first():
+                sync(c, key)
+
+
 def skipped(c: Connection, device: Any, games: list[str]) -> dict[str, str]:
     """Games that cannot be sent, and why. One never holds up the rest."""
     from .family import approved
@@ -190,11 +206,17 @@ def states(c: Connection, key: str) -> dict[str, str]:
     device = c.exec_driver_sql("select * from devices where id=?", (key,)).one()
     games = contents(c, device.collection)
     reasons = skipped(c, device, games)
-    sent = set(
-        c.exec_driver_sql("select game from desired where device=?", (key,)).scalars()
+    sent: dict[str, int] = dict(
+        c.exec_driver_sql(
+            "select game,min(held) from desired where device=? group by game", (key,)
+        ).all()
     )
-    done = "installed" if device.applied == device.revision else "queued"
-    return {g: done if g in sent else reasons.get(g, "waiting") for g in games}
+    return {
+        g: ("installed" if sent[g] else "queued")
+        if g in sent
+        else reasons.get(g, "waiting")
+        for g in games
+    }
 
 
 def snapshot(c: Connection, key: str) -> set[tuple[Any, ...]]:
@@ -225,14 +247,14 @@ def sync(c: Connection, key: str, force: bool = False) -> int:
     before = snapshot(c, key)
     # An installed game stays while its file is missing, for example when the
     # storage is offline. Removing it from the library removes it here too.
-    kept = [
+    held = [
         tuple(r)
         for r in c.exec_driver_sql(
-            "select path,sha,size,game from desired where device=? order by path",
+            "select path,sha,size,game from desired where device=? and held=1 order by path",
             (key,),
         )
-        if device.applied == device.revision and reasons.get(r.game) == "missing"
     ]
+    kept = [r for r in held if reasons.get(r[3]) == "missing"]
     c.exec_driver_sql("savepoint syncing")
     c.exec_driver_sql("delete from desired where device=?", (key,))
     c.exec_driver_sql("delete from extras where device=?", (key,))
@@ -254,8 +276,8 @@ def sync(c: Connection, key: str, force: bool = False) -> int:
         include(c, key, game)
     for row in rows:
         c.exec_driver_sql(
-            "insert into desired values(?,?,?,?,?,?)",
-            (key, secrets.token_hex(16), *row),
+            "insert into desired(device,id,path,sha,size,game,held) values(?,?,?,?,?,?,?)",
+            (key, secrets.token_hex(16), *row, row in held),
         )
     if not force and snapshot(c, key) == before:
         c.exec_driver_sql("rollback to syncing")
@@ -528,4 +550,8 @@ def register(
                         d.id,
                     ),
                 )
+                if form.status == "applied":
+                    c.exec_driver_sql(
+                        "update desired set held=1 where device=?", (d.id,)
+                    )
             return {"ok": True}

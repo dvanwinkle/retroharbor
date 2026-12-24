@@ -4,6 +4,7 @@ developer credentials. Sidecar files always win over IGDB."""
 import hashlib
 import json
 import logging
+import os
 import re
 import time
 import unicodedata
@@ -19,6 +20,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import Connection, Engine
 
+from . import devices
 from .assets import Metadata, valid_png
 
 TOKEN_URL = "https://id.twitch.tv/oauth2/token"
@@ -231,7 +233,18 @@ def store(c: Connection, game: str, meta: bytes, cover: bytes | None) -> None:
         )
 
 
+def managed() -> bool:
+    """Whether the environment supplies the credentials, over any saved ones."""
+    return all(
+        os.getenv(k, "").strip() for k in ("IGDB_CLIENT_ID", "IGDB_CLIENT_SECRET")
+    )
+
+
 def credentials(c: Connection) -> tuple[str, str] | None:
+    if managed():
+        return os.environ["IGDB_CLIENT_ID"].strip(), os.environ[
+            "IGDB_CLIENT_SECRET"
+        ].strip()
     rows: dict[str, str] = dict(
         c.exec_driver_sql(
             "select key,value from settings where key in ('igdb_id','igdb_secret')"
@@ -246,8 +259,12 @@ def match(db: Engine, client: Client) -> None:
     """Identify new games, then fetch missing screenshots. New games go first,
     even when many screenshots are waiting."""
     tried: set[str] = set()
+    sent = False
     while True:
         identify(db, client)
+        if not sent:  # details and covers go to handhelds, screenshots do not
+            devices.refresh(db)
+            sent = True
         if not screenshots(db, client, tried):
             return
 
@@ -313,6 +330,12 @@ def identify(db: Engine, client: Client) -> None:
             and not exists(select 1 from igdb i where i.game=g.id)
             order by path"""
         ).all()
+        # A game brought in for a want is that IGDB game, so nothing is guessed.
+        known: dict[str, int] = dict(
+            c.exec_driver_sql(
+                "select f.game,w.id from wants w join files f on f.sha=w.sha where w.sha!='' and f.present=1 and f.game is not null"
+            ).all()
+        )
     folders = {g.id: Path(g.path or "").parts[0] if g.path else "" for g in games}
     slugs = {f: SLUGS.get(f, f) for f in folders.values() if f}
     platforms: dict[str, int] = {}
@@ -323,6 +346,15 @@ def identify(db: Engine, client: Client) -> None:
         ):
             platforms[str(row.get("slug"))] = int(row["id"])
     for g in games:
+        if g.id in known:
+            meta, cover = details(client, known[g.id])
+            with db.begin() as c:
+                store(c, g.id, meta, cover)
+                c.exec_driver_sql(
+                    "insert or replace into igdb(game,state,match) values(?,'matched',?)",
+                    (g.id, known[g.id]),
+                )
+            continue
         title = clean(g.title)
         platform = platforms.get(slugs.get(folders[g.id], ""))
         where = f" where platforms = ({platform});" if platform else ""
@@ -408,6 +440,7 @@ def register(admin: APIRouter, db: Engine) -> None:
             ).scalar_one()
         return {
             "configured": configured,
+            "managed": managed(),
             "running": running,
             "error": last["error"],
             "counts": counts,
@@ -417,6 +450,8 @@ def register(admin: APIRouter, db: Engine) -> None:
 
     @admin.post("/igdb/credentials")
     def save(form: Credentials) -> dict[str, bool]:
+        if managed():
+            raise HTTPException(409, "The server’s environment sets these.")
         try:
             Client(form.client_id, form.client_secret).authorize()
         except Failed as exc:
@@ -433,6 +468,8 @@ def register(admin: APIRouter, db: Engine) -> None:
 
     @admin.post("/igdb/forget")
     def forget() -> dict[str, bool]:
+        if managed():
+            raise HTTPException(409, "The server’s environment sets these.")
         with db.begin() as c:
             c.exec_driver_sql(
                 "delete from settings where key in ('igdb_id','igdb_secret')"

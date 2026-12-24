@@ -147,6 +147,72 @@ export function useConfirm() {
   ] as const;
 }
 
+/** Asks for a new password. `own` also asks for the current one. */
+export function PasswordDialog({
+  api,
+  path,
+  title,
+  note,
+  own = false,
+  onClose,
+}: {
+  api: Api;
+  path: string;
+  title: string;
+  note: string;
+  own?: boolean;
+  onClose: () => void;
+}) {
+  const { run, busy, alert } = useAction();
+  const [done, setDone] = useState(false);
+  return (
+    <Modal title={title} onClose={onClose}>
+      {alert}
+      {done ? (
+        <p role="status">Password changed. {note}</p>
+      ) : (
+        <form
+          className="stack"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const body = Object.fromEntries(new FormData(e.currentTarget));
+            void run(async () => {
+              await api(path, body);
+              setDone(true);
+            });
+          }}
+        >
+          {own && (
+            <label>
+              Current password
+              <input
+                name="current"
+                type="password"
+                required
+                maxLength={256}
+                autoComplete="current-password"
+              />
+            </label>
+          )}
+          <label>
+            New password
+            <input
+              name="password"
+              type="password"
+              required
+              minLength={12}
+              maxLength={256}
+              autoComplete="new-password"
+            />
+          </label>
+          <small>Use at least 12 characters. {note}</small>
+          <button disabled={busy}>Change password</button>
+        </form>
+      )}
+    </Modal>
+  );
+}
+
 /** Runs one action at a time and keeps its error with a retry. */
 export function useAction() {
   const [busy, setBusy] = useState(false);

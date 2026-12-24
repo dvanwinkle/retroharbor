@@ -1,6 +1,7 @@
 """Users, app sign-in, and global, personal and handheld collections."""
 
 import sqlite3
+import time
 
 import pytest
 from alembic import command
@@ -74,6 +75,21 @@ def revision(folder, device):  # noqa: F811
         ).fetchone()[0]
 
 
+def confirm(folder, device):  # noqa: F811
+    """What a handheld's report of a finished sync records."""
+    with data(folder) as db:
+        db.execute("update devices set applied=revision where id=?", (device,))
+        db.execute("update desired set held=1 where device=?", (device,))
+
+
+def eventually(check):
+    for _ in range(100):
+        if check():
+            return
+        time.sleep(0.04)
+    raise AssertionError("timed out")
+
+
 @pytest.fixture
 def home(request):
     """An administrator, two users with handhelds, and four games."""
@@ -137,6 +153,42 @@ def test_owner_app_sign_in(home):
     assert phone.get(API + "/tokens").status_code == 403, "still limited like a token"
     assert phone.post(API + "/logout").is_success
     assert phone.get(API + "/library").status_code == 401
+
+
+def test_passwords(home):
+    c, _, _, ann, _ = home
+    new = "a different synthetic password"
+    phone, _ = sign_in(c, "ann")
+    tablet, _ = sign_in(c, "ann")
+    bob, _ = sign_in(c, "bob")
+    change = lambda who, current: who.post(  # noqa: E731
+        API + "/password", json={"current": current, "password": new}
+    )
+    assert change(phone, "not the right password").status_code == 401
+    short = {"current": AUTH["password"], "password": "short"}
+    assert phone.post(API + "/password", json=short).status_code == 422
+    assert change(phone, AUTH["password"]).is_success
+    assert phone.get(API + "/player").is_success, "this app stays signed in"
+    assert tablet.get(API + "/player").status_code == 401
+    assert bob.get(API + "/player").is_success
+    sign_in(c, "ann", new)
+
+    path = f"{API}/people/{ann}/password"
+    assert phone.post(path, json={"password": new}).status_code == 403
+    assert c.post(path, json={"password": "yet another synthetic one"}).is_success
+    assert phone.get(API + "/player").status_code == 401
+    sign_in(c, "ann", "yet another synthetic one")
+    assert c.post(f"{API}/people/99/password", json={"password": new}).is_error
+
+    owner, _ = sign_in(c, AUTH["name"])
+    assert change(owner, AUTH["password"]).status_code == 403, "only in the web app"
+    script = c.post(API + "/tokens", json={"name": "Script", "access": "read"})
+    assert change(c, AUTH["password"]).is_success
+    assert c.get(API + "/library").is_success
+    assert owner.get(API + "/library").status_code == 401
+    headers = {"Authorization": "Bearer " + script.json()["token"]}
+    fresh = TestClient(c.app, base_url=URL, headers=headers)
+    assert fresh.get(API + "/library").is_success, "scripts keep working"
 
 
 def test_sign_in_attempts_are_limited(home):
@@ -233,8 +285,9 @@ def test_handhelds_follow_and_add_single_games(home):
     assert revision(folder, "ann1") == before + 1
     states = a.get(edit).json()["contents"]
     assert {g["state"] for g in states} == {"queued"}
-    with data(folder) as db:
-        db.execute("update devices set applied=revision where id='ann1'")
+    confirm(folder, "ann1")
+    states = a.get(edit).json()["contents"]
+    assert {g["state"] for g in states} == {"installed"}
 
     # A missing file leaves an installed game alone and holds nothing up.
     (folder / "Moon.gb").unlink()
@@ -242,6 +295,12 @@ def test_handhelds_follow_and_add_single_games(home):
     view(c)
     c.post(f"{API}/collections/{shared}", json={"remove": [ids["Star"]]})
     assert held(folder, "ann1") == {"Moon", "Fog", "Tide"}
+    # Nor does a second change before the handheld has synced the first.
+    c.post(f"{API}/collections/{shared}", json={"add": [ids["Star"]]})
+    assert held(folder, "ann1") == {"Star", "Moon", "Fog", "Tide"}
+    states = {g["title"]: g["state"] for g in a.get(edit).json()["contents"]}
+    assert states.pop("Star") == "queued" and set(states.values()) == {"installed"}
+    c.post(f"{API}/collections/{shared}", json={"remove": [ids["Star"]]})
     assert a.post(f"{API}/devices/ann2/assign", json={"collection": mine}).is_success
     assert held(folder, "ann2") == {"Fog", "Tide"}
     moon = next(
@@ -250,6 +309,13 @@ def test_handhelds_follow_and_add_single_games(home):
         if g["title"] == "Moon"
     )
     assert moon["state"] == "missing"
+    # It is sent once its file is back, without anyone asking.
+    (folder / "Moon.gb").write_bytes(b"synthetic Moon")
+    before = revision(folder, "ann1")
+    c.post(API + "/scan")
+    view(c)
+    eventually(lambda: held(folder, "ann2") == {"Moon", "Fog", "Tide"})
+    assert revision(folder, "ann1") == before, "nothing changed for this one"
 
     # Removing the global collection leaves the rest in place.
     assert c.post(f"{API}/collections/{shared}/remove").is_success
@@ -345,7 +411,10 @@ def test_upgrade_keeps_collections_and_what_handhelds_hold(tmp_path):
             ("d3", 1),
             ("d4", 0),
         ], "no handheld is told to sync"
-        assert rows("select count(*) from desired") == [(2,)]
+        assert rows("select id,held from desired order by id") == [
+            ("f1", 1),
+            ("f2", 1),
+        ]
         assert rows("select collection from wants") == [(5,)]
         assert rows("select login,person from tokens") == [(0, None)]
         assert rows("pragma foreign_key_check") == []

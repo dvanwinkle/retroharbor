@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import Connection, Engine
 
-from . import devices
+from . import devices, tokens
 from .policy import permits
 
 
@@ -16,6 +16,10 @@ class Account(BaseModel):
     name: str = Field(pattern=r"^\S+$", max_length=60)
     password: str = Field(min_length=12, max_length=256)
     role: Literal["standard", "child"]
+
+
+class Password(BaseModel):
+    password: str = Field(min_length=12, max_length=256)
 
 
 class Share(BaseModel):
@@ -117,8 +121,7 @@ def register(
     def disable(person: int) -> dict[str, bool]:
         with db.begin() as c:
             c.exec_driver_sql("update people set active=0 where id=?", (person,))
-            c.exec_driver_sql("delete from sessions where person=?", (person,))
-            c.exec_driver_sql("delete from tokens where person=?", (person,))
+            tokens.end_sign_ins(c, person)
             c.exec_driver_sql(
                 "update devices set state='revoked' where person=?", (person,)
             )
@@ -126,6 +129,22 @@ def register(
                 "insert into audit(event) values(?)", (f"disabled {person}",)
             )
         return {"disabled": True}
+
+    @private.post("/people/{person}/password")
+    def reset(person: int, form: Password) -> dict[str, bool]:
+        """Set a new password for someone who forgot theirs."""
+        password = hasher.hash(form.password)
+        with db.begin() as c:
+            if not c.exec_driver_sql(
+                "update people set password=? where id=? and active=1",
+                (password, person),
+            ).rowcount:
+                raise HTTPException(404, "Unknown user")
+            tokens.end_sign_ins(c, person)
+            c.exec_driver_sql(
+                "insert into audit(event) values(?)", (f"password reset {person}",)
+            )
+        return {"ok": True}
 
     @private.post("/share")
     def share(form: Share) -> dict[str, list[int]]:

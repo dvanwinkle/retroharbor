@@ -162,6 +162,26 @@ def test_a_game_already_here_under_another_name_counts(stock, monkeypatch):
         assert view(c)["total"] == 1
 
 
+def test_a_wanted_game_gets_the_details_of_what_was_wanted(stock, monkeypatch):
+    (stock / "Moon.zip").write_bytes(packed(Lune__gb=b"moon"))
+    with client() as c:
+        [moon] = start(c, monkeypatch, "Moon")
+        want(c, monkeypatch, moon)
+        c.app.state.archive.run()
+        c.post(API + "/inbox/check")
+        view(c)
+        # The file's own name would find a different game.
+        fake(monkeypatch, [{**moon, "summary": "Synthetic."}])
+        c.post(API + "/igdb/match")
+        for _ in range(100):
+            [game] = view(c)["games"]
+            if game["title"] == "Moon":
+                break
+            time.sleep(0.04)
+        assert (game["title"], game["description"]) == ("Moon", "Synthetic.")
+        assert c.get(API + "/igdb").json()["counts"] == {"matched": 1}
+
+
 def test_folder_names_and_versions():
     library = ["gb", "gba", "megadrive", "snes"]
     for name, folder_ in {  # noqa: F811
