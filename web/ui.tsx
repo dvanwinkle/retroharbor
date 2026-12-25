@@ -278,7 +278,12 @@ export function usePoll<T>(api: Api, path: string, ms: number) {
 
 export function Skeleton({ count = 3 }: { count?: number }) {
   return (
-    <div className="skeletons" aria-busy="true" aria-label="Loading">
+    <div
+      className="skeletons"
+      role="progressbar"
+      aria-busy="true"
+      aria-label="Loading"
+    >
       {Array.from({ length: count }, (_, i) => (
         <div key={i} className="skeleton" />
       ))}

@@ -661,6 +661,11 @@ test("users keep their own collections and follow shared ones", async ({
     await page.getByLabel("Password", { exact: true }).fill(password);
     await page.getByText("Sign in", { exact: true }).click();
   };
+  // Exact, because the sign-in page says "All your games."
+  const yourGames = page.getByRole("heading", {
+    name: "Your games",
+    exact: true,
+  });
   const add = async (game: string) => {
     await page.getByLabel("Add a game").fill(game);
     await page.getByRole("button", { name: "Add " + game }).click();
@@ -715,7 +720,7 @@ test("users keep their own collections and follow shared ones", async ({
   await page.getByText("Sign out").click();
 
   await signIn("robin", "synthetic adult password");
-  await expect(page.getByRole("heading", { name: "Your games" })).toBeVisible();
+  await expect(yourGames).toBeVisible();
   await check();
   await page.getByRole("link", { name: /^Collections/ }).click();
   await page.getByRole("button", { name: "Open Harbor picks" }).click();
@@ -757,5 +762,5 @@ test("users keep their own collections and follow shared ones", async ({
   await page.getByRole("button", { name: "Close" }).click();
   await page.getByText("Sign out").click();
   await signIn("robin", "another synthetic password");
-  await expect(page.getByRole("heading", { name: "Your games" })).toBeVisible();
+  await expect(yourGames).toBeVisible();
 });
