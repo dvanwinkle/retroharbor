@@ -398,6 +398,7 @@ Hide uploads when `writable` is false. Send the raw file as the body, not a mult
       "start": 7,
       "school": 20,
       "weekend": 21,
+      "zone": "America/New_York",
       "esrb": "E",
       "pegi": "3",
       "unknown": false,
@@ -411,7 +412,7 @@ Hide uploads when `writable` is false. Send the raw file as the body, not a mult
 ]
 ```
 
-`daily` and `weekly` are minutes. `start`, `school` and `weekend` are UTC hours. `extension` is when the extra time ends. `today` is seconds. RetroHarbor does not enforce these limits on real handhelds yet, so an app must not present them as working parental controls.
+`daily` and `weekly` are minutes. `start`, `school` and `weekend` are hours in `zone`, an IANA time zone name. Send `zone` back when saving rules: without it the hours are read as UTC. `today` and the budgets count UTC days. `extension` is when the extra time ends. `today` is seconds. RetroHarbor does not enforce these limits on real handhelds yet, so an app must not present them as working parental controls.
 
 ### Other reads
 

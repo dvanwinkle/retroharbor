@@ -2,6 +2,7 @@
 
 import time
 from datetime import date
+from importlib.resources import files
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request
@@ -13,6 +14,8 @@ from .devices import authorize
 
 ESRB = ("E", "E10+", "T", "M", "AO")
 PEGI = ("3", "7", "12", "16", "18")
+# From the pinned package, not the system's files, which vary between hosts.
+ZONES = frozenset(files("tzdata").joinpath("zones").read_text(encoding="utf-8").split())
 
 
 # A game's own .json file wins over IGDB.
@@ -26,6 +29,8 @@ class Rules(BaseModel):
     start: int = Field(default=7, ge=0, le=23)
     school: int = Field(default=20, ge=1, le=24)
     weekend: int = Field(default=21, ge=1, le=24)
+    # The hours above are local to this IANA zone. Rules saved without one use UTC.
+    zone: str = "UTC"
     esrb: Literal["E", "E10+", "T", "M", "AO"] = "E"
     pegi: Literal["3", "7", "12", "16", "18"] = "3"
     unknown: bool = False
@@ -34,8 +39,10 @@ class Rules(BaseModel):
 
     @model_validator(mode="after")
     def schedule(self) -> "Rules":
-        if self.start >= min(self.school, self.weekend) or any(
-            len(k) != 64 for k in self.allow + self.deny
+        if (
+            self.start >= min(self.school, self.weekend)
+            or self.zone not in ZONES
+            or any(len(k) != 64 for k in self.allow + self.deny)
         ):
             raise ValueError("Invalid rules")
         return self
@@ -151,7 +158,7 @@ def register(admin: APIRouter, api: APIRouter, db: Engine) -> None:
             return {"revision": rev}
 
     @api.get("/agent/policy")
-    def policy(req: Request) -> dict[str, Any]:
+    def policy(req: Request, zone: bool = False) -> dict[str, Any]:
         with db.connect() as c:
             c.exec_driver_sql("begin")
             d = authorize(c, req)
@@ -159,6 +166,11 @@ def register(admin: APIRouter, api: APIRouter, db: Engine) -> None:
                 "select * from policies where person=?", (d.person,)
             ).first()
             if not row:
+                return {"revision": 0}
+            current = Rules.model_validate_json(row.rules)
+            if current.zone != "UTC" and not zone:
+                # An older agent would read local hours as UTC. Zero means
+                # nothing new to it, and an error would stop its whole sync.
                 return {"revision": 0}
             now = int(time.time())
             games = [
@@ -172,7 +184,7 @@ def register(admin: APIRouter, api: APIRouter, db: Engine) -> None:
                 "revision": row.revision,
                 "issued": now,
                 "expires": now + 86400 * 7,
-                "rules": Rules.model_validate_json(row.rules).model_dump(),
+                "rules": current.model_dump(),
                 "extension": row.extension,
                 "games": games,
             }

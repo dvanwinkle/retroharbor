@@ -482,6 +482,43 @@ def test_a_new_owners_rules_are_newer_than_the_last_owners(home):
             last = rules()[person]
 
 
+def test_play_hours_keep_their_time_zone(home):
+    c, folder, _, ann, _ = home  # noqa: F811
+    token = "a" * 64
+    with data(folder) as db:
+        db.execute(
+            "update devices set token=? where id='ann1'",
+            (hashlib.sha256(token.encode()).hexdigest(),),
+        )
+    agent = TestClient(c.app, base_url=URL)
+    agent.headers["Authorization"] = "Bearer " + token
+    route = f"{API}/policies/{ann}"
+
+    def fetch(query=""):
+        reply = agent.get(API + "/agent/policy" + query)
+        assert reply.status_code == 200, "an error would stop the whole sync"
+        return reply.json()
+
+    # Rules saved before zones existed have no zone, and mean UTC.
+    assert c.post(route, json={"unknown": True}).is_success
+    with data(folder) as db:
+        db.execute("update policies set rules=json_remove(rules,'$.zone')")
+    for query in ("", "?zone=1"):
+        assert fetch(query)["revision"] == 1
+        assert fetch(query)["rules"]["zone"] == "UTC"
+
+    hours = {"start": 7, "school": 20, "weekend": 21, "zone": "America/New_York"}
+    assert c.post(route, json=hours).is_success
+    [saved] = c.get(API + "/policies").json()
+    assert hours.items() <= saved["rules"].items()
+    assert hours.items() <= fetch("?zone=1")["rules"].items()
+    assert fetch() == {"revision": 0}, "an older agent would read these as UTC"
+
+    for zone in ("", "Local", "localtime", "EST5", "america/new_york", "../UTC", None):
+        assert c.post(route, json={**hours, "zone": zone}).status_code == 422, zone
+    assert c.get(API + "/policies").json() == [saved]
+
+
 def test_upgrade_frees_handhelds_stuck_on_a_former_owners_rules(tmp_path):
     engine = create_engine(f"sqlite:///{tmp_path}/app.db")
     config = Config()
