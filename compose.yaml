@@ -2,7 +2,7 @@
 version: "3.8"
 services:
   retroharbor:
-    image: ghcr.io/dvanwinkle/retroharbor@sha256:a22b381aa1f0bcf77d8c27855f4116b0a24e73a94e46b79fe946d6083bb8d9e1
+    image: ghcr.io/dvanwinkle/retroharbor@sha256:4ee5792162a831750e68a0e950ae8d43011a3c32822f5d27924d8795b583883a
     environment:
       PUBLIC_URL: "${RETROHARBOR_INTERNAL_URL:-}"
       PLATFORMS: "${PLATFORMS:-}"
@@ -10,6 +10,9 @@ services:
       # RETROHARBOR_DEVICE_URL names the address handhelds use (decision 028).
       DEVICE_PORT: "${RETROHARBOR_DEVICE_PORT:-}"
       DEVICE_URL: "${RETROHARBOR_DEVICE_URL:-}"
+      # Optional. Otherwise enter them under Settings.
+      IGDB_CLIENT_ID: "${RETROHARBOR_IGDB_CLIENT_ID:-}"
+      IGDB_CLIENT_SECRET: "${RETROHARBOR_IGDB_CLIENT_SECRET:-}"
     volumes:
       - state:/data
       # Set RETROHARBOR_LIBRARY_MODE=rw to let the inbox add games (decision 030).
