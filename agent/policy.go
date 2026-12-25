@@ -8,9 +8,13 @@ import (
 	"path/filepath"
 	"slices"
 	"time"
+	_ "time/tzdata" // some handhelds have no zone files
 )
 
-type limits struct{ Daily, Weekly, Start, School, Weekend int }
+type limits struct {
+	Daily, Weekly, Start, School, Weekend int
+	Zone                                  string // for the three hours, empty means UTC
+}
 type policy struct {
 	Revision, Issued, Expires, Extension int64
 	Rules                                limits
@@ -35,7 +39,7 @@ func (a *agent) loadPlay() (playState, error) {
 }
 func (a *agent) refreshPolicy() error {
 	var p policy
-	if err := a.call("policy", nil, &p); err != nil {
+	if err := a.call("policy?zone=1", nil, &p); err != nil {
 		return err
 	}
 	if p.Revision == 0 {
@@ -72,8 +76,9 @@ type playDecision struct {
 func (s *playState) evaluate(game string, now time.Time) playDecision {
 	p := s.Policy
 	t := now.UTC()
+	zone, err := time.LoadLocation(p.Rules.Zone)
 	switch {
-	case p.Revision <= 0:
+	case p.Revision <= 0 || err != nil:
 		return playDecision{rule: "unavailable"}
 	case t.Unix() < s.Last || t.Unix() < p.Issued:
 		return playDecision{rule: "clock-unreliable"}
@@ -89,12 +94,21 @@ func (s *playState) evaluate(game string, now time.Time) playDecision {
 		}
 		return result
 	}
+	// Hours are local. Budgets below still count UTC days.
+	local := now.In(zone)
 	end := p.Rules.School
-	if t.Weekday() == time.Saturday || t.Weekday() == time.Sunday {
+	if local.Weekday() == time.Saturday || local.Weekday() == time.Sunday {
 		end = p.Rules.Weekend
 	}
-	if t.Hour() < p.Rules.Start || t.Hour() >= end {
+	if local.Hour() < p.Rules.Start || local.Hour() >= end {
 		return playDecision{"would-block", "schedule", 0}
+	}
+	// Step to the end, because a clock change can skip or repeat that hour.
+	// Zones change on quarter hours.
+	const step = 15 * time.Minute
+	stop := local.Truncate(step).Add(step)
+	for stop.Day() == local.Day() && stop.Hour() < end {
+		stop = stop.Add(step)
 	}
 	week := 0
 	for offset := 0; offset <= (int(t.Weekday())+6)%7; offset++ {
@@ -106,7 +120,7 @@ func (s *playState) evaluate(game string, now time.Time) playDecision {
 			result.seconds = max(0, seconds)
 		}
 	}
-	limit("schedule", (end-t.Hour())*3600-t.Minute()*60-t.Second())
+	limit("schedule", int(stop.Unix()-t.Unix()))
 	limit("daily-budget", p.Rules.Daily*60-s.Days[t.Format(time.DateOnly)])
 	limit("weekly-budget", p.Rules.Weekly*60-week)
 	if result.seconds == 0 {

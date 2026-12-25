@@ -51,7 +51,7 @@ func TestCheckPlaying(t *testing.T) {
 			if err = os.WriteFile(file, []byte(content), 0600); err != nil {
 				t.Fatal(err)
 			}
-			s := playState{Policy: policy{Revision: 1, Issued: now.Unix() - 60, Expires: now.Unix() + 60, Rules: limits{30, 60, 7, 20, 22}, Games: []string{f.Game}}, Days: map[string]int{}}
+			s := playState{Policy: policy{Revision: 1, Issued: now.Unix() - 60, Expires: now.Unix() + 60, Rules: limits{30, 60, 7, 20, 22, ""}, Games: []string{f.Game}}, Days: map[string]int{}}
 			switch tc.scenario {
 			case "budget":
 				s.Days[now.Format(time.DateOnly)] = 1800
