@@ -328,13 +328,15 @@ test("browse IGDB for games and see which are in the library", async ({
     wanted: false,
   });
   const asked: string[] = [];
+  const originals: (string | null)[] = [];
   await page.route("**/api/v1/find/systems", (route) =>
     route.fulfill({
       json: {
         configured: true,
         systems: [
-          { folder: "gb", name: "Game Boy" },
-          { folder: "snes", name: "Super Nintendo" },
+          { folder: "gb", name: "Game Boy", until: 2003 },
+          { folder: "switch", name: "Nintendo Switch", until: null },
+          { folder: "snes", name: "Super Nintendo", until: 2000 },
         ],
       },
     }),
@@ -347,6 +349,9 @@ test("browse IGDB for games and see which are in the library", async ({
   await page.route("**/api/v1/find?*", (route) => {
     const query = new URL(route.request().url()).searchParams;
     asked.push(["q", "system", "page"].map((k) => query.get(k)).join("/"));
+    originals.push(query.get("original"));
+    if (query.get("original") === "true" && query.get("q") === "fog")
+      return route.fulfill({ json: { games: [], more: false } });
     return route.fulfill({
       json: query.get("q")
         ? { games: [game(2, "Star Quest", [])], more: false }
@@ -378,6 +383,30 @@ test("browse IGDB for games and see which are in the library", async ({
   await page.getByRole("button", { name: "Next page" }).click();
   await expect(page.getByText("Page 2")).toBeVisible();
   await expect.poll(() => asked).toContain("//1");
+  const original = page.getByLabel("Original releases only");
+  await expect(original).not.toBeChecked();
+  expect(new Set(originals)).toEqual(new Set(["false"]));
+  await original.check();
+  await expect.poll(() => originals.at(-1)).toBe("true");
+  expect(asked.at(-1)).toBe("//0");
+  await expect(page.getByText("Not filtered: Nintendo Switch.")).toBeVisible();
+  await clean();
+  await page.screenshot({ path: "test-results/find-original.png" });
+  await page.getByLabel("System").selectOption("switch");
+  await expect(original).toBeDisabled();
+  await expect(original).not.toBeChecked();
+  await expect(
+    page.getByText("Not available for Nintendo Switch."),
+  ).toBeVisible();
+  await expect.poll(() => asked.at(-1)).toBe("/switch/0");
+  expect(originals.at(-1)).toBe("false");
+  await page.getByLabel("System").selectOption("gb");
+  await expect(original).toBeChecked();
+  await expect(page.getByText("Not filtered")).toHaveCount(0);
+  await page.getByLabel("Search IGDB").fill("fog");
+  await expect(
+    page.getByText("or turn off Original releases only"),
+  ).toBeVisible();
   await page.getByLabel("System").selectOption("snes");
   await page.getByLabel("Search IGDB").fill("star");
   await page.locator(".card .open", { hasText: "Star Quest" }).click();
@@ -391,7 +420,9 @@ test("browse IGDB for games and see which are in the library", async ({
   await clean();
   await page.getByRole("button", { name: "Close" }).click();
   await page.setViewportSize({ width: 375, height: 812 });
+  await expect(original).toBeChecked();
   await clean();
+  await page.screenshot({ path: "test-results/find-original-phone.png" });
 });
 
 test("choose what happens when wanted games arrive", async ({ page }) => {

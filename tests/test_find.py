@@ -73,8 +73,8 @@ def test_browses_igdb_and_marks_games_in_the_library(folder, monkeypatch):  # no
                     (ids[title], match),
                 )
         assert c.get("/api/v1/find/systems").json()["systems"] == [
-            {"folder": "gb", "name": "Game Boy"},
-            {"folder": "snes", "name": "Super Nintendo"},
+            {"folder": "gb", "name": "Game Boy", "until": 2003},
+            {"folder": "snes", "name": "Super Nintendo", "until": 2000},
         ]
         result = c.get("/api/v1/find").json()
         assert not result["more"]
@@ -102,6 +102,76 @@ def test_browses_igdb_and_marks_games_in_the_library(folder, monkeypatch):  # no
             assert c.get("/api/v1/find/cover/co1abc").content == COVER
         assert asked.count("cover") == 1
         assert c.get("/api/v1/find/cover/a.b").status_code == 404
+
+
+def test_shows_only_original_releases(folder, monkeypatch):  # noqa: F811
+    asked = fake(monkeypatch)
+    systems = {"gb": 33, "gbc": 22, "snes": 19, "megadrive": 29, "switch": 130}
+    for name in systems:
+        (folder.parent / name).mkdir(exist_ok=True)
+    slugs = {"megadrive": "genesis-slash-megadrive"}
+    answer = igdb.http
+
+    def http(url, body=None, headers=None):
+        if url.endswith("/platforms"):
+            return json.dumps(
+                [
+                    {"id": key, "slug": slugs.get(name, name), "name": name.upper()}
+                    for name, key in systems.items()
+                ]
+            ).encode()
+        return answer(url, body, headers)
+
+    monkeypatch.setattr(igdb, "http", http)
+    # The first moment of the year after each system's last releases
+    y2001, y2003, y2004 = 978307200, 1041379200, 1072915200
+
+    def where(query):
+        assert c.get("/api/v1/find?" + query).status_code == 200
+        return asked[-1].partition("where ")[2].partition(";")[0]
+
+    def group(ids, rest, end):
+        return (
+            f"(platforms = ({ids}) & version_parent = null{rest}"
+            f" & first_release_date < {end} & game_type != (5,12))"
+        )
+
+    with client() as c:
+        c.post("/api/v1/auth/setup", json=AUTH)
+        c.post("/api/v1/igdb/credentials", json=KEYS)
+        found = c.get("/api/v1/find/systems").json()["systems"]
+        assert {s["folder"]: s["until"] for s in found} == {
+            "gb": 2003,
+            "gbc": 2003,
+            "megadrive": 2002,  # by IGDB's name for it, not the folder's
+            "snes": 2000,
+            "switch": None,
+        }
+        plain = "platforms = (19,22,29,33,130) & version_parent = null"
+        assert where("") == where("original=false") == plain
+        assert where("original=true&system=snes") == group("19", "", y2001)
+        # Each system has its own end, and the Switch keeps everything.
+        for sort, rest in (
+            ("name", ""),
+            ("popular", " & total_rating_count > 0"),
+            ("newest", " & first_release_date != null"),
+        ):
+            assert set(where(f"original=true&sort={sort}").split(" | ")) == {
+                group("22,33", rest, y2004),
+                group("29", rest, y2003),
+                group("19", rest, y2001),
+                f"(platforms = (130) & version_parent = null{rest})",
+            }
+        assert where("original=true&system=switch") == (
+            "(platforms = (130) & version_parent = null)"
+        )
+        # A text search is filtered too, still without a sort.
+        assert where("original=true&system=gb&q=moon&sort=popular") == (
+            group("33", "", y2004)
+        )
+        assert asked[-1].startswith('search "moon"; fields')
+        assert "sort" not in asked[-1]
+        assert c.get("/api/v1/find?original=maybe").status_code == 422
 
 
 def test_reports_more_pages_and_igdb_failures(folder, monkeypatch):  # noqa: F811

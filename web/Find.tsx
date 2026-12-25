@@ -15,10 +15,16 @@ type Game = {
 };
 type Systems = {
   configured: boolean;
-  systems: { folder: string; name: string }[];
+  systems: { folder: string; name: string; until: number | null }[];
 };
 type Results = { games: Game[]; more: boolean };
-type Filters = { q: string; system: string; sort: string; page: number };
+type Filters = {
+  q: string;
+  system: string;
+  sort: string;
+  original: boolean;
+  page: number;
+};
 
 function Art({ game }: { game: Game }) {
   const [failed, setFailed] = useState(false);
@@ -41,6 +47,7 @@ export function Find({ api }: { api: Api }) {
     q: "",
     system: "",
     sort: "name",
+    original: false,
     page: 0,
   });
   const [results, setResults] = useState<Results>();
@@ -52,6 +59,13 @@ export function Find({ api }: { api: Api }) {
   const set = (patch: Partial<Filters>) =>
     setFilters((f) => ({ ...f, page: 0, ...patch }));
   const ready = !!systems?.systems.length;
+  const chosen = (systems?.systems ?? []).filter(
+    (s) => !filters.system || s.folder === filters.system,
+  );
+  // Without a last year of releases, a system's games can't be told apart.
+  const unfiltered = chosen.filter((s) => !s.until).map((s) => s.name);
+  const filterable = unfiltered.length < chosen.length;
+  const original = filters.original && filterable;
 
   useEffect(() => {
     let active = true;
@@ -69,6 +83,7 @@ export function Find({ api }: { api: Api }) {
     setLoading(true);
     const params = new URLSearchParams({
       ...filters,
+      original: String(original),
       page: String(filters.page),
     });
     const timer = setTimeout(
@@ -87,7 +102,7 @@ export function Find({ api }: { api: Api }) {
       active = false;
       clearTimeout(timer);
     };
-  }, [filters, ready, attempt]);
+  }, [filters, original, ready, attempt]);
 
   function turn(page: number) {
     set({ page });
@@ -191,6 +206,28 @@ export function Find({ api }: { api: Api }) {
               <option value="popular">Most rated</option>
               <option value="newest">Newest release</option>
             </select>
+            <div className="only">
+              <label className="inline">
+                <input
+                  type="checkbox"
+                  checked={original}
+                  disabled={!filterable}
+                  aria-describedby="original-note"
+                  onChange={(e) => set({ original: e.target.checked })}
+                />
+                Original releases only
+              </label>
+              <small id="original-note">
+                {!filterable
+                  ? `Not available for ${filters.system ? unfiltered[0] : "your systems"}.`
+                  : original
+                    ? "Hides mods, games made after a system was discontinued and games without a release date." +
+                      (unfiltered.length
+                        ? ` Not filtered: ${unfiltered.join(", ")}.`
+                        : "")
+                    : ""}
+              </small>
+            </div>
           </section>
           {!results ? (
             !error && <Skeleton count={6} />
@@ -221,7 +258,10 @@ export function Find({ api }: { api: Api }) {
           ) : (
             <section className="empty">
               <h2>No games found</h2>
-              <p>Try another title or system.</p>
+              <p>
+                Try another title or system
+                {original && ", or turn off Original releases only"}.
+              </p>
             </section>
           )}
           {results && (filters.page > 0 || results.more) && (

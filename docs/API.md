@@ -71,7 +71,7 @@ Any signed-in user can call these. They return only what that user may see.
 | `GET /collections` | Global collections, the user’s own, and one for each of their handhelds |
 | `GET /collections/{id}` | One collection with every game in it, where each comes from and, for a handheld, what became of it |
 | `GET /wants` | The want list in `items`. Each `state` is `waiting`, `arrived` or `sent`. |
-| `GET /find?q=&system=&sort=&page=0` | IGDB games for the library's systems, marked `owned` and `wanted`. `sort` is `name`, `popular` or `newest`. |
+| `GET /find?q=&system=&sort=&original=false&page=0` | IGDB games for the library's systems, marked `owned` and `wanted`. `sort` is `name`, `popular` or `newest`. `original=true` keeps only games from a system's own time. |
 | `GET /find/systems` | Values for `system` |
 | `GET /find/cover/{cover}` | The cover named by a found or wanted game |
 | `GET /devices` | The user’s handhelds (all of them for the administrator), whether they are online, and their last sync |
@@ -296,7 +296,9 @@ The list is shared by the household. Wanting a game looks for it in the owner's 
 
 There is no total: load the next page while `more` is true. `owned` names the systems it is already in the library for. A text search ignores `sort`. Wait about 350 ms after typing before searching, because the server makes at most four IGDB requests a second for everyone. Without IGDB credentials this returns 409, and 502 when IGDB fails.
 
-`GET /find/systems` returns `{"configured": true, "systems": [{"folder": "gb", "name": "Game Boy"}]}`. Use `folder` as `system` in `/find` and `POST /wants`.
+`GET /find/systems` returns `{"configured": true, "systems": [{"folder": "gb", "name": "Game Boy", "until": 2003}]}`. Use `folder` as `system` in `/find` and `POST /wants`.
+
+`until` is the last year a system still got commercial releases, or null when RetroHarbor has none for it. With `original=true`, a game must have been first released by the end of that year, on any system, and not be a mod or fork. Systems whose `until` is null are not filtered, so disable the choice when only those are shown. It works with a text search too. A server without this filter ignores `original` and leaves out `until`.
 
 ### Handhelds
 
