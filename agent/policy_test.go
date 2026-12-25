@@ -1,6 +1,9 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
+	"net/http"
 	"path/filepath"
 	"testing"
 	"time"
@@ -58,4 +61,37 @@ func TestOfflineDecisionBoundaries(t *testing.T) {
 	check("other", "would-block", "game-list", 0)
 	s.Policy.Expires = now.Unix() + 15
 	check("game", "would-allow", "policy-expiry", 15)
+}
+
+// Rules older than the stored ones stop a sync, and the owner is told why.
+func TestStaleRulesAreReported(t *testing.T) {
+	now := time.Now().Unix()
+	applied, reports := int64(1), []string{}
+	a, _ := testAgent(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/agent/heartbeat":
+			fmt.Fprintf(w, `{"id":"test","state":"approved","revision":2,"applied":%d}`, applied)
+		case "/api/v1/agent/policy":
+			json.NewEncoder(w).Encode(policy{Revision: 3, Issued: now, Expires: now + 60})
+		case "/api/v1/agent/report":
+			var report struct{ Status, Detail string }
+			json.NewDecoder(r.Body).Decode(&report)
+			reports = append(reports, report.Status+": "+report.Detail)
+			fmt.Fprint(w, "{}")
+		default:
+			t.Error("unexpected request", r.URL.Path)
+		}
+	})
+	stored := playState{Policy: policy{Revision: 4, Issued: now - 60, Expires: now}}
+	if err := save(filepath.Join(a.state, "play.json"), stored); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.tick(); err == nil || len(reports) != 1 || reports[0] != "failed: stale policy" {
+		t.Fatalf("err=%v reports=%v", err, reports)
+	}
+	applied = 2
+	if err := a.tick(); err == nil || len(reports) != 1 {
+		t.Fatalf("nothing is waiting to sync, err=%v reports=%v", err, reports)
+	}
 }

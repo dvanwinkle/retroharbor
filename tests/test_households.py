@@ -460,3 +460,42 @@ def test_a_game_that_comes_back_renamed_keeps_its_name_on_a_handheld(home):
     finish()  # the handheld no longer has it, so the new name is fine
     edit(add=[ids["Star"]])
     assert held(folder, "ann1") == {"Star (USA)", "Moon"}
+
+
+def test_a_new_owners_rules_are_newer_than_the_last_owners(home):
+    """A handheld refuses rules with a lower revision than its last ones."""
+    c, folder, _, ann, bob = home  # noqa: F811
+    for _ in range(4):
+        assert c.post(f"{API}/policies/{ann}", json={"unknown": True}).is_success
+    assert c.post(f"{API}/policies/{bob}", json={"unknown": True}).is_success
+
+    def rules():
+        return {p["person"]: p["revision"] for p in c.get(API + "/policies").json()}
+
+    assert rules() == {ann: 4, bob: 1}
+    last = 4
+    for person in (bob, ann, None, bob):
+        route = API + "/devices/ann1/owner"
+        assert c.post(route, json={"person": person}).is_success
+        if person:
+            assert rules()[person] > last
+            last = rules()[person]
+
+
+def test_upgrade_frees_handhelds_stuck_on_a_former_owners_rules(tmp_path):
+    engine = create_engine(f"sqlite:///{tmp_path}/app.db")
+    config = Config()
+    config.set_main_option("script_location", "server/migrations")
+    with engine.begin() as c:
+        config.attributes["connection"] = c
+        command.upgrade(config, "022")
+        for person, revision in ((1, 5), (2, 1), (3, 3)):
+            c.exec_driver_sql("insert into people(id) values(?)", (person,))
+            c.exec_driver_sql(
+                "insert into policies values(?,'{}',?,0)", (person, revision)
+            )
+    with engine.begin() as c:
+        config.attributes["connection"] = c
+        command.upgrade(config, "023")
+        found = c.exec_driver_sql("select revision from policies order by person")
+        assert found.scalars().all() == [10, 6, 8]

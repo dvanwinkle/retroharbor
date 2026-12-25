@@ -112,6 +112,13 @@ func (a *agent) rotate() error {
 	a.identity.Next = ""
 	return a.persist()
 }
+func (a *agent) report(revision int64, status string, detail ...string) error {
+	body := map[string]any{"revision": revision, "status": status}
+	if len(detail) > 0 {
+		body["detail"] = detail[0]
+	}
+	return a.call("report", body, &struct{}{})
+}
 func (a *agent) tick() error {
 	if a.identity.Next != "" {
 		if err := a.rotate(); err != nil {
@@ -132,12 +139,19 @@ func (a *agent) tick() error {
 		log.Print("Awaiting approval for ", h.ID)
 		return nil
 	}
-	if err = a.refreshPolicy(); err != nil {
+	// Tell the owner why a waiting sync could not even begin.
+	stopped := func(err error) error {
+		if h.Revision != h.Applied && !errors.Is(err, errBusy) {
+			_ = a.report(h.Revision, "failed", err.Error())
+		}
 		return err
+	}
+	if err = a.refreshPolicy(); err != nil {
+		return stopped(err)
 	}
 	if a.saves != nil {
 		if err = a.restore(); err != nil {
-			return err
+			return stopped(err)
 		}
 	}
 	if a.pause {
@@ -151,14 +165,10 @@ func (a *agent) tick() error {
 	}
 	var m manifest
 	if err = a.call("manifest", nil, &m); err != nil {
-		return err
+		return stopped(err)
 	}
 	report := func(status string, detail ...string) error {
-		body := map[string]any{"revision": m.Revision, "status": status}
-		if len(detail) > 0 {
-			body["detail"] = detail[0]
-		}
-		return a.call("report", body, &struct{}{})
+		return a.report(m.Revision, status, detail...)
 	}
 	if err = report("downloading"); err != nil {
 		return err

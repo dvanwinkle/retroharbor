@@ -53,6 +53,15 @@ def rules(c: Connection, person: int | None) -> Rules | None:
     return Rules.model_validate_json(raw) if raw else None
 
 
+def renew(c: Connection, person: int | None) -> None:
+    """Give a player's rules a higher revision than any other's. A handheld
+    refuses a lower one than its last, which may be its previous owner's."""
+    c.exec_driver_sql(
+        "update policies set revision=(select max(revision) from policies)+1 where person=?",
+        (person,),
+    )
+
+
 def permits(c: Connection, person: int, game: str | None) -> bool:
     policy = rules(c, person)
     if not policy:

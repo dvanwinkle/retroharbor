@@ -323,6 +323,7 @@ def register(
     public: str,
     lan: bool = False,
 ) -> None:
+    from . import policy
     from .shelves import create_for, find, follow, release
 
     @members.get("/devices")
@@ -497,6 +498,7 @@ def register(
             ).first():
                 raise HTTPException(409, "Approve this device first")
             release(c, key)
+            policy.renew(c, form.person)
             sync(c, key)
             c.exec_driver_sql(
                 "insert into audit(event) values(?)",
