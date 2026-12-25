@@ -5,6 +5,7 @@ renames or deletes one that is already there. The only file it deletes is an
 inbox file, after its copy is verified or when the owner removes it.
 """
 
+import contextlib
 import hashlib
 import logging
 import os
@@ -18,9 +19,11 @@ from pathlib import Path
 from threading import Event, Lock
 from typing import TYPE_CHECKING, Any, Literal
 
+from anyio import CancelScope
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import Connection, Engine
+from starlette.concurrency import run_in_threadpool
 
 from . import igdb, wants
 from .discs import DESCRIPTORS, TRACKS
@@ -33,6 +36,7 @@ log = logging.getLogger(__name__)
 
 SETTLE = 30  # seconds a file must sit unchanged, so a copy in progress is left alone
 UPLOAD_LIMIT = 4 << 30
+BATCH = 1 << 20  # bytes of an upload to gather before writing them
 DAT_LIMIT = 128 << 20
 FOLDER = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 
@@ -505,6 +509,51 @@ def items(c: Connection) -> list[dict[str, Any]]:
     ]
 
 
+class Incoming:
+    """An upload on its way into the inbox, under a temporary name. Every method
+    can wait for slow storage, so none may run on the event loop."""
+
+    def __init__(self, base: Path) -> None:
+        self.temp = f".upload-{secrets.token_hex(8)}"
+        self.folder = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        try:
+            fd = os.open(self.temp, flags, 0o600, dir_fd=self.folder)
+        except OSError:
+            os.close(self.folder)
+            raise
+        self.out = os.fdopen(fd, "wb")
+        try:
+            os.fchmod(fd, mode(self.folder, file=True))
+        except OSError:
+            self.close()
+            raise
+
+    def write(self, data: bytes | bytearray) -> None:
+        self.out.write(data)
+
+    def keep(self, name: str) -> None:
+        self.out.close()
+        try:
+            os.stat(name, dir_fd=self.folder, follow_symlinks=False)
+        except FileNotFoundError:
+            os.rename(self.temp, name, src_dir_fd=self.folder, dst_dir_fd=self.folder)
+            self.temp = ""
+        else:
+            raise HTTPException(409, "The inbox already has a file with that name.")
+
+    def close(self) -> None:
+        """Finish, and drop the file unless it was kept."""
+        # A failed write was reported already, and would fail here once more.
+        with contextlib.suppress(OSError):
+            self.out.close()
+        try:
+            if self.temp:
+                os.unlink(self.temp, dir_fd=self.folder)
+        finally:
+            os.close(self.folder)
+
+
 class Decision(BaseModel):
     action: Literal["add", "remove"]
     system: str | None = Field(default=None, pattern=FOLDER.pattern)
@@ -548,38 +597,23 @@ def register(
         if not box.writable:
             raise HTTPException(409, "The library is read-only.")
         base = root / ".retroharbor" / "inbox"
-        temp = f".upload-{secrets.token_hex(8)}"
-        fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        incoming = await run_in_threadpool(Incoming, base)
         try:
-            written = 0
-            tfd = os.open(
-                temp,
-                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                0o600,
-                dir_fd=fd,
-            )
-            os.fchmod(tfd, mode(fd, file=True))
-            with os.fdopen(tfd, "wb") as out:
-                try:
-                    async for chunk in req.stream():
-                        written += len(chunk)
-                        if written > UPLOAD_LIMIT:
-                            raise HTTPException(
-                                413, "Files over 4 GB can’t be uploaded."
-                            )
-                        out.write(chunk)
-                except BaseException:
-                    os.unlink(temp, dir_fd=fd)
-                    raise
-            try:
-                os.stat(final, dir_fd=fd, follow_symlinks=False)
-            except FileNotFoundError:
-                os.rename(temp, final, src_dir_fd=fd, dst_dir_fd=fd)
-            else:
-                os.unlink(temp, dir_fd=fd)
-                raise HTTPException(409, "The inbox already has a file with that name.")
+            size, batch = 0, bytearray()
+            async for chunk in req.stream():
+                size += len(chunk)
+                if size > UPLOAD_LIMIT:
+                    raise HTTPException(413, "Files over 4 GB can’t be uploaded.")
+                batch += chunk
+                if len(batch) >= BATCH:
+                    await run_in_threadpool(incoming.write, batch)
+                    batch = bytearray()
+            await run_in_threadpool(incoming.write, batch)
+            await run_in_threadpool(incoming.keep, final)
         finally:
-            os.close(fd)
+            # Also when the sender gives up, which cancels this request.
+            with CancelScope(shield=True):
+                await run_in_threadpool(incoming.close)
         box.uploaded.add(final)
         box.wake.set()
         return {"name": final}

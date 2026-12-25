@@ -272,8 +272,9 @@ def create() -> FastAPI:
         response.headers["X-Content-Type-Options"] = "nosniff"
         return response
 
+    # Async, so it answers even when every worker thread is waiting.
     @app.get("/health")
-    def health() -> dict[str, bool]:
+    async def health() -> dict[str, bool]:
         return {"ok": True}
 
     @api.get("/session")

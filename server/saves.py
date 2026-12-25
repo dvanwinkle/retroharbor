@@ -7,6 +7,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from sqlalchemy import Connection, Engine
+from starlette.concurrency import run_in_threadpool
 
 from .devices import authorize
 
@@ -21,24 +22,15 @@ def assigned(c: Connection, device: str, game: str) -> None:
 
 
 def register(private: APIRouter, api: APIRouter, db: Engine) -> None:
-    @api.post("/agent/saves/{game}/{request_id}")
-    async def upload(
-        game: str, request_id: str, req: Request, name: str
-    ) -> dict[str, str]:
+    def check(req: Request, game: str) -> None:
         with db.connect() as c:
-            device = authorize(c, req)
-            assigned(c, device.id, game)
-        if not re.fullmatch("[a-f0-9]{64}", request_id) or not re.fullmatch(
-            r"[^/\\:\x00-\x1f]{1,180}\.(sav|srm|rtc|mcr|dsv)", name, re.I
-        ):
-            raise HTTPException(422, "Invalid save")
-        raw = bytearray()
-        async for part in req.stream():
-            if len(raw) + len(part) > LIMIT:
-                raise HTTPException(413, "Save exceeds 16 MiB")
-            raw.extend(part)
-        sha = hashlib.sha256(raw).hexdigest()
-        if not raw or sha != req.headers.get("x-content-sha256"):
+            assigned(c, authorize(c, req).id, game)
+
+    def store(
+        req: Request, game: str, request_id: str, name: str, body: bytes
+    ) -> dict[str, str]:
+        sha = hashlib.sha256(body).hexdigest()
+        if not body or sha != req.headers.get("x-content-sha256"):
             raise HTTPException(422, "Empty or incomplete save")
         with db.begin() as c:
             c.exec_driver_sql("begin immediate")
@@ -55,10 +47,28 @@ def register(private: APIRouter, api: APIRouter, db: Engine) -> None:
             key = secrets.token_hex(16)
             c.exec_driver_sql(
                 "insert into saves(id,device,game,name,sha,body,request) values(?,?,?,?,?,?,?)",
-                (key, device.id, game, name, sha, bytes(raw), request_id),
+                (key, device.id, game, name, sha, body, request_id),
             )
             c.exec_driver_sql("insert into audit(event) values(?)", ("backup " + key,))
             return {"id": key, "sha": sha}
+
+    # Only receiving runs on the event loop. Waiting for the database there
+    # would stop every other request.
+    @api.post("/agent/saves/{game}/{request_id}")
+    async def upload(
+        game: str, request_id: str, req: Request, name: str
+    ) -> dict[str, str]:
+        await run_in_threadpool(check, req, game)
+        if not re.fullmatch("[a-f0-9]{64}", request_id) or not re.fullmatch(
+            r"[^/\\:\x00-\x1f]{1,180}\.(sav|srm|rtc|mcr|dsv)", name, re.I
+        ):
+            raise HTTPException(422, "Invalid save")
+        raw = bytearray()
+        async for part in req.stream():
+            if len(raw) + len(part) > LIMIT:
+                raise HTTPException(413, "Save exceeds 16 MiB")
+            raw.extend(part)
+        return await run_in_threadpool(store, req, game, request_id, name, bytes(raw))
 
     @private.get("/saves")
     def history() -> dict[str, Any]:
