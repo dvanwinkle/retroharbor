@@ -2,8 +2,10 @@ import hashlib
 import logging
 import os
 import stat
+import tempfile
 from pathlib import Path
 from threading import Event
+from typing import IO
 
 from sqlalchemy import Connection, Engine
 
@@ -34,10 +36,42 @@ FORMATS = set(
         "pce",
     ]
 )
+RETRY = 5  # seconds to wait after the scan worker itself hits an error
 
 
 def fail(error: OSError) -> None:
     raise error
+
+
+def sidecars(
+    db: Engine,
+    provider: assets.Provider,
+    games: dict[Path, str],
+    out: IO[bytes],
+    stop: Event,
+) -> dict[tuple[str, str], tuple[str, int, int]]:
+    """Read the owner's details and covers before the scan's transaction, since
+    the library can be slow storage. Returns new ones by game and kind, as
+    their hash and place in `out`."""
+    with db.connect() as c:
+        stored = {
+            (r.game, r.kind): r.sha
+            for r in c.exec_driver_sql(
+                "select game,kind,sha from media where name not like 'igdb.%'"
+            )
+        }
+    found: dict[tuple[str, str], tuple[str, int, int] | None] = {}
+    for path, game in sorted(games.items()):
+        if stop.is_set():
+            raise InterruptedError
+        for kind, body in provider.load(path).items():
+            sha = hashlib.sha256(body).hexdigest()
+            # Copies of a game share its details: the last path wins.
+            found[game, kind] = None
+            if stored.get((game, kind)) != sha:
+                found[game, kind] = (sha, out.tell(), len(body))
+                out.write(body)
+    return {k: v for k, v in found.items() if v}
 
 
 def scan(db: Engine, root: Path, mapping: dict[str, str], stop: Event) -> None:
@@ -103,9 +137,30 @@ def scan(db: Engine, root: Path, mapping: dict[str, str], stop: Event) -> None:
                 )
     roots = identities({p: item[3] for p, item in items.items()}, links)
     bios = assets.firmware(root)
-    provider: assets.Provider = assets.Local(root)
     if not roots and cache:
         raise OSError
+    games = {
+        path: hashlib.sha256((items[path][0] + chr(0) + content).encode()).hexdigest()
+        for path, content in roots.items()
+    }
+    # New covers can add up to more than fits in memory.
+    data = str(Path(db.url.database or "").parent)
+    with tempfile.SpooledTemporaryFile(max_size=64 << 20, dir=data) as bodies:
+        media = sidecars(db, assets.Local(root), games, bodies, stop)
+        save(db, items, links, games, bios, media, bodies)
+
+
+def save(
+    db: Engine,
+    items: dict[Path, tuple[str, int, str, str]],
+    links: dict[Path, list[Path]],
+    games: dict[Path, str],
+    bios: list[tuple[str, str, str, str]],
+    media: dict[tuple[str, str], tuple[str, int, int]],
+    bodies: IO[bytes],
+) -> None:
+    """Publish a finished scan at once. It must not read from the library,
+    because nothing else can write to the database meanwhile."""
     with db.begin() as c:
         c.exec_driver_sql("delete from firmware")
         for entry in bios:
@@ -118,29 +173,21 @@ def scan(db: Engine, root: Path, mapping: dict[str, str], stop: Event) -> None:
                     "insert into components values(?,?)", (str(parent), str(child))
                 )
         for path, (platform, size, stamp, sha) in sorted(items.items()):
-            key = None
-            if path in roots:
-                key = hashlib.sha256(
-                    (platform + chr(0) + roots[path]).encode()
-                ).hexdigest()
+            key = games.get(path)
+            if key:
                 c.exec_driver_sql(
                     "insert or ignore into games values (?,?,?)",
                     (key, path.stem, platform),
                 )
-                for kind, body in provider.load(path).items():
-                    c.exec_driver_sql(
-                        "insert or replace into media values(?,?,?,?,?)",
-                        (
-                            key,
-                            kind,
-                            "game." + kind,
-                            hashlib.sha256(body).hexdigest(),
-                            body,
-                        ),
-                    )
             c.exec_driver_sql(
                 "insert or replace into files values (?,?,?,?,?,1)",
                 (str(path), key, size, stamp, sha),
+            )
+        for (game, kind), (sha, start, length) in media.items():
+            bodies.seek(start)
+            c.exec_driver_sql(
+                "insert or replace into media values(?,?,?,?,?)",
+                (game, kind, "game." + kind, sha, bodies.read(length)),
             )
         c.exec_driver_sql(
             "update jobs set state='complete',message=? where state='running'",
@@ -155,29 +202,52 @@ def recover(c: Connection) -> None:
 
 
 def worker(db: Engine, root: Path, mapping: dict[str, str], stop: Event) -> None:
-    while not stop.wait(0.25):
-        with db.begin() as c:
-            if not c.exec_driver_sql("select 1 from jobs where state='queued'").first():
-                continue
-            c.exec_driver_sql(
-                "update jobs set state='running',attempts=attempts+1,message='' where state='queued'"
-            )
+    pause = 0.25
+    while not stop.wait(pause):
+        pause = 0.25
         try:
-            scan(db, root, mapping, stop)
-            update_handhelds(db)
-        except InterruptedError:
-            if stop.is_set():
-                return
-            mark_failed(db)
-        except InvalidDisc as exc:
-            mark_failed(db, str(exc) or "Check CUE and M3U references.")
-        except OSError as exc:
-            name = Path(exc.filename).name if exc.filename else "Library"
-            mark_failed(
-                db, f"{name}: check mount, permissions and file stability, then retry."
-            )
+            if claim(db):
+                run(db, root, mapping, stop)
         except Exception:
+            # Such as a busy database or a full disk. The job stays for later.
+            log.exception("The library scan could not start or finish")
+            pause = RETRY
+
+
+def claim(db: Engine) -> bool:
+    """Take the waiting job. One still marked running was cut short by an error,
+    because only this worker runs them."""
+    with db.begin() as c:
+        state = c.exec_driver_sql(
+            "select state from jobs where state in ('queued','running')"
+        ).scalar()
+        if state == "running":
+            recover(c)
+        return bool(
+            state
+            and c.exec_driver_sql(
+                "update jobs set state='running',attempts=attempts+1,message='' where state='queued'"
+            ).rowcount
+        )
+
+
+def run(db: Engine, root: Path, mapping: dict[str, str], stop: Event) -> None:
+    try:
+        scan(db, root, mapping, stop)
+        update_handhelds(db)
+    except InterruptedError:
+        if not stop.is_set():
             mark_failed(db)
+    except InvalidDisc as exc:
+        mark_failed(db, str(exc) or "Check CUE and M3U references.")
+    except OSError as exc:
+        name = Path(exc.filename).name if exc.filename else "Library"
+        mark_failed(
+            db, f"{name}: check mount, permissions and file stability, then retry."
+        )
+    except Exception:
+        log.exception("The library scan failed")
+        mark_failed(db)
 
 
 def update_handhelds(db: Engine) -> None:

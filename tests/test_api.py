@@ -229,6 +229,68 @@ def test_move_and_concurrent_scans(folder, monkeypatch):
         assert len(set(jobs)) == 1
 
 
+def test_a_scan_reads_details_without_locking_the_database(folder, monkeypatch):
+    from server import assets
+
+    load = assets.Local.load
+    seen = []
+
+    def slow(self, path):
+        with sqlite3.connect(folder.parents[1] / "data/app.db", timeout=0) as db:
+            db.execute("insert into audit(event) values('edited during a scan')")
+        seen.append(path.name)
+        return load(self, path)
+
+    monkeypatch.setattr(assets.Local, "load", slow)
+    for name in ("Moon", "Star"):
+        (folder / f"{name}.gb").write_bytes(name.encode())
+    (folder / "Star.gb.json").write_text('{"title":"Starlight"}')
+    with client() as c:
+        c.post("/api/v1/auth/setup", json=AUTH)
+        c.post("/api/v1/scan")
+        result = view(c)
+        assert result["job"]["state"] == "complete", result["job"]
+        assert seen == ["Moon.gb", "Star.gb"]
+        assert [g["title"] for g in result["games"]] == ["Moon", "Starlight"]
+
+
+def test_copies_of_a_game_keep_the_same_details_on_every_scan(folder):
+    for name in ("One", "Two"):
+        (folder / f"{name}.gb").write_bytes(b"identical")
+        (folder / f"{name}.gb.json").write_text(f'{{"title":"{name}"}}')
+    with client() as c:
+        c.post("/api/v1/auth/setup", json=AUTH)
+        for _ in range(3):
+            c.post("/api/v1/scan")
+            assert [g["title"] for g in view(c)["games"]] == ["Two"]
+        (folder / "Two.gb.json").write_text('{"title":"New"}')
+        c.post("/api/v1/scan")
+        assert [g["title"] for g in view(c)["games"]] == ["New"]
+
+
+def test_scans_continue_after_a_database_error(folder, monkeypatch):
+    from server import library
+
+    monkeypatch.setattr(library, "RETRY", 0.05)
+    (folder / "Moon.gb").write_bytes(b"moon")
+    with client() as c:
+        c.post("/api/v1/auth/setup", json=AUTH)
+        with sqlite3.connect(folder.parents[1] / "data/app.db") as db:
+            for state in ("running", "complete"):
+                db.execute(
+                    f"create trigger broken before update on jobs when new.state='{state}' begin select raise(abort,'disk full'); end"
+                )
+                db.commit()
+                c.post("/api/v1/scan")
+                time.sleep(0.5)
+                job = c.get("/api/v1/library").json()["job"]
+                assert job["state"] in ("queued", "failed"), job
+                db.execute("drop trigger broken")
+                db.commit()
+                c.post("/api/v1/scan")
+                assert view(c)["job"]["state"] == "complete"
+
+
 def test_validation_redacts_password(folder):
     with client() as c:
         response = c.post(
