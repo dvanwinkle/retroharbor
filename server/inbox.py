@@ -195,6 +195,7 @@ class Inbox:
         self.lock = Lock()
         self.wake = Event()
         self.uploaded: set[str] = set()
+        self.unanswered: set[str] = set()
         self.writable = False
 
     def worker(self, stop: Event, fill: Callable[[], None]) -> None:
@@ -466,16 +467,19 @@ class Inbox:
         """Fetch IGDB details for filed games once the scan has added them."""
         with self.db.connect() as c:
             waiting = c.exec_driver_sql(
-                """select 1 from inbox i join files f on f.sha=i.sha and f.present=1
+                """select distinct f.game from inbox i join files f on f.sha=i.sha and f.present=1
                 where i.state='filed' and f.game is not null and not exists(select 1 from igdb g where g.game=f.game)
                 and not exists(select 1 from media m where m.game=f.game and m.kind='json' and m.name not like 'igdb.%')
-                and not exists(select 1 from jobs where state in ('queued','running')) limit 1"""
-            ).first()
-            found = igdb.credentials(c) if waiting else None
+                and not exists(select 1 from jobs where state in ('queued','running'))"""
+            ).scalars()
+            # One that IGDB could not answer for waits until a lookup is due for
+            # another game, or the owner starts one.
+            due = not self.unanswered.issuperset(waiting)
+            found = igdb.credentials(c) if due else None
         if not found or not igdb.busy.acquire(blocking=False):
             return
         try:
-            igdb.match(self.db, igdb.Client(*found))
+            self.unanswered = set(igdb.match(self.db, igdb.Client(*found)))
         except Exception:
             log.exception("IGDB lookup for inbox games failed")
         finally:

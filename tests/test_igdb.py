@@ -1,9 +1,16 @@
+import io
 import json
+import sqlite3
 import time
+from http.client import RemoteDisconnected
 from pathlib import Path
 from threading import Thread
+from types import SimpleNamespace
+from urllib.error import HTTPError
 
-from server import igdb
+import pytest
+
+from server import igdb, inbox
 from tests.test_api import AUTH, client, folder, view  # noqa: F401
 
 COVER = (Path(__file__).parents[1] / "web/public/icon192.png").read_bytes()
@@ -135,8 +142,6 @@ def test_matches_games_and_keeps_the_owners_metadata(folder, monkeypatch):  # no
         games = {g["title"]: g for g in view(c)["games"]}
         assert set(games) == {"Moon", "My Lamp", "Fog"}, "Star now reads Moon too"
         assert games["Moon"]["cover"] and not games["My Lamp"]["cover"]
-        import sqlite3
-
         with sqlite3.connect(folder.parents[1] / "data/app.db") as db:
             matched = dict(db.execute("select match,count(*) from igdb group by match"))
             meta = json.loads(
@@ -164,8 +169,6 @@ def test_matches_games_and_keeps_the_owners_metadata(folder, monkeypatch):  # no
 
 
 def test_age_ratings_decide_what_a_child_sees(folder, monkeypatch):  # noqa: F811
-    import sqlite3
-
     fake(monkeypatch)
     for name in ("Moon.gb", "Ocean - Blue Version.gb", "Fog.gb", "Lamp.gb"):
         (folder / name).write_bytes(b"synthetic " + name.encode())
@@ -212,8 +215,6 @@ def test_age_ratings_decide_what_a_child_sees(folder, monkeypatch):  # noqa: F81
 
 
 def test_screenshots_are_kept_and_fetched_for_earlier_matches(folder, monkeypatch):  # noqa: F811
-    import sqlite3
-
     broken = ["sc2"]
     shots = ["sc3", "sc1", "sc2", "../bad", "scpage", *(f"x{i}" for i in range(20))]
     fake(monkeypatch, shots, broken)
@@ -288,3 +289,206 @@ def test_environment_credentials_win(folder, monkeypatch):  # noqa: F811
         assert c.post("/api/v1/igdb/forget").status_code == 409
         form = {"client_id": "synthetic0id", "client_secret": "synthetic0secret"}
         assert c.post("/api/v1/igdb/credentials", json=form).status_code == 409
+
+
+def network(monkeypatch, trouble):
+    """The scripted IGDB behind the real HTTP code. `trouble` gets each request's
+    address and text, and returns an HTTP status, an error or an answer to give
+    in its place, or None. Returns the titles searched for."""
+    real = igdb.http
+    searches = fake(monkeypatch)
+    scripted = igdb.http
+
+    def urlopen(request, timeout):
+        url, text = request.full_url, (request.data or b"").decode()
+        found = trouble(url, text)
+        if isinstance(found, int):
+            raise HTTPError(url, found, "synthetic", None, None)
+        if isinstance(found, Exception):
+            raise found
+        if found is None:
+            found = scripted(url, request.data, request.headers)
+        return io.BytesIO(found)
+
+    monkeypatch.setattr(igdb, "http", real)
+    monkeypatch.setattr(igdb.urllib.request, "urlopen", urlopen)
+    return searches
+
+
+def library(c, folder, names):  # noqa: F811
+    for name in names:
+        (folder / (name + ".gb")).write_bytes(b"synthetic " + name.encode())
+    c.post("/api/v1/auth/setup", json=AUTH)
+    c.post("/api/v1/scan")
+    view(c)
+    form = {"client_id": "synthetic0id", "client_secret": "synthetic0secret"}
+    assert c.post("/api/v1/igdb/credentials", json=form).is_success
+
+
+def look_up(c):
+    assert c.post("/api/v1/igdb/match").status_code == 202
+    return wait(c)
+
+
+def kept(folder):  # noqa: F811
+    """The kinds of IGDB data stored for each matched game."""
+    with sqlite3.connect(folder.parents[1] / "data/app.db") as db:
+        rows = db.execute(
+            "select match,group_concat(kind) from igdb join media using(game) group by match"
+        )
+        return {match: set(kinds.split(",")) for match, kinds in rows}
+
+
+THREE = ["Bay, The - Lights", "Moon", "Ocean - Blue Version"]  # IGDB games 6, 1, 5
+FULL = {"json", "png"}
+
+
+def test_a_missing_cover_keeps_the_details(folder, monkeypatch):  # noqa: F811
+    covers = []
+
+    def trouble(url, text):
+        if "/t_cover_big/" in url:
+            covers.append(url)
+            return 404 if len(covers) == 1 else None
+
+    network(monkeypatch, trouble)
+    with client() as c:
+        library(c, folder, THREE)
+        state = look_up(c)
+        assert state["error"] == "" and state["counts"] == {"matched": 3}
+        assert kept(folder) == {6: {"json"}, 1: FULL, 5: FULL}
+
+
+FIRST = {
+    "cover server error": ("/t_cover_big/", 500),
+    "deleted from IGDB": ("where id = 6;", b"[]"),
+    "odd title": ('search "Bay, The - Lights"', 400),
+    "server error": ('search "Bay, The - Lights"', 500),
+    "timeout": ('search "Bay, The - Lights"', TimeoutError()),
+    "dropped connection": ('search "Bay, The - Lights"', RemoteDisconnected()),
+    "not JSON": ('search "Bay, The - Lights"', b"<html>"),
+    "bad data": ("where id = 6;", b'[{"id": 6, "genres": 7}]'),
+}
+
+
+@pytest.mark.parametrize("case", FIRST)
+def test_a_failed_game_is_skipped_and_tried_again(folder, monkeypatch, case):  # noqa: F811
+    part, answer = FIRST[case]
+    broken = [True]
+
+    def trouble(url, text):
+        if broken and part in url + text:
+            if url.startswith("https://images."):
+                broken.clear()  # every game here has the same cover
+            return answer
+
+    network(monkeypatch, trouble)
+    with client() as c:
+        library(c, folder, THREE)
+        state = look_up(c)
+        assert state["counts"] == {"matched": 2}
+        assert "Bay, The - Lights" in state["error"]
+        assert "Moon" not in state["error"]
+        assert kept(folder) == {1: FULL, 5: FULL}
+        broken.clear()
+        state = look_up(c)
+        assert state["error"] == "" and state["counts"] == {"matched": 3}
+        assert kept(folder) == {6: FULL, 1: FULL, 5: FULL}
+
+
+def test_many_games_gone_from_igdb_do_not_hide_the_rest(folder, monkeypatch):  # noqa: F811
+    monkeypatch.setitem(GAMES, "Zebra", [{"id": 9, "name": "Zebra"}])
+    gone = [f"Gone {n}" for n in range(12)]
+    network(monkeypatch, lambda url, text: 400 if 'search "Gone' in text else None)
+    with client() as c:
+        library(c, folder, [*gone, "Zebra"])
+        state = look_up(c)
+        assert state["counts"] == {"matched": 1}
+        assert "12 games" in state["error"] and len(state["error"]) < 200
+
+
+@pytest.mark.parametrize(
+    "answer,searches,error",
+    [
+        (401, 1, "IGDB refused the credentials."),
+        (429, 1, "IGDB is busy. Try again later."),
+        (503, 6, "IGDB answered 503."),
+        (TimeoutError(), 6, "Could not reach IGDB."),
+    ],
+)
+def test_trouble_with_igdb_itself_stops_the_lookup(
+    folder,  # noqa: F811
+    monkeypatch,
+    answer,
+    searches,
+    error,
+):
+    asked = set()
+
+    def trouble(url, text):
+        if "search " in text:
+            asked.add(text)
+            return answer
+
+    network(monkeypatch, trouble)
+    waited = []
+    with client() as c:
+        library(c, folder, [f"Game {n}" for n in range(9)])
+        clock = SimpleNamespace(
+            time=time.time, monotonic=time.monotonic, sleep=waited.append
+        )
+        monkeypatch.setattr(igdb, "time", clock)
+        state = look_up(c)
+        assert state["error"] == error and state["counts"] == {}
+        assert len(asked) == searches
+        assert [w for w in waited if w] == ([1, 2] if answer == 429 else [])
+
+
+def test_the_inbox_does_not_ask_for_a_failed_game_over_and_over(folder, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(inbox, "SETTLE", 0)
+    box = folder.parent / ".retroharbor" / "inbox"
+    box.mkdir(parents=True)
+    asked = []
+
+    def trouble(url, text):
+        if 'search "Bay' in text:
+            asked.append(text)
+            return 400
+
+    network(monkeypatch, trouble)
+
+    def drop(c, name):
+        (box / (name + ".gb")).write_bytes(b"synthetic " + name.encode())
+        for _ in range(100):
+            c.post("/api/v1/inbox/check")
+            view(c)
+            if any(g["title"].startswith(name[:3]) for g in view(c)["games"]):
+                break
+        for _ in range(3):
+            c.post("/api/v1/inbox/check")
+            c.app.state.archive.box.lookup()
+            wait(c)
+
+    with client() as c:
+        library(c, folder, [])
+        drop(c, "Bay, The - Lights")
+        assert len(asked) == 1
+        drop(c, "Moon")
+        assert len(asked) == 2, "tried again when a lookup is due anyway"
+        assert c.get("/api/v1/igdb").json()["counts"] == {"matched": 1}
+
+
+@pytest.mark.parametrize("stamp", [None, "soon", 10**30, 10**11, -(10**11)])
+def test_implausible_release_dates_are_left_out(stamp):
+    assert igdb.year(stamp) is None
+    assert igdb.year(646790400) == 1990
+
+
+def test_signing_in_with_an_unknown_client_is_explained(folder, monkeypatch):  # noqa: F811
+    network(monkeypatch, lambda url, text: 400 if igdb.TOKEN_URL in url else None)
+    form = {"client_id": "synthetic0id", "client_secret": "synthetic0secret"}
+    with client() as c:
+        c.post("/api/v1/auth/setup", json=AUTH)
+        reply = c.post("/api/v1/igdb/credentials", json=form)
+        assert reply.status_code == 400
+        assert reply.json()["detail"] == "IGDB refused the credentials."

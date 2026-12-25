@@ -12,6 +12,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import UTC, datetime
+from http.client import HTTPException as BrokenReply
 from pathlib import Path
 from threading import Lock, Thread
 from typing import Any, Literal
@@ -40,6 +41,7 @@ RATINGS = {
 IMAGE = re.compile(r"[A-Za-z0-9_]{1,40}")
 log = logging.getLogger(__name__)
 PAUSE = 0.26  # IGDB allows four requests a second.
+OUTAGE = 6  # games in a row without a proper answer before a lookup gives up
 
 # Library folder names that differ from IGDB's platform slugs.
 SLUGS = {
@@ -63,7 +65,15 @@ SLUGS = {
 
 
 class Failed(Exception):
-    pass
+    """IGDB gave no proper answer. It may be down, or stumble over one game."""
+
+
+class Missing(Failed):
+    """IGDB works, but has nothing for this one game or picture."""
+
+
+class Refused(Failed):
+    """IGDB turns every request away for now."""
 
 
 class Pace:
@@ -93,15 +103,21 @@ def http(
             with urllib.request.urlopen(request, timeout=20) as response:
                 return bytes(response.read(4 << 20))
         except urllib.error.HTTPError as exc:
-            if exc.code == 429 and attempt < 2:
-                time.sleep(1 + attempt)
+            if exc.code == 429:
+                if attempt < 2:
+                    time.sleep(1 + attempt)
                 continue
-            if exc.code in (400, 401, 403):
-                raise Failed("IGDB refused the credentials.") from None
-            raise Failed(f"IGDB answered {exc.code}.") from None
-        except (urllib.error.URLError, TimeoutError) as exc:
+            # Signing in answers 400 to an unknown client. Elsewhere that is
+            # about the one request, and the image server has no sign-in.
+            if (exc.code in (401, 403) and url.startswith((TOKEN_URL, API))) or (
+                exc.code == 400 and url.startswith(TOKEN_URL)
+            ):
+                raise Refused("IGDB refused the credentials.") from None
+            kind = Missing if exc.code < 500 else Failed
+            raise kind(f"IGDB answered {exc.code}.") from None
+        except (OSError, BrokenReply) as exc:
             raise Failed("Could not reach IGDB.") from exc
-    raise Failed("IGDB is busy. Try again later.")
+    raise Refused("IGDB is busy. Try again later.")
 
 
 def clean(title: str) -> str:
@@ -169,6 +185,15 @@ def quoted(text: str) -> str:
     return '"' + text.replace("\\", " ").replace('"', " ") + '"'
 
 
+def year(stamp: Any) -> int | None:
+    """The year of an IGDB date, unless it is missing or makes no sense."""
+    try:
+        found = datetime.fromtimestamp(stamp, UTC).year
+    except ArithmeticError, OSError, TypeError, ValueError:
+        return None
+    return found if 1900 <= found <= 2200 else None
+
+
 def details(client: Client, game: int) -> tuple[bytes, bytes | None]:
     rows = client.query(
         "games",
@@ -178,7 +203,7 @@ def details(client: Client, game: int) -> tuple[bytes, bytes | None]:
         f" where id = {int(game)};",
     )
     if not rows:
-        raise Failed("IGDB no longer has that game.")
+        raise Missing("IGDB no longer has that game.")
     g = rows[0]
     # IGDB usually enters the original developer and publisher before
     # regional ones.
@@ -196,7 +221,6 @@ def details(client: Client, game: int) -> tuple[bytes, bytes | None]:
                     names.append(name)
         return ", ".join(names[:2])[:160]
 
-    released = g.get("first_release_date")
     players = max(
         [1]
         + [
@@ -211,9 +235,7 @@ def details(client: Client, game: int) -> tuple[bytes, bytes | None]:
         description=str(g.get("summary") or "")[:4000],
         genre=", ".join(str(x) for x in genres[:2])[:80],
         players=min(players, 128),
-        year=datetime.fromtimestamp(released, UTC).year
-        if isinstance(released, int)
-        else None,
+        year=year(g.get("first_release_date")),
         developer=company("developer"),
         publisher=company("publisher"),
     )
@@ -222,7 +244,10 @@ def details(client: Client, game: int) -> tuple[bytes, bytes | None]:
         g.get("cover", {}).get("image_id") if isinstance(g.get("cover"), dict) else None
     )
     if isinstance(image, str) and IMAGE.fullmatch(image):
-        body = http(COVER.format(image))
+        try:
+            body = http(COVER.format(image))
+        except Missing:
+            body = b""  # the details are worth having without it
         cover = body if valid_png(body) else None
     return meta.model_dump_json().encode(), cover
 
@@ -262,20 +287,23 @@ def credentials(c: Connection) -> tuple[str, str] | None:
     return None
 
 
-def match(db: Engine, client: Client) -> None:
+def match(db: Engine, client: Client) -> dict[str, str]:
     """Identify new games, then fetch missing screenshots. New games go first,
-    even when many screenshots are waiting."""
+    even when many screenshots are waiting. Returns the titles, by ID, of games
+    IGDB could not answer for. They have no answer yet, so the next lookup tries
+    them again."""
+    skipped: dict[str, str] = {}
     tried: set[str] = set()
     sent = False
     while True:
-        identify(db, client)
+        identify(db, client, skipped)
         rated = ratings(db, client)
         # Details and ratings decide what handhelds get, screenshots do not.
         if rated or not sent:
             devices.refresh(db)
             sent = True
         if not screenshots(db, client, tried):
-            return
+            return skipped
 
 
 def rating(found: Any) -> str:
@@ -373,8 +401,35 @@ def screenshots(db: Engine, client: Client, tried: set[str]) -> bool:
     return True
 
 
-def identify(db: Engine, client: Client) -> None:
-    """Look up every game that has no sidecar metadata and no answer yet."""
+def find(
+    client: Client, title: str, platform: int | None
+) -> tuple[int | None, list[dict[str, Any]]]:
+    """The one IGDB game a title clearly means, if any, and all that came close."""
+    title = clean(title)
+    where = f" where platforms = ({platform});" if platform else ""
+    found = client.query(
+        "games",
+        f"search {quoted(title)}; fields id,name,first_release_date;{where} limit 5;",
+    )
+    candidates: list[dict[str, Any]] = [
+        {
+            "id": int(r["id"]),
+            "name": str(r.get("name", ""))[:160],
+            "year": year(r.get("first_release_date")),
+        }
+        for r in found
+        if isinstance(r.get("id"), int)
+    ]
+    exact = [x for x in candidates if same(x["name"], title)]
+    dated = sorted((x for x in exact if x["year"]), key=lambda x: x["year"])
+    if len(exact) > 1 and len(dated) > 1 and dated[0]["year"] < dated[1]["year"]:
+        exact = dated[:1]  # A retro library means the earliest release.
+    return (exact[0]["id"] if len(exact) == 1 else None), candidates
+
+
+def identify(db: Engine, client: Client, skipped: dict[str, str]) -> None:
+    """Look up every game that has no sidecar metadata and no answer yet, except
+    those skipped before. One that IGDB cannot answer for joins them."""
     with db.connect() as c:
         games = c.exec_driver_sql(
             """select g.id,g.title,(select path from files f where f.game=g.id limit 1) path from games g
@@ -397,49 +452,49 @@ def identify(db: Engine, client: Client) -> None:
             "platforms", f"fields id,slug; where slug = ({wanted}); limit 500;"
         ):
             platforms[str(row.get("slug"))] = int(row["id"])
+    failed = 0
     for g in games:
-        if g.id in known:
-            meta, cover = details(client, known[g.id])
-            with db.begin() as c:
-                store(c, g.id, meta, cover)
-                c.exec_driver_sql(
-                    "insert or replace into igdb(game,state,match) values(?,'matched',?)",
-                    (g.id, known[g.id]),
-                )
+        if g.id in skipped:
             continue
-        title = clean(g.title)
-        platform = platforms.get(slugs.get(folders[g.id], ""))
-        where = f" where platforms = ({platform});" if platform else ""
-        found = client.query(
-            "games",
-            f"search {quoted(title)}; fields id,name,first_release_date;{where} limit 5;",
-        )
-        candidates: list[dict[str, Any]] = [
-            {
-                "id": int(r["id"]),
-                "name": str(r.get("name", ""))[:160],
-                "year": datetime.fromtimestamp(r["first_release_date"], UTC).year
-                if isinstance(r.get("first_release_date"), int)
-                else None,
-            }
-            for r in found
-            if isinstance(r.get("id"), int)
-        ]
-        exact = [x for x in candidates if same(x["name"], title)]
-        dated = sorted((x for x in exact if x["year"]), key=lambda x: x["year"])
-        if len(exact) > 1 and len(dated) > 1 and dated[0]["year"] < dated[1]["year"]:
-            exact = dated[:1]  # A retro library means the earliest release.
+        chosen, candidates = known.get(g.id), list[dict[str, Any]]()
+        try:
+            if chosen is None:
+                platform = platforms.get(slugs.get(folders[g.id], ""))
+                chosen, candidates = find(client, g.title, platform)
+            meta, cover = details(client, chosen) if chosen is not None else (b"", None)
+        except Refused:
+            raise
+        except (Failed, ArithmeticError, LookupError, TypeError, ValueError) as exc:
+            log.warning("IGDB could not answer for %s: %s", g.title, exc)
+            skipped[g.id] = g.title
+            # Anything else is about this game alone, however many there are.
+            failed = failed + 1 if type(exc) is Failed else 0
+            if failed >= OUTAGE:
+                raise
+            continue
+        failed = 0
         with db.begin() as c:
-            if len(exact) == 1:
-                meta, cover = details(client, exact[0]["id"])
+            if chosen is not None:
                 store(c, g.id, meta, cover)
-                state, chosen = "matched", exact[0]["id"]
+                state = "matched"
             else:
-                state, chosen = ("review" if candidates else "none"), None
+                state = "review" if candidates else "none"
             c.exec_driver_sql(
                 "insert or replace into igdb(game,state,match,candidates) values(?,?,?,?)",
                 (g.id, state, chosen, json.dumps(candidates)),
             )
+
+
+def report(skipped: dict[str, str]) -> str:
+    """What to tell the owner about games without an answer."""
+    if not skipped:
+        return ""
+    titles = [t if len(t) <= 40 else t[:39] + "…" for t in skipped.values()]
+    count = "1 game" if len(titles) == 1 else f"{len(titles)} games"
+    names = ", ".join(titles[:3]) + (" and others" if len(titles) > 3 else "")
+    return (
+        f"IGDB had no usable answer for {count}: {names}. The next lookup tries again."
+    )
 
 
 class Credentials(BaseModel):
@@ -536,7 +591,7 @@ def register(admin: APIRouter, db: Engine) -> None:
         def work() -> None:
             try:
                 last["error"] = ""
-                match(db, igdb)
+                last["error"] = report(match(db, igdb))
             except Failed as exc:
                 last["error"] = str(exc)
             except Exception:
