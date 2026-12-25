@@ -795,3 +795,84 @@ test("users keep their own collections and follow shared ones", async ({
   await signIn("robin", "another synthetic password");
   await expect(yourGames).toBeVisible();
 });
+
+test("play hours are entered in local time", async ({ browser }) => {
+  const context = await browser.newContext({ timezoneId: "America/New_York" });
+  const page = await context.newPage();
+  const check = async (name: string) => {
+    for (const width of [1280, 375]) {
+      await page.setViewportSize({ width, height: 812 });
+      expect(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth <= innerWidth,
+        ),
+      ).toBe(true);
+      expect(
+        (await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id),
+      ).toEqual([]);
+      await page.screenshot({
+        path: `test-results/${name}-${width}.png`,
+        fullPage: true,
+      });
+    }
+  };
+  await page.goto(base);
+  await page.getByLabel("Username").fill("player");
+  await page.getByLabel("Password").fill("synthetic test password");
+  await page.getByText("Sign in", { exact: true }).click();
+  await page.getByRole("link", { name: /^Family/ }).click();
+  await page.getByLabel("Player username").fill("lark");
+  await page.getByLabel("Player password").fill("synthetic child password");
+  await page.getByText("Create player").click();
+  const lark = page.getByRole("article", { name: "lark" });
+  const start = lark.getByLabel("Earliest start");
+  const switchZone = lark.getByRole("button", { name: "Use my time zone" });
+  await lark.getByText("Play rules · not set up").click();
+  await expect(lark.getByText("hours in America/New York")).toBeVisible();
+  await expect(lark.getByText(/midnight UTC, [78]:00 PM your/)).toBeVisible();
+  await expect(switchZone).toHaveCount(0);
+  await start.fill("7");
+  await lark.getByLabel("Weekday end").fill("20");
+  await lark.getByLabel("Weekend end").fill("20");
+  await lark.getByRole("button", { name: "Save rules" }).click();
+  await expect(lark.getByText("Play rules · revision 1")).toBeVisible();
+
+  await page.reload();
+  await lark.getByText("Play rules · revision 1").click();
+  await expect(start).toHaveValue("7");
+  await expect(lark.getByLabel("Weekday end")).toHaveValue("20");
+  await expect(lark.getByText("7:00 AM", { exact: true })).toBeVisible();
+  await expect(lark.getByText("8:00 PM", { exact: true })).toHaveCount(2);
+  await expect(switchZone).toHaveCount(0);
+  await check("local-hours");
+
+  // Rules saved before zones existed are in UTC until a parent switches them.
+  let saved: { zone: string; start: number } | undefined;
+  await page.route("**/api/v1/policies", async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    for (const entry of json) entry.rules.zone = "UTC";
+    await route.fulfill({ response, json });
+  });
+  await page.route("**/api/v1/policies/*", async (route) => {
+    saved = route.request().postDataJSON();
+    await route.continue();
+  });
+  await page.reload();
+  await lark.getByText("Play rules · revision 1").click();
+  await expect(lark.getByText("hours in UTC", { exact: false })).toBeVisible();
+  await expect(lark.getByText(/browser is in America\/New York/)).toBeVisible();
+  await check("utc-hours");
+  await lark.getByRole("button", { name: "Save rules" }).click();
+  await expect(lark.getByText("Play rules · revision 2")).toBeVisible();
+  expect(saved).toMatchObject({ zone: "UTC", start: 7 });
+  await switchZone.click();
+  await expect(start).toBeFocused();
+  await expect(start).toHaveValue("7");
+  await expect(lark.getByText(/check them before saving/)).toBeVisible();
+  await check("switched-hours");
+  await lark.getByRole("button", { name: "Save rules" }).click();
+  await expect(lark.getByText("Play rules · revision 3")).toBeVisible();
+  expect(saved).toMatchObject({ zone: "America/New_York", start: 7 });
+  await context.close();
+});

@@ -7,6 +7,8 @@ export type Rules = {
   school: number;
   weekend: number;
   start: number;
+  /** IANA time zone of the three hours. */
+  zone: string;
   unknown: boolean;
   esrb: string;
   pegi: string;
@@ -20,6 +22,10 @@ export type Entry = {
   rules: Rules;
   devices: { name: string; today: number; policy_received: number }[];
 };
+const detected = Intl.DateTimeFormat().resolvedOptions().timeZone;
+/** This browser's time zone. Chrome says Etc/Unknown when it can't tell. */
+const here = !detected || detected === "Etc/Unknown" ? "UTC" : detected;
+
 /** No limits, the same as having no rules. */
 export const open: Rules = {
   daily: 1440,
@@ -27,6 +33,7 @@ export const open: Rules = {
   start: 0,
   school: 24,
   weekend: 24,
+  zone: here,
   esrb: "AO",
   pegi: "18",
   unknown: true,
@@ -65,25 +72,22 @@ function titles(api: Api) {
   return titleCache;
 }
 
-const offset = -new Date().getTimezoneOffset() / 60;
 function clock(hour: number) {
-  const h = ((hour % 24) + 24) % 24;
-  return new Date(
-    2000,
-    0,
-    1,
-    Math.floor(h),
-    Math.round((h % 1) * 60),
-  ).toLocaleTimeString([], {
+  if (hour === 24) return "Midnight";
+  return new Date(2000, 0, 1, hour).toLocaleTimeString([], {
     hour: "numeric",
     minute: "2-digit",
   });
 }
-function utc(hour: number) {
-  return hour === 24 ? "Midnight UTC" : clock(hour) + " UTC";
-}
-function localHint(utcHour: number) {
-  return offset ? clock(utcHour + offset) + " your time" : "Same as your time";
+const place = (zone: string) => zone.replaceAll("_", " ");
+/** Budgets count UTC days, so they start again at this local time. */
+function resetTime() {
+  const midnight = new Date();
+  midnight.setUTCHours(0, 0, 0, 0);
+  return midnight.toLocaleTimeString([], {
+    hour: "numeric",
+    minute: "2-digit",
+  });
 }
 
 const minuteFields = [
@@ -146,7 +150,9 @@ export function Policy({
         <fieldset>
           <legend>Time budgets</legend>
           <p className="note">
-            Daily and weekly budgets apply on each device separately.
+            Daily and weekly budgets apply on each device separately. Days start
+            at midnight UTC{here !== "UTC" && `, ${resetTime()} your time`}, and
+            weeks start on Monday.
           </p>
           {minuteFields.map(([key, label, max, choices]) => (
             <div className="field" key={key}>
@@ -183,10 +189,38 @@ export function Policy({
           ))}
         </fieldset>
         <fieldset>
-          <legend>Schedule · hours in UTC</legend>
+          <legend>Schedule · hours in {place(rules.zone)}</legend>
           <p className="note">
-            Devices compare these hours with UTC. Weekdays are Monday to Friday.
+            Whole hours from 0 to 24. Weekdays are Monday to Friday.
           </p>
+          <div role="status">
+            {rules.zone !== here ? (
+              <p className="note">
+                These hours are in {place(rules.zone)} time. This browser is in{" "}
+                {place(here)}.{" "}
+                <button
+                  type="button"
+                  className="quiet small"
+                  onClick={() => {
+                    update({ zone: here });
+                    document
+                      .getElementById("rule-" + person + "-start")
+                      ?.focus();
+                  }}
+                >
+                  Use my time zone
+                </button>
+              </p>
+            ) : (
+              entry &&
+              entry.rules.zone !== here && (
+                <p className="note">
+                  Now in {place(here)} time. The hours themselves have not
+                  changed, so check them before saving.
+                </p>
+              )
+            )}
+          </div>
           <div className="hours">
             {hourFields.map(([key, label, max]) => (
               <div className="field" key={key}>
@@ -199,10 +233,10 @@ export function Policy({
                   max={max}
                   value={rules[key]}
                   onChange={(e) => update({ [key]: Number(e.target.value) })}
-                  aria-describedby={"rule-" + person + "-" + key + "-local"}
+                  aria-describedby={"rule-" + person + "-" + key + "-read"}
                 />
-                <small id={"rule-" + person + "-" + key + "-local"}>
-                  {utc(rules[key])} · {localHint(rules[key])}
+                <small id={"rule-" + person + "-" + key + "-read"}>
+                  {clock(rules[key])}
                 </small>
               </div>
             ))}
@@ -215,7 +249,7 @@ export function Policy({
                   <span>{d}</span>
                   <div
                     className="track"
-                    title={`${clock(rules.start)}–${clock(end)} UTC`}
+                    title={`${clock(rules.start)}–${clock(end)}`}
                   >
                     <b
                       style={{
@@ -233,7 +267,7 @@ export function Policy({
               <span>6</span>
               <span>12</span>
               <span>18</span>
-              <span>24 UTC</span>
+              <span>24</span>
             </div>
           </div>
           {invalid && (
