@@ -126,6 +126,39 @@ def test_installs_pairs_and_starts(device):
     assert set(os.listdir(userdata / "roms")) == set(), "ROMs untouched"
 
 
+def test_installs_on_a_fresh_card_without_a_services_folder(device):
+    userdata, calls, _, upload, run = device
+    services = userdata / "system" / "services"
+    services.rmdir()
+    upload()
+    code, steps = run()
+    assert code == 0, steps
+    for name in ("retroharbor_state", "retroharbor_agent"):
+        assert os.access(services / name, os.X_OK)
+    assert len((calls / "mount").read_text().splitlines()) == 1
+
+
+@pytest.mark.parametrize(
+    "blocked,step,reason",
+    [
+        ("", "storage", "Could not create the services folder"),
+        ("retroharbor_state", "storage", "Could not add the storage service"),
+        ("retroharbor_agent", "agent", "Could not add the agent service"),
+    ],
+)
+def test_a_service_that_cannot_be_written_is_explained(device, blocked, step, reason):
+    userdata, _, _, upload, run = device
+    services = userdata / "system" / "services"
+    if blocked:
+        (services / blocked).mkdir()
+    else:
+        services.rmdir()
+        services.touch()
+    upload()
+    code, steps = run()
+    assert code != 0 and steps[-1] == [step, "fail", reason]
+
+
 def test_installs_firmware_only_into_the_bios_folder(device):
     userdata, calls, _, upload, run = device
     (userdata / "bios").mkdir()

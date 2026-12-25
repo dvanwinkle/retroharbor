@@ -49,7 +49,9 @@ if [ ! -f "$IMAGE" ]; then
 		mkfs.ext4 -q -F -m 0 -L rhstate "$IMAGE.partial" &&
 		mv "$IMAGE.partial" "$IMAGE" || fail storage "Could not create the state image"
 fi
-cat >"$SERVICES/retroharbor_state" <<SERVICE
+# A fresh card may not have this folder yet.
+mkdir -p "$SERVICES" 2>/dev/null || fail storage "Could not create the services folder"
+cat >"$SERVICES/retroharbor_state" <<SERVICE || fail storage "Could not add the storage service"
 #!/bin/sh
 # Mount the ext4 image that holds RetroHarbor agent state.
 IMAGE="$IMAGE"
@@ -97,7 +99,7 @@ fi
 # Tells the server which device record this handheld holds.
 printf 'DEVICE %s\n' "$(sed -n 's/.*"ID":"\([0-9a-f]*\)".*/\1/p' "$STATE/identity.json")"
 
-cat >"$SERVICES/retroharbor_agent" <<SERVICE
+cat >"$SERVICES/retroharbor_agent" <<SERVICE || fail agent "Could not add the agent service"
 #!/bin/sh
 # Run the RetroHarbor agent once its private state is mounted.
 PIDFILE="$RUNDIR/retroharbor-agent.pid"

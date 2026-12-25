@@ -40,7 +40,7 @@ Hardware checklist for #7: verify architecture and persistence across boot, run 
 
 ### Installer
 
-`knulli/install.sh` performs the on-device part of provisioning (decision 028). Run it as root with the server origin, pin and device name as arguments and the pairing code on standard input, after uploading the agent beside it as `.incoming-agent`. It checks for the ROM folder, ext4 tools, `knulli-services` and 128 MiB free. It then installs the agent, creates a 64 MiB ext4 state image on the card if none exists, adds boot services that mount it at /run/retroharbor and run the agent, pairs once and starts the agent. Each step prints `STEP <name> ok|fail <reason>` and the script stops at the first failure. Re-running it keeps an existing image and identity. It never touches ROMs or saves and never reboots. The container ships it with both agent binaries in /app/device.
+`knulli/install.sh` performs the on-device part of provisioning (decision 028). Run it as root with the server origin, pin and device name as arguments and the pairing code on standard input, after uploading the agent beside it as `.incoming-agent`. It checks for the ROM folder, ext4 tools, `knulli-services` and 128 MiB free. It then installs the agent, creates a 64 MiB ext4 state image on the card if none exists, adds boot services that mount it at /run/retroharbor and run the agent, creating KNULLI's services folder if the card has none, pairs once and starts the agent. Each step prints `STEP <name> ok|fail <reason>` and the script stops at the first failure. Re-running it keeps an existing image and identity. It never touches ROMs or saves and never reboots. The container ships it with both agent binaries in /app/device.
 
 ## Save protection preview
 
