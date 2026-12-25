@@ -74,7 +74,7 @@ function Steps({ item, igdb }: { item: Item; igdb: boolean }) {
       {item.state === "duplicate" && (
         <Pill tone="warn">Already in library</Pill>
       )}
-      {item.state === "ignored" && <Pill tone="bad">Not a game file</Pill>}
+      {item.state === "ignored" && <Pill tone="bad">Can’t be added</Pill>}
     </p>
   );
 }

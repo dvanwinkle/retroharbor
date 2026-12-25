@@ -1,6 +1,9 @@
+import errno
 import hashlib
+import io
 import os
 import sqlite3
+from types import SimpleNamespace
 
 import pytest
 
@@ -221,10 +224,239 @@ def test_new_folders_and_games_share_the_library_access(tmp_path):
     try:
         (tmp_path / ".retroharbor" / "inbox" / "Sun.gb").write_bytes(b"sun")
         sha = hashlib.sha256(b"sun").hexdigest()
-        box.file(root, fd, "Sun.gb", "gb", "Sun.gb", sha)
+        box.file(root, fd, "Sun.gb", "gb", "Sun.gb", sha, 3)
     finally:
         os.close(fd)
         os.close(root)
     perms = lambda p: (tmp_path / p).stat().st_mode & 0o777  # noqa: E731
     assert perms(".retroharbor") == perms(".retroharbor/inbox") == 0o777
     assert perms("gb") == 0o777 and perms("gb/Sun.gb") == 0o666
+
+
+needs_permissions = pytest.mark.skipif(
+    os.geteuid() == 0, reason="permissions do not stop root"
+)
+
+
+def start(c):
+    c.post("/api/v1/auth/setup", json=AUTH)
+    c.post("/api/v1/scan")
+    view(c)
+
+
+@needs_permissions
+def test_an_unreadable_file_is_listed_and_the_rest_are_filed(box):
+    names = [f"Game {n}.gb" for n in range(6)]
+    for name in [*names, "Bad.gb"]:
+        (box / name).write_bytes(b"synthetic " + name.encode())
+    (box / "Bad.gb").chmod(0)
+    with client() as c:
+        start(c)
+        found, _ = check(c)
+        assert {found[n]["state"] for n in names} == {"filed"}
+        bad = found["Bad.gb"]
+        assert bad["state"] == "held" and "can’t read this file" in bad["detail"]
+        assert (box / "Bad.gb").exists()
+        # Fixing the permissions changes neither its size nor its date.
+        (box / "Bad.gb").chmod(0o600)
+        found, _ = check(c)
+        assert found["Bad.gb"]["state"] == "filed" and not found["Bad.gb"]["detail"]
+
+
+@needs_permissions
+def test_a_closed_system_folder_holds_only_its_own_games(box, monkeypatch):
+    # RetroHarbor opens up folders of its own, so this one is someone else's.
+    monkeypatch.setattr(inbox.os, "geteuid", lambda: -1)
+    gb, snes = box.parents[1] / "gb", box.parents[1] / "snes"
+    snes.mkdir()
+    (box / "Moon.gb").write_bytes(b"synthetic moon")
+    (box / "Star.sfc").write_bytes(b"synthetic star")
+    gb.chmod(0o555)
+    try:
+        with client() as c:
+            start(c)
+            found, _ = check(c)
+            assert found["Star.sfc"]["state"] == "filed"
+            moon = found["Moon.gb"]
+            assert moon["state"] == "held" and moon["system"] == "gb"
+            assert "can’t write to gb" in moon["detail"] and not moon["target"]
+            gb.chmod(0o755)
+            found, _ = check(c)
+            assert found["Moon.gb"]["state"] == "filed"
+    finally:
+        gb.chmod(0o755)
+
+
+def test_a_full_disk_is_explained_and_leaves_nothing_behind(box, monkeypatch):
+    gb = box.parents[1] / "gb"
+    full, real = [True], os.fdopen
+
+    class Disk(io.FileIO):
+        def write(self, data):
+            if full and b"large" in bytes(data):
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return super().write(data)
+
+    monkeypatch.setattr(
+        inbox.os,
+        "fdopen",
+        lambda fd, mode="r": (
+            io.BufferedWriter(Disk(fd, mode)) if mode == "wb" else real(fd, mode)
+        ),
+    )
+    (box / "Large.gb").write_bytes(b"synthetic large game")
+    (box / "Small.gb").write_bytes(b"synthetic")
+    with client() as c:
+        start(c)
+        found, _ = check(c)
+        assert found["Small.gb"]["state"] == "filed"
+        large = found["Large.gb"]
+        assert large["state"] == "held" and "storage is full" in large["detail"]
+        assert [p.name for p in gb.iterdir()] == ["Small.gb"]
+        full.clear()
+        found, _ = check(c)
+        assert found["Large.gb"]["state"] == "filed"
+
+
+@needs_permissions
+def test_trouble_is_tried_again_now_and_then_even_after_a_restart(box, monkeypatch):
+    (box / "Moon.gb").write_bytes(b"synthetic moon")
+    (box / "Moon.gb").chmod(0)
+    tries, real = [], inbox.Inbox.check
+    monkeypatch.setattr(
+        inbox.Inbox, "check", lambda *args: tries.append(1) or real(*args)
+    )
+    with client() as c:
+        start(c)
+        found, _ = check(c)
+        since = found["Moon.gb"]["changed"]
+        before = len(tries)
+        for _ in range(3):
+            c.app.state.archive.box.process()
+        assert len(tries) == before, "the background check leaves it for later"
+    db = sqlite3.connect(box.parents[2] / "data" / "app.db")
+    with db:
+        db.execute("update inbox set retry=1,changed=changed-60")
+    with client() as c:
+        c.post("/api/v1/auth/login", json=AUTH)
+        c.app.state.archive.box.process()
+        assert len(tries) == before + 1
+        [moon] = c.get("/api/v1/inbox").json()["items"]
+        assert moon["state"] == "held" and moon["changed"] == since - 60
+        (box / "Moon.gb").chmod(0o600)
+        with db:
+            db.execute("update inbox set retry=1")
+        c.app.state.archive.box.process()
+        [moon] = c.get("/api/v1/inbox").json()["items"]
+        assert moon["state"] == "filed"
+
+
+@needs_permissions
+def test_a_wanted_game_keeps_its_link_while_it_cannot_be_read(box):
+    moon = box / "Moon.gb"
+    moon.write_bytes(b"synthetic moon")
+    moon.chmod(0)
+    info = moon.stat()
+    with client() as c:
+        start(c)
+        db = sqlite3.connect(box.parents[2] / "data" / "app.db")
+        with db:
+            db.execute("delete from inbox")
+            db.execute(
+                "insert into inbox(name,stamp,size,sha,state,choice,accept) values(?,?,?,'known','ready','gb',1)",
+                (
+                    "Moon.gb",
+                    f"{info.st_ino}/{info.st_size}/{info.st_mtime_ns}",
+                    info.st_size,
+                ),
+            )
+        check(c)
+        row = db.execute("select sha,state,choice,accept from inbox").fetchone()
+        assert row == ("known", "held", "gb", 1)
+
+
+def test_a_filed_game_that_stays_in_the_inbox_does_not_stop_the_rest(box, monkeypatch):
+    real = os.unlink
+
+    def unlink(path, *args, **kwargs):
+        if path == "Moon.gb":
+            raise PermissionError(errno.EPERM, "Operation not permitted")
+        real(path, *args, **kwargs)
+
+    monkeypatch.setattr(inbox.os, "unlink", unlink)
+    for name in ("Moon", "Star", "Sun"):
+        (box / (name + ".gb")).write_bytes(b"synthetic " + name.encode())
+    with client() as c:
+        start(c)
+        found, _ = check(c)
+        assert {i["state"] for i in found.values()} == {"filed"} and len(found) == 3
+        assert (box.parents[1] / "gb/Moon.gb").read_bytes() == b"synthetic Moon"
+
+
+def test_a_name_that_is_not_text_is_listed_and_the_rest_are_filed(box, monkeypatch):
+    # Such names cannot be created on every system, so one is made up here.
+    odd, names, info = "Odd \udcff.gb", os.listdir, os.stat
+    monkeypatch.setattr(
+        inbox.os,
+        "listdir",
+        lambda path: [odd if n == "odd.gb" else n for n in sorted(names(path))],
+    )
+    monkeypatch.setattr(
+        inbox.os,
+        "stat",
+        lambda path, **kwargs: info("odd.gb" if path == odd else path, **kwargs),
+    )
+    for name in ("Moon.gb", "odd.gb", "zebra.gb"):
+        (box / name).write_bytes(b"synthetic " + name.encode())
+    with client() as c:
+        start(c)
+        for _ in range(2):
+            found, _ = check(c)
+        assert found["Moon.gb"]["state"] == found["zebra.gb"]["state"] == "filed"
+        assert found["Odd \ufffd.gb"]["state"] == "ignored"
+        assert "Rename" in found["Odd \ufffd.gb"]["detail"]
+
+
+def test_a_game_too_large_for_the_storage_is_not_copied(box, monkeypatch):
+    space = SimpleNamespace(f_blocks=100, f_bavail=0, f_frsize=4096)
+    monkeypatch.setattr(inbox.os, "fstatvfs", lambda fd: space)
+    (box / "Moon.gb").write_bytes(b"synthetic moon")
+    with client() as c:
+        start(c)
+        found, _ = check(c)
+        assert found["Moon.gb"]["state"] == "held"
+        assert "storage is full" in found["Moon.gb"]["detail"]
+        assert not list((box.parents[1] / "gb").iterdir())
+        space.f_blocks = 0  # unknown, so the only way to find out is to try
+        found, _ = check(c)
+        assert found["Moon.gb"]["state"] == "filed"
+
+
+def test_a_linked_system_folder_is_explained(box, tmp_path_factory):
+    other = tmp_path_factory.mktemp("elsewhere")
+    (box.parents[1] / "snes").symlink_to(other)
+    (box / "Star.sfc").write_bytes(b"synthetic star")
+    with client() as c:
+        start(c)
+        found, _ = check(c)
+        assert found["Star.sfc"]["state"] == "held"
+        assert "snes in your library is a link" in found["Star.sfc"]["detail"]
+        assert not list(other.iterdir())
+
+
+def test_a_file_moved_away_during_the_check_is_forgotten(box, monkeypatch):
+    real = inbox.contents
+
+    def contents(fd, name):
+        if name == "Moon.gb":
+            (box / name).unlink(missing_ok=True)
+        return real(fd, name)
+
+    monkeypatch.setattr(inbox, "contents", contents)
+    for name in ("Moon.gb", "Star.gb"):
+        (box / name).write_bytes(b"synthetic " + name.encode())
+    with client() as c:
+        start(c)
+        check(c)
+        found, _ = check(c)
+        assert list(found) == ["Star.gb"] and found["Star.gb"]["state"] == "filed"

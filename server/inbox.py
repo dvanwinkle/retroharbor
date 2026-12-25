@@ -6,6 +6,7 @@ inbox file, after its copy is verified or when the owner removes it.
 """
 
 import contextlib
+import errno
 import hashlib
 import logging
 import os
@@ -14,7 +15,7 @@ import secrets
 import stat
 import time
 import xml.etree.ElementTree as ET
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from threading import Event, Lock
 from typing import TYPE_CHECKING, Any, Literal
@@ -35,6 +36,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 SETTLE = 30  # seconds a file must sit unchanged, so a copy in progress is left alone
+RETRY = 600  # seconds before trying again to read or file a game that failed
 UPLOAD_LIMIT = 4 << 30
 BATCH = 1 << 20  # bytes of an upload to gather before writing them
 DAT_LIMIT = 128 << 20
@@ -188,6 +190,46 @@ def clean(name: str) -> str:
     return name
 
 
+def shown(name: str) -> str:
+    """A file name as text, even if its bytes are not."""
+    return os.fsencode(name).decode(errors="replace")
+
+
+class Trouble(Exception):
+    """Why a file cannot be filed for now, in words for the owner."""
+
+
+class Changed(Exception):
+    """The file is not the one that was checked."""
+
+
+def advice(exc: OSError) -> str:
+    if isinstance(exc, PermissionError):
+        return "Check its permissions."
+    return "Check the storage it’s on."
+
+
+def blocked(exc: OSError, system: str) -> str:
+    """Why a system folder did not take a game."""
+    if exc.errno in (errno.ENOSPC, errno.EDQUOT):
+        return "The library’s storage is full. Free some space."
+    if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+        return f"{system} in your library is a link or a file, not a folder."
+    return f"RetroHarbor can’t write to {system} in your library. {advice(exc)}"
+
+
+def contents(inbox: int, name: str) -> Iterator[bytes]:
+    flags = os.O_RDONLY | os.O_NOFOLLOW
+    try:
+        with os.fdopen(os.open(name, flags, dir_fd=inbox), "rb") as f:
+            while chunk := f.read(1 << 20):
+                yield chunk
+    except FileNotFoundError:
+        raise Changed from None
+    except OSError as exc:
+        raise Trouble(f"RetroHarbor can’t read this file. {advice(exc)}") from exc
+
+
 class Inbox:
     def __init__(self, db: Engine, root: Path) -> None:
         self.db, self.root = db, root
@@ -228,8 +270,9 @@ class Inbox:
             os.close(root)
             raise
 
-    def process(self) -> bool:
-        """One pass over the inbox. True while it waits for a library scan."""
+    def process(self, retry: bool = False) -> bool:
+        """One pass over the inbox. True while it waits for a library scan. Files
+        that failed before wait until they are due, or for retry."""
         with self.lock:
             try:
                 root, inbox = self.open()
@@ -241,7 +284,7 @@ class Inbox:
                     ".", os.W_OK, dir_fd=inbox
                 )
                 self.dats.load(self.root)
-                waiting = self.pass_(root, inbox)
+                waiting = self.pass_(root, inbox, retry)
             finally:
                 os.close(inbox)
                 os.close(root)
@@ -249,7 +292,7 @@ class Inbox:
             self.lookup()
         return waiting
 
-    def pass_(self, root: int, inbox: int) -> bool:
+    def pass_(self, root: int, inbox: int, retry: bool) -> bool:
         # Duplicates are found through the library index, so it must be current.
         with self.db.begin() as c:
             if c.exec_driver_sql(
@@ -262,43 +305,52 @@ class Inbox:
                 c.exec_driver_sql("insert or ignore into jobs(state) values('queued')")
                 return True
         names, filed = set(), False
-        for name in os.listdir(inbox):
-            if name.startswith("."):
+        for entry in os.listdir(inbox):
+            if entry.startswith("."):
                 continue
+            name, stamp, size, changed = shown(entry), "", 0, 0.0
             try:
-                info = os.stat(name, dir_fd=inbox, follow_symlinks=False)
+                info = os.stat(entry, dir_fd=inbox, follow_symlinks=False)
             except FileNotFoundError:
                 continue
-            if not stat.S_ISREG(info.st_mode):
-                continue
+            except OSError:
+                pass  # reading it will fail as well, and say why
+            else:
+                if not stat.S_ISREG(info.st_mode):
+                    continue
+                stamp = f"{info.st_ino}/{info.st_size}/{info.st_mtime_ns}"
+                size, changed = info.st_size, info.st_mtime_ns / 1e9
             names.add(name)
-            stamp = f"{info.st_ino}/{info.st_size}/{info.st_mtime_ns}"
             with self.db.connect() as c:
                 row = c.exec_driver_sql(
                     "select * from inbox where name=?", (name,)
                 ).first()
             known = row if row is not None and row.stamp == stamp else None
-            if known and known.state != "ready":
+            due = known and known.retry and (retry or known.retry <= time.time())
+            if known and known.state != "ready" and not due:
                 continue
             # A file already checked and unchanged is complete; a new one may
             # still be arriving.
-            fresh = time.time() - info.st_mtime_ns / 1e9 < SETTLE
+            fresh = time.time() - changed < SETTLE
             if fresh and not known and name not in self.uploaded:
                 continue
             choice, accept = (known.choice, known.accept) if known else ("", 0)
-            result = self.check(root, inbox, name, info.st_size, choice, accept)
+            result = self.check(root, inbox, entry, size, choice, accept)
+            if known and not result["sha"]:
+                result["sha"] = known.sha  # what a wanted game is known by
             self.uploaded.discard(name)
             with self.db.begin() as c:
                 c.exec_driver_sql(
-                    """insert into inbox(name,stamp,size,sha,state,system,source,dump,target,detail,choice,accept)
-                    values(:name,:stamp,:size,:sha,:state,:system,:source,:dump,:target,:detail,:choice,:accept)
+                    """insert into inbox(name,stamp,size,sha,state,system,source,dump,target,detail,choice,accept,retry)
+                    values(:name,:stamp,:size,:sha,:state,:system,:source,:dump,:target,:detail,:choice,:accept,:retry)
                     on conflict(name) do update set stamp=:stamp,size=:size,sha=:sha,state=:state,system=:system,
-                    source=:source,dump=:dump,target=:target,detail=:detail,choice=:choice,accept=:accept,changed=unixepoch()""",
+                    source=:source,dump=:dump,target=:target,detail=:detail,choice=:choice,accept=:accept,retry=:retry,
+                    changed=case when stamp=:stamp and state=:state and detail=:detail then changed else unixepoch() end""",
                     dict(
                         result,
                         name=name,
                         stamp=stamp,
-                        size=info.st_size,
+                        size=size,
                         choice=choice,
                         accept=accept,
                     ),
@@ -324,10 +376,47 @@ class Inbox:
 
     def check(
         self, root: int, inbox: int, name: str, size: int, choice: str, accept: int
-    ) -> dict[str, str]:
-        out = dict(
+    ) -> dict[str, Any]:
+        """Look at one file, and file it if nothing stands in the way."""
+        out: dict[str, Any] = dict(
             sha="", state="held", system="", source="", dump="", target="", detail=""
         )
+        out["retry"] = 0
+        try:
+            return self.examine(out, root, inbox, name, size, choice, accept)
+        except Changed:
+            return dict(
+                out,
+                target="",
+                state="ready",
+                detail="The file changed while it was being filed. It will be checked again.",
+            )
+        except Trouble as exc:
+            log.warning("Inbox file %s waits: %s", shown(name), exc)
+            return dict(
+                out,
+                target="",
+                detail=f"{exc} It will be tried again.",
+                retry=int(time.time()) + RETRY,
+            )
+
+    def examine(
+        self,
+        out: dict[str, Any],
+        root: int,
+        inbox: int,
+        name: str,
+        size: int,
+        choice: str,
+        accept: int,
+    ) -> dict[str, Any]:
+        """What check() returns. What is found on the way is also kept in out."""
+        if shown(name) != name:
+            return dict(
+                out,
+                state="ignored",
+                detail="Its name has characters RetroHarbor can’t read. Rename the file.",
+            )
         suffix = Path(name).suffix.lower()
         if suffix in DESCRIPTORS | TRACKS:
             out["detail"] = (
@@ -339,12 +428,9 @@ class Inbox:
                 out, state="ignored", detail="Not a game file RetroHarbor can use."
             )
         sha256, sha1, md5 = hashlib.sha256(), hashlib.sha1(), hashlib.md5()
-        with os.fdopen(
-            os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=inbox), "rb"
-        ) as f:
-            while chunk := f.read(1 << 20):
-                for h in (sha256, sha1, md5):
-                    h.update(chunk)
+        for chunk in contents(inbox, name):
+            for h in (sha256, sha1, md5):
+                h.update(chunk)
         out["sha"] = sha256.hexdigest()
         existing = folders(self.root)
         with self.db.connect() as c:
@@ -390,20 +476,15 @@ class Inbox:
             )
         out["target"] = f"{out['system']}/{target}"
         try:
-            self.file(root, inbox, name, out["system"], target, out["sha"])
+            self.file(root, inbox, name, out["system"], target, out["sha"], size)
         except FileExistsError:
             return dict(
                 out,
                 target="",
                 detail=f"Your library already has a different file named {out['system']}/{target}.",
             )
-        except ValueError:
-            return dict(
-                out,
-                target="",
-                state="ready",
-                detail="The file changed while it was being filed. It will be checked again.",
-            )
+        except OSError as exc:
+            raise Trouble(blocked(exc, out["system"])) from exc
         return dict(out, state="filed")
 
     def present(self, root: int, system: str, size: int, sha: str) -> str:
@@ -426,40 +507,52 @@ class Inbox:
                 except OSError:
                     continue
                 if h.hexdigest() == sha:
-                    return f"{system}/{name}"
+                    return f"{system}/{shown(name)}"
             return ""
         finally:
             os.close(folder)
 
     def file(
-        self, root: int, inbox: int, name: str, system: str, target: str, sha: str
+        self,
+        root: int,
+        inbox: int,
+        name: str,
+        system: str,
+        target: str,
+        sha: str,
+        size: int,
     ) -> None:
         folder = opendir(root, system, create=True)
         try:
+            # Better not to fill the storage first and find out then. Some
+            # network storage does not say how large it is.
+            space = os.fstatvfs(folder)
+            if space.f_blocks and size > space.f_bavail * space.f_frsize:
+                raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
             out = os.open(
                 target,
                 os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                 0o600,
                 dir_fd=folder,
             )
-            os.fchmod(out, mode(folder, file=True))
             h = hashlib.sha256()
             try:
-                with os.fdopen(
-                    os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=inbox), "rb"
-                ) as src:
-                    with os.fdopen(out, "wb") as dst:
-                        while chunk := src.read(1 << 20):
-                            h.update(chunk)
-                            dst.write(chunk)
-                        dst.flush()
-                        os.fsync(dst.fileno())
+                with os.fdopen(out, "wb") as dst:
+                    os.fchmod(out, mode(folder, file=True))
+                    for chunk in contents(inbox, name):
+                        h.update(chunk)
+                        dst.write(chunk)
+                    dst.flush()
+                    os.fsync(out)
                 if h.hexdigest() != sha:
-                    raise ValueError
+                    raise Changed
             except BaseException:
                 os.unlink(target, dir_fd=folder)  # only ever the file created above
                 raise
-            os.unlink(name, dir_fd=inbox)
+            try:
+                os.unlink(name, dir_fd=inbox)
+            except OSError as exc:  # the game is in the library all the same
+                log.warning("Could not remove %s from the inbox: %s", name, exc)
         finally:
             os.close(folder)
 
@@ -590,7 +683,7 @@ def register(
 
     @admin.post("/inbox/check")
     def check() -> dict[str, Any]:
-        box.process()
+        box.process(retry=True)
         return status()
 
     @admin.post("/inbox/upload", status_code=201)

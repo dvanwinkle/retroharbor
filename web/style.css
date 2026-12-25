@@ -793,6 +793,9 @@ dialog.drawer {
   flex-direction: column;
   align-items: flex-start;
 }
+.inbox li > span:not(.pill):not(.row) {
+  flex: none;
+}
 .wants li {
   flex-wrap: wrap;
 }
