@@ -386,7 +386,7 @@ def test_upgrade_keeps_collections_and_what_handhelds_hold(tmp_path):
             "insert into collections values(3,'Pocket'),(5,'Spare')",
             "insert into members values(3,'g1'),(5,'g2')",
             "insert into devices(id,name,state,collection,revision,applied) values"
-            "('d1','Purple','approved',3,4,4),('d2','Old','approved',null,1,1),"
+            "('d1','RG35XX','approved',3,4,4),('d2','Old','approved',null,1,1),"
             "('d3','Gone','revoked',3,1,1),('d4','New','pending',null,0,0)",
             "insert into desired values('d1','f1','gb/Star.gb','s',1,'g1'),('d2','f2','gb/Moon.gb','s',1,'g2')",
             "insert into wants(id,name,systems,folders,collection) values(7,'Fog','[]','[]',5)",
@@ -402,7 +402,7 @@ def test_upgrade_keeps_collections_and_what_handhelds_hold(tmp_path):
         ]
         assert rows(
             "select d.id,s.name,f.source from devices d join collections s on s.id=d.collection left join follows f on f.collection=s.id order by d.id"
-        ) == [("d1", "Purple", 3), ("d2", "Old", None)]
+        ) == [("d1", "RG35XX", 3), ("d2", "Old", None)]
         assert rows(
             "select game from members m join collections s on s.id=m.collection where device='d2'"
         ) == [("g2",)]

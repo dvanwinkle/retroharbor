@@ -51,7 +51,7 @@ def test_wanted_game_is_ticked_off_and_sent_once(gb, monkeypatch):
         with data(gb) as db:
             db.execute(
                 "insert into devices(id,name,token,state) "
-                "values('d','Purple','t','pending')"
+                "values('d','RG35XX','t','pending')"
             )
         assert c.post("/api/v1/devices/d/access/approve").is_success
         assert c.post("/api/v1/devices/d/assign", json={"collection": shelf}).is_success
@@ -62,7 +62,7 @@ def test_wanted_game_is_ticked_off_and_sent_once(gb, monkeypatch):
         assert c.post(arrival, json={"collection": 99}).status_code == 404
         assert c.post(arrival, json={"collection": shelf}).is_success
         listed = c.get("/api/v1/wants").json()
-        assert listed["collections"][0]["devices"] == ["Purple"]
+        assert listed["collections"][0]["devices"] == ["RG35XX"]
         assert states(c) == {"The Moon": "waiting"}
 
         (gb / "Moon, The (USA).gb").write_bytes(b"synthetic moon")
