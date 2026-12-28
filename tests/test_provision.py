@@ -42,6 +42,8 @@ class Handheld:
         }
         self.fail_at = None
         self.firewalled = False
+        self.silent_at, self.silent = None, False
+        self.slow_storage = 0
         self.commands, self.installs, self.paired = [], [], {}
         self.loop = asyncio.new_event_loop()
         self.port = 0
@@ -52,6 +54,7 @@ class Handheld:
     def serve(self, ready):
         asyncio.set_event_loop(self.loop)
         handheld = self
+        ssh_port = 0
 
         class Server(asyncssh.SSHServer):
             def begin_auth(self, username):
@@ -63,23 +66,53 @@ class Handheld:
             def validate_password(self, username, password):
                 return username == "root" and password == handheld.password
 
+        class Files(asyncssh.SFTPServer):
+            def write(self, file_obj, offset, data):
+                handheld.reach("sftp")
+                return super().write(file_obj, offset, data)
+
+        async def pump(reader, writer):
+            try:
+                while data := await reader.read(65536):
+                    if not handheld.silent:
+                        writer.write(data)
+            except ConnectionError:
+                pass
+            writer.close()
+
+        async def relay(reader, writer):
+            """Carry the connection, or swallow it without closing it."""
+            inner, outer = await asyncio.open_connection("127.0.0.1", ssh_port)
+            await asyncio.gather(pump(reader, outer), pump(inner, writer))
+
         async def start():
+            nonlocal ssh_port
             server = await asyncssh.create_server(
                 Server,
                 "127.0.0.1",
                 0,
                 server_host_keys=[asyncssh.generate_private_key("ssh-ed25519")],
-                sftp_factory=lambda chan: asyncssh.SFTPServer(
-                    chan, chroot=str(self.root)
-                ),
+                sftp_factory=lambda chan: Files(chan, chroot=str(self.root)),
                 process_factory=self.handle,
                 gss_host=None,  # Skip a slow local hostname lookup.
             )
-            self.port = server.get_port()
+            ssh_port = server.get_port()
+            front = await asyncio.start_server(relay, "127.0.0.1", 0)
+            self.port = front.sockets[0].getsockname()[1]
             ready.set()
 
         self.loop.run_until_complete(start())
         self.loop.run_forever()
+
+    def reach(self, point):
+        """Drop off the network at the chosen point of the setup."""
+        if self.silent_at and self.silent_at in point:
+            self.silent = True
+
+    async def reach_after_output(self, point):
+        if self.silent_at == point:
+            await asyncio.sleep(0.2)  # Let earlier output arrive first.
+            self.reach(point)
 
     def local(self, path):
         return self.root / path.lstrip("/")
@@ -87,6 +120,8 @@ class Handheld:
     async def handle(self, process):
         command = process.command
         self.commands.append(command)
+        if "install.sh http" not in command:
+            self.reach(command)
         status = 0
         if command == f"mkdir -p {REMOTE} && chmod 700 {REMOTE}":
             self.local(REMOTE).mkdir(parents=True, exist_ok=True)
@@ -128,6 +163,9 @@ class Handheld:
         self.installs.append({"server": server, "pin": pin, "name": name})
         paired = None if rest == ["fresh"] else self.paired.get(pin)
         for step in ("check", "install", "storage"):
+            if step == "storage":
+                await self.reach_after_output("installer output")
+                await asyncio.sleep(self.slow_storage)
             if self.fail_at == step:
                 process.stdout.write(
                     f"STEP {step} fail Could not mount the state image\n"
@@ -140,6 +178,7 @@ class Handheld:
         process.stdout.write(f"STEP pairing ok {detail}\nDEVICE {device}\n")
         process.stdout.write("STEP agent ok \n")
         self.installs[-1]["device"] = device
+        await self.reach_after_output("installer exit")
         return 0
 
     def close(self):
@@ -337,6 +376,64 @@ def test_reports_where_the_installer_stopped(setup):
         "detail": "Could not mount the state image",
     }
     assert not c.get("/api/v1/devices").json()
+
+
+@pytest.fixture
+def impatient(monkeypatch):
+    monkeypatch.setattr(provision, "KEEPALIVE_SECONDS", 0.2)
+
+
+@pytest.mark.parametrize(
+    ("point", "step"),
+    [
+        ("mkdir", "upload"),
+        ("sftp", "upload"),
+        ("sha256sum", "upload"),
+        ("-probe", "probe"),
+        ("curl", "probe"),
+        ("installer output", "storage"),
+        ("installer exit", "agent"),
+        ("rm -f", "agent"),
+    ],
+)
+def test_ends_when_the_handheld_goes_silent(setup, impatient, point, step):
+    c, handheld, _ = setup
+    handheld.silent_at = point
+    job = start(c, password=DEVICE_PASSWORD)
+    assert handheld.silent, "the connection went silent without closing"
+    assert job["state"] == "failed"
+    failed = [(s["name"], s["detail"]) for s in job["steps"] if s["state"] == "failed"]
+    assert failed == [(step, provision.LOST)]
+    handheld.silent_at, handheld.silent = None, False
+    assert start(c, password=DEVICE_PASSWORD)["state"] == "done", "can start again"
+
+
+def test_keeps_the_first_reason_when_cleanup_goes_silent(setup, impatient):
+    c, handheld, _ = setup
+    handheld.fail_at, handheld.silent_at = "storage", "rm -f"
+    job = start(c, password=DEVICE_PASSWORD)
+    failed = [(s["name"], s["detail"]) for s in job["steps"] if s["state"] == "failed"]
+    assert handheld.silent
+    assert failed == [("storage", "Could not mount the state image")]
+
+
+def test_waits_for_a_slow_handheld_that_still_answers(setup, impatient):
+    c, handheld, _ = setup
+    handheld.slow_storage = 2  # Well past the silence that ends a setup.
+    assert start(c, password=DEVICE_PASSWORD)["state"] == "done"
+
+
+def test_ends_a_setup_that_never_finishes(setup, impatient, monkeypatch):
+    c, handheld, _ = setup
+    monkeypatch.setattr(provision, "SETUP_SECONDS", 1.5)
+    handheld.slow_storage = 60
+    job = start(c, password=DEVICE_PASSWORD)
+    storage = next(s for s in job["steps"] if s["name"] == "storage")
+    assert (job["state"], storage["state"]) == ("failed", "failed")
+    assert storage["detail"] == provision.OVERDUE
+    handheld.slow_storage = 0
+    monkeypatch.setattr(provision, "SETUP_SECONDS", 60)
+    assert start(c, password=DEVICE_PASSWORD)["state"] == "done"
 
 
 def test_checks_inputs_and_prerequisites(setup, monkeypatch):

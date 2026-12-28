@@ -18,6 +18,7 @@ import secrets
 import shlex
 import socket
 import warnings
+from contextlib import suppress
 from pathlib import Path
 from threading import Lock, Thread
 from typing import Any
@@ -44,6 +45,18 @@ REMOTE = "/userdata/system/retroharbor"
 SSH_PORT = 22
 # KNULLI ships this published root password. It is tried first and never stored.
 DEFAULT_PASSWORD = "linux"
+# A handheld that leaves the network never closes the connection. It is given up
+# after this many unanswered checks, about a minute. SSH answers them on its own,
+# so a slow step that prints nothing is not cut off.
+KEEPALIVE_SECONDS = 15.0
+KEEPALIVE_MISSES = 3
+# Ends a setup that is stuck on a handheld that still answers.
+SETUP_SECONDS = 30 * 60.0
+LOST = (
+    "The connection to the handheld was lost. Make sure it is awake and on the "
+    "network, then set it up again."
+)
+OVERDUE = "The handheld took too long. Restart it, then set it up again."
 DEVICE_ID = re.compile(r"[0-9a-f]{32}")
 # Why the handheld's menu is not ready, keyed by the agent probe's Frontend.
 FRONTEND_PROBLEMS = {
@@ -129,6 +142,15 @@ class Job:
         self.fingerprint, self.port, self.origin = fingerprint, port, origin
         self.steps = [{"name": s, "state": "pending", "detail": ""} for s in STEPS]
         self.device = ""
+        self.overdue = False
+
+    def current(self) -> str:
+        """The step in progress. The installer only reports finished steps."""
+        for state in ("running", "pending"):
+            for entry in self.steps:
+                if entry["state"] == state:
+                    return entry["name"]
+        return STEPS[-1]
 
     def mark(self, step: str, state: str, detail: str = "") -> None:
         for entry in self.steps:
@@ -158,11 +180,10 @@ class Job:
             self.mark(failure.step, "failed", failure.reason)
             self.finish(failure.state)
         except Exception:
-            current = next(
-                (s["name"] for s in self.steps if s["state"] == "running"), "connect"
-            )
             self.mark(
-                current, "failed", "Unexpected error. Check the handheld and retry."
+                self.current(),
+                "failed",
+                "Unexpected error. Check the handheld and retry.",
             )
             self.finish("failed")
 
@@ -184,6 +205,8 @@ class Job:
                 config=[],
                 preferred_auth="password,keyboard-interactive",
                 connect_timeout=10,
+                keepalive_interval=KEEPALIVE_SECONDS,
+                keepalive_count_max=KEEPALIVE_MISSES,
             )
         except asyncssh.PermissionDenied:
             raise Failed(
@@ -199,11 +222,34 @@ class Job:
             fingerprint = host_key.get_fingerprint() if host_key else ""
             self.finish("running", host_key=fingerprint)
             self.mark("connect", "ok", fingerprint)
-            await self.install(conn)
+
+            def expire() -> None:
+                self.overdue = True
+                conn.abort()  # Ends every wait on this connection.
+
+            limit = asyncio.get_running_loop().call_later(SETUP_SECONDS, expire)
+            try:
+                await self.install(conn)
+            except TimeoutError:
+                raise Failed(self.current(), OVERDUE) from None
+            except (OSError, asyncssh.Error) as error:
+                if not conn.is_closed():
+                    raise
+                log.warning("SSH to %s was lost: %r", self.form.address, error)
+                reason = OVERDUE if self.overdue else LOST
+                raise Failed(self.current(), reason) from None
+            finally:
+                limit.cancel()
+
+    def check_connected(self, conn: Any) -> None:
+        """Tell a lost connection from a command that failed."""
+        if conn.is_closed():
+            raise asyncssh.ConnectionLost("Connection lost")
 
     async def command(self, conn: Any, step: str, line: str, stdin: str = "") -> str:
         result = await conn.run(line, input=stdin, check=False, timeout=600)
         if result.exit_status != 0:
+            self.check_connected(conn)
             raise Failed(step, "The handheld could not complete this step.")
         return str(result.stdout)
 
@@ -258,6 +304,7 @@ class Job:
             timeout=30,
         )
         if str(reply.stdout).strip() != "200":
+            self.check_connected(conn)
             raise Failed(
                 "probe",
                 f"The handheld cannot reach this server at {origin}. Make sure "
@@ -272,6 +319,7 @@ class Job:
             c.exec_driver_sql(
                 "insert into pairing values(?,unixepoch()+300)", (digest(code),)
             )
+        cleanup = f"rm -f {REMOTE}/install.sh"
         try:
             state = await self.run_installer(conn, origin, code)
             if state == "revoked":
@@ -279,8 +327,12 @@ class Job:
                 # which the administrator approves like any new device.
                 self.mark("pairing", "running", "Pairing again after a revoke")
                 state = await self.run_installer(conn, origin, code, fresh=True)
-        finally:
-            await self.command(conn, "agent", f"rm -f {REMOTE}/install.sh")
+        except Exception:
+            # Keep the first reason: this fails too on a lost connection.
+            with suppress(Exception):
+                await self.command(conn, "agent", cleanup)
+            raise
+        await self.command(conn, "agent", cleanup)
         if state is None or state == "revoked":
             raise Failed("pairing", "The handheld did not report a usable device.")
         self.finish("done", device=self.device)
@@ -312,6 +364,7 @@ class Job:
                     raise Failed(parts[1], detail or "The installer stopped.")
         await process.wait(check=False)
         if any(s["state"] != "ok" for s in self.steps):
+            self.check_connected(conn)
             raise Failed("agent", "The installer stopped without finishing.")
         with self.db.connect() as c:
             state: str | None = c.exec_driver_sql(
