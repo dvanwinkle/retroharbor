@@ -309,3 +309,15 @@ Enabling brings back the same account with its play rules, personal collections,
 Its handhelds stay revoked, because one may have been lost or passed on meanwhile. Pairing one again makes it a new handheld with an empty collection. While an account is disabled its requests are hidden, and linking a file to an approved title sends it nowhere. Afterwards pending requests wait for a decision again and approvals still count, but a handheld chosen with an approval is not used unless it is approved and still theirs, so an old approval puts nothing on a handheld by itself.
 
 Like disabling, this is only for the administrator's web sign-in and not for API tokens (decision 033), and it is audited.
+
+## 051 · Copy the database before an update changes it
+
+Older versions cannot use a database that a newer one has changed, so going back needs a copy from before. When migrations are pending, the server now makes one with SQLite's backup API, which includes the write-ahead log. It writes to an unfinished name, checks size, integrity and schema version, and only then gives the copy its real name. Not enough space or any failure stops the start before the database changes. The space needed is the database plus a tenth, or plus 64 MiB if that is more, because the update itself needs room too. New installs and starts without pending migrations copy nothing.
+
+Copies live in a private folder in the data directory. They protect against a bad update, not against losing the disk. The server keeps one copy for each of the last three versions it updated from, and removes others only after the new one is verified and only if the name matches its own exact pattern. One per version matters when an update keeps failing and the container restarts in a loop: each attempt replaces the one before, so the disk does not fill and copies from other versions stay. The cost is that updating again from the same version replaces that version's earlier copy.
+
+Migrations were meant to run in one transaction, but Python's SQLite driver opens one only at the first write to a row, so a failure could leave the first tables changed. The server now opens the transaction itself. A failed update therefore leaves the database as it was, and the old version still starts on it.
+
+The server does not answer while it copies. Docker alone and Compose only mark such a container unhealthy, but Swarm replaces it, which would start the copy again without end. The image's start period is therefore 10 minutes. A crash still ends the container at once; only a server that hangs during its start is noticed later.
+
+A version that finds a schema it does not know stops, says so and names the newest copy it can use. Going back stays a manual step, because it discards everything since the update. There are no downgrade migrations.

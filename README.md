@@ -17,7 +17,47 @@ Open [localhost on port 8000](http://localhost:8000) on the same machine. Create
 
 To start with your own files instead, skip the sample command and set **LIBRARY_PATH** to an existing absolute directory before starting Compose. Grant read and directory traversal access to UID 10001. The mount is read-only unless you turn on the inbox. Use only content you have permission to manage. The top folder names identify platforms. To customize names, set **PLATFORMS** to a JSON object such as `{"gb":"Game Boy","sfc":"Super Nintendo"}` before the first scan. Files directly under the root use Other.
 
-Stop with `docker compose -f deploy/compose.yaml down`. Keep the state volume. Back it up while stopped before upgrades. It holds the database, password hash, sessions, collections and audit history. Keep this volume on local storage. The game directory can be a mounted share.
+Stop with `docker compose -f deploy/compose.yaml down`. Keep the state volume. It holds the database, password hashes, sessions, save backups, collections, audit history and the server's identity key. The server copies its database before an update changes it, but that copy is on the same disk, so also back up the volume elsewhere while the server is stopped. Keep this volume on local storage. The game directory can be a mounted share.
+
+### Go back after an update
+
+Some updates change the database, and older versions cannot use it afterwards. Before such a change, the server puts a verified copy in `upgrade-backups` in the state volume, named after the database version it came from and the time in UTC, such as `app-022-20260301T183000Z.db`. It keeps one copy for each of the last three versions it updated from and removes its own older ones. To keep a copy for good, move it elsewhere. A copy holds everything the database does, including password hashes, sessions and saves, so keep it private. If there is not enough space, or the copy fails, the server stops without changing anything and `docker compose -f deploy/compose.yaml logs` says why ([decision 051](docs/DECISIONS.md)).
+
+Going back returns the database to that copy. Anything added since is not in it: collections, accounts, requests, handhelds and save backups. These steps set the newer database aside, so nothing is lost for good. They need free space for one more copy of the database.
+
+1. Stop the server. Never add `-v`, which deletes the state volume.
+
+   ```sh
+   docker compose -f deploy/compose.yaml down
+   ```
+
+2. List the copies and choose the one made when you updated.
+
+   ```sh
+   docker compose -f deploy/compose.yaml run --rm retroharbor ls -l /data/upgrade-backups
+   ```
+
+3. Put your copy's name in the first line and run both. All files starting with `app.db` move together, because a leftover one would damage the copy. The backup itself stays where it is.
+
+   ```sh
+   copy=app-022-20260301T183000Z.db
+   docker compose -f deploy/compose.yaml run --rm retroharbor sh -c 'cd /data && cp "upgrade-backups/$1" restored.db && mkdir -m 700 newer-database && mv app.db* newer-database/ && mv restored.db app.db && echo Done' sh "$copy"
+   ```
+
+   If it does not print Done, stop and read the message. If `newer-database` is still there from an earlier time, move or rename it first.
+
+4. Start the version you had before, with the same settings as always. From a checkout, use its tag or commit. If you run a published image, set its older tag instead.
+
+   ```sh
+   git checkout v0.1.0-alpha.19
+   docker compose -f deploy/compose.yaml up --build -d
+   ```
+
+5. Sign in and check your library. Then choose **Sync now** for each handheld under **Devices**. Pair handhelds again that you added after the update. A child's handheld refuses play rules older than the last it received and stops syncing with "stale policy". If that happens, save that player's play rules again until it syncs. Remove `newer-database` when you are sure you don't need it.
+
+If you start an older version without these steps, it stops and changes nothing. Versions with this feature say which copy to use. Earlier ones only say `Can't locate revision`.
+
+Copying a large database takes a while, and the server answers only once the update is done. The image allows 10 minutes before failed health checks count. Docker Compose never restarts a container for being unhealthy, but Docker Swarm replaces it, which would start the copy again. If yours needs longer, raise `start_period` under `healthcheck` in your stack. Kubernetes ignores the image's health check, so give the pod a startup probe that allows enough time.
 
 ## Scope and safety
 

@@ -12,7 +12,6 @@ from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from alembic import command
-from alembic.config import Config
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
@@ -42,6 +41,7 @@ from . import (
     shelves,
     signatures,
     tokens,
+    upgrade,
     wants,
 )
 from .accounts import Caller
@@ -118,12 +118,12 @@ def create() -> FastAPI:
         data.mkdir(mode=0o700, parents=True, exist_ok=True)
         with (data / "lock").open("w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            cfg = upgrade.prepare(data)
             with db.begin() as c:
                 c.exec_driver_sql("pragma journal_mode=wal")
-                cfg = Config()
-                cfg.set_main_option(
-                    "script_location", str(Path(__file__).parent / "migrations")
-                )
+                # Python only opens a transaction at the first write to a row, so
+                # without this a failed update could leave some tables changed.
+                c.exec_driver_sql("begin immediate")
                 cfg.attributes["connection"] = c
                 command.upgrade(cfg, "head")
                 recover(c)

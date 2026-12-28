@@ -24,5 +24,7 @@ COPY --from=agent /out device
 ENV DATA_DIR=/data LIBRARY_DIR=/library DEVICE_PORT=8443 DEVICE_FILES=/app/device PYTHONDONTWRITEBYTECODE=1
 USER 10001:10001
 EXPOSE 8000 8443
-HEALTHCHECK --interval=15s --timeout=4s --start-period=10s CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=3)"
+# An update copies the database before the server answers (decision 051). The first
+# success ends the start period, so a long one does not delay a healthy start.
+HEALTHCHECK --interval=15s --timeout=4s --start-period=10m CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=3)"
 CMD ["python","-m","uvicorn","server.main:app","--host","0.0.0.0","--no-access-log","--no-proxy-headers"]
