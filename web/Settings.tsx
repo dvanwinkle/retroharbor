@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Activity } from "./Activity";
 import { Igdb } from "./Igdb";
 import type { LibraryData } from "./Library";
 import { Tokens } from "./Tokens";
@@ -192,6 +193,7 @@ export function Settings({
           </table>
         )}
       </section>
+      <Activity api={api} />
     </>
   );
 }

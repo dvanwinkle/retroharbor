@@ -25,6 +25,7 @@ from starlette.concurrency import run_in_threadpool
 from . import (
     archive,
     assets,
+    audit,
     catalog,
     device_listener,
     devices,
@@ -349,7 +350,10 @@ def create() -> FastAPI:
         with guard, db.begin() as c:
             person, role = check(c, form)
             _, secret = tokens.issue(c, form.app, person is None, person, login=True)
-            c.exec_driver_sql("insert into audit(event) values('app login')")
+            c.exec_driver_sql(
+                "insert into audit(event) values(?)",
+                (f"app login {person or 'administrator'}",),
+            )
             name = c.exec_driver_sql(
                 "select name from people where id=? union all select name from admin where ? is null",
                 (person, person),
@@ -383,6 +387,8 @@ def create() -> FastAPI:
                 "insert into sessions(token,expires,person) values(?,unixepoch()+43200,?)",
                 (digest(token), person),
             )
+            if action == "login":
+                action = f"login {person or 'administrator'}"
             c.exec_driver_sql("insert into audit(event) values(?)", (action,))
             response.set_cookie(
                 "session",
@@ -429,7 +435,10 @@ def create() -> FastAPI:
                 else req.cookies.get("session", "")
             )
             tokens.end_sign_ins(c, who.person, keep)
-            c.exec_driver_sql("insert into audit(event) values('password changed')")
+            c.exec_driver_sql(
+                "insert into audit(event) values(?)",
+                (f"password changed {who.person or 'administrator'}",),
+            )
         return {"ok": True}
 
     @private.post("/scan", status_code=202)
@@ -465,6 +474,7 @@ def create() -> FastAPI:
 
     integrations.register(api, db, public)
     tokens.register(private, db)
+    audit.register(private, db)
     policy.register(private, api, db)
     family.register(private, api, db, member, hasher)
     devices.register(private, members, api, db, root, public, device_port is not None)

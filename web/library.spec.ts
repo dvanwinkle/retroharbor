@@ -1704,6 +1704,13 @@ test("an expired sign-in returns to the same page", async ({
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
   };
   await page.goto(base + "/#devices");
+  // A mistyped password is not a sign-in that ended.
+  await page.getByLabel("Username").fill("player");
+  await page.getByLabel("Password", { exact: true }).fill("not the password");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page.getByRole("alert")).toContainText("Check your username");
+  await page.waitForLoadState("networkidle");
+  await expect(page.getByText("Sign in to your library.")).toBeVisible();
   await signIn();
   const nav = page.getByRole("navigation", { name: "Sections" });
   await expect(nav).toBeVisible();
@@ -1884,8 +1891,8 @@ test("adults browse the library and add games from it", async ({ page }) => {
   };
   await page.goto(base + "/#family");
   await signIn("player", "synthetic test password");
-  await create("finch", "standard");
-  await create("tern", "child");
+  await create("sandpiper", "standard");
+  await create("turnstone", "child");
   await page.getByRole("link", { name: /^Collections/ }).click();
   await page.getByLabel("New collection for everyone").fill("Shared shelf");
   await page.getByRole("button", { name: "Create" }).click();
@@ -1909,7 +1916,7 @@ test("adults browse the library and add games from it", async ({ page }) => {
     sent.push(route.request().postDataJSON());
     return route.fulfill({ json: { id: 9001 } });
   });
-  await signIn("finch", "synthetic player password");
+  await signIn("sandpiper", "synthetic player password");
   const games = page.getByRole("list", { name: "Games", exact: true });
   await expect(games.getByRole("listitem")).not.toHaveCount(0);
   await expect(page.getByRole("link", { name: "Library" })).toHaveAttribute(
@@ -1955,9 +1962,9 @@ test("adults browse the library and add games from it", async ({ page }) => {
 
   await games.getByRole("checkbox", { name: "Select Seabird" }).click();
   await dock.getByRole("button", { name: "Add to collection" }).click();
-  await dialog.getByLabel("Collection name").fill("Finch picks");
+  await dialog.getByLabel("Collection name").fill("Sandpiper picks");
   await dialog.getByRole("button", { name: "Create collection" }).click();
-  await expect(page.getByText("Finch picks · collection")).toBeVisible();
+  await expect(page.getByText("Sandpiper picks · collection")).toBeVisible();
   await expect(page.getByRole("button", { name: "Rename" })).toBeVisible();
   await expect(games.getByRole("listitem")).toHaveCount(1);
   await page.getByLabel("Collection", { exact: true }).selectOption({
@@ -1967,15 +1974,68 @@ test("adults browse the library and add games from it", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Rename" })).toHaveCount(0);
   await page.getByRole("link", { name: /^Collections/ }).click();
   await expect(
-    page.getByRole("button", { name: "Open Finch picks" }),
+    page.getByRole("button", { name: "Open Sandpiper picks" }),
   ).toBeVisible();
   await page.getByText("Sign out").click();
 
   // Children keep the request page, whatever address they open.
   await page.goto(base + "/#library");
-  await signIn("tern", "synthetic player password");
+  await signIn("turnstone", "synthetic player password");
   await expect(
     page.getByRole("heading", { name: "Your games", exact: true }),
   ).toBeVisible();
   await expect(page.getByRole("link", { name: "Library" })).toHaveCount(0);
+});
+
+test("read recent activity in plain words", async ({ page }) => {
+  await page.goto(base + "/#settings");
+  await page.getByLabel("Username").fill("player");
+  await page
+    .getByLabel("Password", { exact: true })
+    .fill("synthetic test password");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  const activity = page.getByRole("region", { name: "Recent activity" });
+  await expect(
+    activity.getByText("The administrator signed in").first(),
+  ).toBeVisible();
+  // More than one page, whatever the earlier tests did.
+  await page.route("**/api/v1/audit*", (route) => {
+    const before = new URL(route.request().url()).searchParams.get("before");
+    const from = before ? Number(before) - 1 : 60;
+    const count = Math.min(50, from);
+    return route.fulfill({
+      json: {
+        entries: Array.from({ length: count }, (_, i) => ({
+          id: from - i,
+          at: 1798016279 - i * 3600,
+          text: `Synthetic entry ${from - i}`,
+        })),
+        more: from > 50,
+      },
+    });
+  });
+  await page.reload();
+  await expect(activity.getByRole("listitem")).toHaveCount(50);
+  for (const width of [1280, 375]) {
+    await page.setViewportSize({ width, height: 812 });
+    await activity.scrollIntoViewIfNeeded();
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    ).toBe(true);
+    expect(
+      (await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id),
+    ).toEqual([]);
+    await page
+      .getByRole("heading", { name: "Recent activity" })
+      .evaluate((h) => h.scrollIntoView());
+    await page.screenshot({ path: `test-results/activity-${width}.png` });
+  }
+  await activity.getByRole("button", { name: "Show older" }).click();
+  await expect(activity.getByRole("listitem")).toHaveCount(60);
+  await expect(activity.getByRole("listitem").last()).toContainText(
+    /^Synthetic entry 1(?!\d)/,
+  );
+  await expect(activity.getByRole("button")).toHaveCount(0);
 });

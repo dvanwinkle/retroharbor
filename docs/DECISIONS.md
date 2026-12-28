@@ -337,3 +337,11 @@ A handheld fills only empty fields (decisions 010 and 020) and never replaces a 
 Every response said `no-store`, so each visit loaded the app and every cover again. The app's built files are named after their content, so browsers may now keep them for a year. The page that names them is still never kept, so an update shows at once.
 
 Covers and screenshots are kept privately and checked before each use. The server decides about access before it compares the tag, so signing out or a new age rule hides a picture even when the browser has a copy. The saving is the download, not the request. The copy stays in the browser's own storage after signing out, where someone with access to that computer account could find it. That is accepted for box art and screenshots. Accounts, library data, saves and everything sent to handhelds stay `no-store`.
+
+## 054 · Show recent activity, keep it a year, and keep matches from tokens
+
+The audit log could not be read and only grew. The administrator can now read it in Settings, in plain words with current names. Entries store IDs, so something renamed shows its new name and something gone shows as a former one. An entry without wording shows as stored instead of being hidden. The steps of a handheld setup are left out unless one failed. Sign-ins and password changes now record whose they were. API tokens cannot read the log.
+
+Entries, integration events and players' notices are deleted once they are a year old, checked daily. The newest event and notice always stay: SQLite would give their numbers out again, and a service that asks for everything after a number would miss the next ones.
+
+Tokens can no longer change an IGDB match (decision 052), including those of apps the administrator signed in to. Another match can change a game's age rating, and a lost phone must not loosen what a child may play (decision 033). A token can still choose among the suggestions for a game that waits for review, as before decision 052.

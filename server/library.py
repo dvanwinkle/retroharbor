@@ -6,6 +6,7 @@ import os
 import re
 import stat
 import tempfile
+import time
 from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
@@ -14,7 +15,7 @@ from typing import IO, Any
 
 from sqlalchemy import Connection, Engine
 
-from . import assets, devices
+from . import assets, audit, devices
 from .discs import DESCRIPTORS, TRACKS, InvalidDisc, identities, references, track
 
 log = logging.getLogger(__name__)
@@ -388,15 +389,18 @@ def recover(c: Connection) -> None:
 
 
 def worker(db: Engine, root: Path, mapping: dict[str, str], stop: Event) -> None:
-    pause = 0.25
+    pause, due = 0.25, 0.0
     while not stop.wait(pause):
         pause = 0.25
         try:
             if claim(db):
                 run(db, root, mapping, stop)
+            if time.monotonic() >= due:
+                audit.trim(db)
+                due = time.monotonic() + 86400
         except Exception:
             # Such as a busy database or a full disk. The job stays for later.
-            log.exception("The library scan could not start or finish")
+            log.exception("The library scan or the daily clean-up could not finish")
             pause = RETRY
 
 
