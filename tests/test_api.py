@@ -409,6 +409,30 @@ def test_search_pages_with_accents(folder):
         assert len({g["id"] for p in pages for g in p["games"]}) == 45
 
 
+def test_accented_titles_sort_with_their_plain_letter(folder):
+    titles = ["apple", "Éclair", "eclipse", "Étoile", "Fog", "Øre", "Zebra"]
+    # Enough to fill a page, all between the accented ones and Z.
+    titles[5:5] = [f"Moon {i:02d}" for i in range(40)]
+    for i, title in enumerate(reversed(titles)):
+        (folder / f"{i}.gb").write_text(title)
+        (folder / f"{i}.gb.json").write_text(json.dumps({"title": title}))
+    with client() as c:
+        c.post("/api/v1/auth/setup", json=AUTH)
+        c.post("/api/v1/scan")
+        games = view(c)["games"]
+        assert [g["title"] for g in games] == titles
+        for sort in ("title", "platform"):
+            pages = [
+                c.get("/api/v1/library", params={"page": n, "sort": sort}).json()
+                for n in (0, 1)
+            ]
+            assert [g["title"] for p in pages for g in p["games"]] == titles
+        made = {"name": "All", "games": [g["id"] for g in games]}
+        shelf = c.post("/api/v1/collections", json=made).json()["id"]
+        contents = c.get(f"/api/v1/collections/{shelf}").json()["contents"]
+        assert [g["title"] for g in contents] == titles
+
+
 def test_device_lifecycle(folder, monkeypatch, signer):
     import secrets
 

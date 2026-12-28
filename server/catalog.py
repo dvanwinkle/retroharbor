@@ -206,7 +206,7 @@ def register(admin: APIRouter, router: APIRouter, db: Engine, public: str) -> No
             matched = c.exec_driver_sql(
                 VIEW + "select count(*)" + where, tuple(args)
             ).scalar_one()
-            order = "platform collate nocase," if sort == "platform" else ""
+            order = "fold(platform)," if sort == "platform" else ""
             sql = (
                 VIEW
                 + "select *,(select json_group_array(collection) from members where game=inventory.id) shelves,"
@@ -215,7 +215,7 @@ def register(admin: APIRouter, router: APIRouter, db: Engine, public: str) -> No
                 + where
                 + " order by "
                 + order
-                + "title collate nocase,id"
+                + "fold(title),title,id"
             )
             if page is not None:
                 sql += " limit 40 offset ?"

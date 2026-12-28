@@ -211,7 +211,7 @@ def register(members: APIRouter, db: Engine) -> None:
                     max(m.collection=?) own,json_group_array(m.collection) filter(where m.collection!=?) sources
                     from members m join tree on tree.id=m.collection join games g on g.id=m.game
                     left join media j on j.game=g.id and j.kind='json' left join platform_names p on p.source=g.platform
-                    group by g.id order by title collate nocase,g.id""",
+                    group by g.id order by fold(coalesce(json_extract(cast(j.body as text),'$.title'),g.title)),title,g.id""",
                     (key, key, key),
                 )
                 if g.id not in hidden
