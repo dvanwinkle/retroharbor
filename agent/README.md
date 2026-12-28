@@ -160,7 +160,7 @@ The command checks the assigned game against its managed inventory and file hash
 
 The same command then adds an assigned cover (a fully decoded PNG up to 2 MiB) to games whose record has no image. EmulationStation saves an upload as `images/<file name>-image.png` in the system folder and replaces any file already there, even art another game or a scraper uses. So the agent skips a game when any `<file name>-image` file exists in that folder, or when `images` is not a plain folder. Each cover is read back byte for byte before counting it. Covers on hardware have not been tested yet.
 
-The installed KNULLI service runs the same fill with `-fill-after-sync` after each applied revision. It first waits a few seconds, because EmulationStation rebuilds its game lists in the background after a reload. A failed fill is logged, never fails the sync, and is retried on up to four later polls.
+The installed KNULLI service runs the same fill with `-fill-after-sync` after each applied revision. It first waits a few seconds, because EmulationStation rebuilds its game lists in the background after a reload. A failed fill is logged, never fails the sync, and is retried on up to four later polls. The service fetches a game's details only when they are new, changed or missing from the menu, and a cover only when the game has no image and nothing is in its place. Once a day, while idle, it looks for missing details and covers without a sync, so they come back after EmulationStation's game list was reset.
 
 ### Compare assigned artwork with KNULLI
 
@@ -201,6 +201,14 @@ KNULLI and Batocera sync now require existing, non-linked platform directories. 
 If the ROM folder has no platform folders, none of the installed games can be found or the card cannot be read, the sync fails and nothing is removed. Check the mounted storage before retrying. A missing record beside existing game folders also stops the sync, see the recovery steps below.
 
 The estimate assumes one ROM filesystem and leaves 1 MiB free. Per-file capacity and hash checks still run. A later failure, such as a lost connection, can leave individual verified games installed without acknowledgment of the full revision.
+
+### What a sync reads again
+
+A sync reads a new game in full after the download and again before it is published, and a removed game in full before it is moved aside. Other installed games, and your own copies in the system folders, are not read again while their size and modification time are the same ([decision 048](../docs/DECISIONS.md)). A file that was not read for 30 days is read in full at a later sync, up to a twentieth of the remembered bytes or 64 MiB per sync, whichever is more, and at least one file. The inspection commands and `-fill-metadata` always check in full.
+
+This is kept in `verified.json` in the state directory. It is safe to delete while the agent is stopped: the next sync reads and fetches everything once. Older agents ignore it.
+
+A change that keeps both the size and the modification time is noticed only at such a full check. Times are compared to two seconds, because FAT keeps no more. FAT stores local time, so a new time zone or daylight saving can make every file look changed and be read once.
 
 ### Measure one KNULLI session offline
 

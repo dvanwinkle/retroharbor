@@ -135,16 +135,13 @@ func (a *agent) skipPresent(inv inventory) {
 			if err != nil || !d.Type().IsRegular() || len(sizes[info.Size()]) == 0 {
 				return nil
 			}
-			file, err := root.Open(name)
-			if err != nil {
-				return nil
+			full := path.Join(sys, name)
+			sum, known := a.cache.known(full, info)
+			if !known {
+				if sum, _, err = a.hash(root, name, full); err != nil {
+					return nil
+				}
 			}
-			defer file.Close()
-			h := sha256.New()
-			if _, err = io.Copy(h, file); err != nil {
-				return nil
-			}
-			sum := hex.EncodeToString(h.Sum(nil))
 			for _, key := range sizes[info.Size()] {
 				for _, f := range inv[key].Files {
 					if f.SHA == sum {
@@ -202,13 +199,43 @@ func directories(root *os.Root, dir string) error {
 
 // verified reports a read error apart from different contents, because a
 // failing card must not look like a changed game.
-func verified(file *os.File, want artifact) (bool, error) {
+func (a *agent) verified(file *os.File, want artifact) (bool, error) {
 	if _, err := file.Seek(0, 0); err != nil {
 		return false, err
 	}
+	sum, n, err := a.digest(file)
+	return n == want.Size && sum == want.SHA, err
+}
+
+func (a *agent) digest(file *os.File) (string, int64, error) {
 	h := sha256.New()
 	n, err := io.Copy(h, file)
-	return n == want.Size && hex.EncodeToString(h.Sum(nil)) == want.SHA, err
+	a.hashed += n
+	return hex.EncodeToString(h.Sum(nil)), n, err
+}
+
+// hash reads a whole file and remembers the result under its full path.
+func (a *agent) hash(root *os.Root, name, full string) (string, int64, error) {
+	file, err := root.Open(name)
+	if err != nil {
+		return "", 0, err
+	}
+	defer file.Close()
+	started := time.Now()
+	before, err := file.Stat()
+	if err != nil {
+		return "", 0, err
+	}
+	sum, n, err := a.digest(file)
+	if err != nil {
+		return "", 0, err
+	}
+	after, err := file.Stat()
+	if err != nil {
+		return "", 0, err
+	}
+	a.cache.remember(full, sum, before, after, started)
+	return sum, n, nil
 }
 func (a *agent) fetch(dest string, f artifact) error {
 	if err := directories(a.roms, path.Dir(dest)); err != nil {
@@ -253,7 +280,7 @@ func (a *agent) fetch(dest string, f artifact) error {
 			return err
 		}
 	}
-	if ok, err := verified(file, f); err != nil {
+	if ok, err := a.verified(file, f); err != nil {
 		return err
 	} else if !ok {
 		if err = file.Truncate(0); err != nil {
@@ -264,9 +291,16 @@ func (a *agent) fetch(dest string, f artifact) error {
 	return nil
 }
 
-// Verify the entire directory before moving it, including unknown entries.
-// Returns conflict for different contents and other errors for a failed read.
-func (a *agent) check(dir string, b bundle) error {
+// check reads the entire directory, including unknown entries, before it is
+// moved or reported on. Returns conflict for different contents and other
+// errors for a failed read.
+func (a *agent) check(dir string, b bundle) error { return a.compare(dir, b, false) }
+
+// unchanged is check for a game that stays where it is. Files that look as
+// they did when their contents last matched are not read again.
+func (a *agent) unchanged(dir string, b bundle) error { return a.compare(dir, b, true) }
+
+func (a *agent) compare(dir string, b bundle, trust bool) error {
 	info, err := a.roms.Lstat(dir)
 	if errors.Is(err, fs.ErrNotExist) || err == nil && !info.IsDir() {
 		return conflict
@@ -299,14 +333,23 @@ func (a *agent) check(dir string, b bundle) error {
 		if !ok || !d.Type().IsRegular() {
 			return conflict
 		}
-		stream, e := root.Open(name)
+		full := path.Join(dir, name)
+		if trust {
+			info, e := d.Info()
+			if e != nil {
+				return e
+			}
+			// A remembered mismatch may have been a bad read, so look again.
+			if sum, known := a.cache.known(full, info); known && sum == want.SHA && info.Size() == want.Size {
+				count++
+				return nil
+			}
+		}
+		sum, size, e := a.hash(root, name, full)
 		if e != nil {
 			return e
 		}
-		defer stream.Close()
-		if ok, e := verified(stream, want); e != nil {
-			return e
-		} else if !ok {
+		if size != want.Size || sum != want.SHA {
 			return conflict
 		}
 		count++
@@ -335,7 +378,7 @@ func (a *agent) install(db, key string, b bundle, managed inventory) error {
 		if !known {
 			return inTheWay
 		}
-		return onCard(a.check(b.Target, b))
+		return onCard(a.unchanged(b.Target, b))
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
@@ -364,7 +407,11 @@ func (a *agent) install(db, key string, b bundle, managed inventory) error {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	return a.move(b.Stage, b.Target)
+	if err := a.move(b.Stage, b.Target); err != nil {
+		return err
+	}
+	a.cache.published(b)
+	return nil
 }
 
 // apply installs and removes what it can and returns the games it left alone,
@@ -373,6 +420,9 @@ func (a *agent) apply(m manifest) (skips, error) {
 	if err := a.adapter.idle(); err != nil {
 		return nil, err
 	}
+	a.openCache()
+	defer a.closeCache()
+	a.cache.recheck(m.Revision, time.Now())
 	desired, err := a.bundles(m)
 	if err != nil {
 		return nil, err
@@ -434,6 +484,7 @@ func (a *agent) apply(m manifest) (skips, error) {
 			return nil, err
 		}
 	}
+	a.cache.prune(managed)
 	if err = a.adapter.idle(); err != nil {
 		return nil, err
 	}

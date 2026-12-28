@@ -31,8 +31,11 @@ type agent struct {
 	rate        int64
 	pause       bool
 	autoFill    bool
-	fillTries   int // remaining retries for details and covers after a sync
-	indexMisses int // polls in a row the game list could not be read after a sync
+	fillTries   int       // remaining retries for details and covers after a sync
+	nextRefill  time.Time // when to consider filling them without a sync
+	cache       *cache    // only during a sync or a fill that follows one
+	hashed      int64     // bytes read to check files
+	indexMisses int       // polls in a row the game list could not be read after a sync
 	*connection
 	state       string
 	roms        *os.Root
@@ -165,6 +168,9 @@ func (a *agent) tick() error {
 		return nil
 	}
 	if h.Revision == 0 || h.Revision == h.Applied {
+		if a.fillTries == 0 && a.refillDue(time.Now()) {
+			a.fillTries = fillRetries
+		}
 		if a.fillTries > 0 {
 			a.fill()
 		}
@@ -225,6 +231,8 @@ var settle = 5 * time.Second
 func (a *agent) fill() {
 	k := a.adapter.(knulli)
 	a.fillTries--
+	a.openCache()
+	defer a.closeCache()
 	n, err := a.fillMetadata(k)
 	if err != nil {
 		log.Print("Could not fill game details: ", err)
@@ -239,6 +247,7 @@ func (a *agent) fill() {
 	}
 	if err == nil && artErr == nil {
 		a.fillTries = 0
+		a.cache.Filled, a.cache.dirty = time.Now().Unix(), true
 	}
 }
 

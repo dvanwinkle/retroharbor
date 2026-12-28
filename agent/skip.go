@@ -232,7 +232,9 @@ func sameFiles(old, b bundle) bool {
 	return true
 }
 
-// archive hides a verified game that left the assignment.
+// archive hides a verified game that left the assignment. It reads the files
+// in full however familiar they look: nothing checks them again afterwards,
+// and a file changed on purpose must stay where the owner put it.
 func (a *agent) archive(b bundle) error {
 	if err := a.platformDirectory(b); err != nil {
 		return err

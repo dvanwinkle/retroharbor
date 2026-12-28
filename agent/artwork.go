@@ -24,7 +24,12 @@ type artworkReport struct{ Matching, Existing, Missing int }
 // Inspect only the frontend's primary image, without changing anything.
 func (a *agent) checkArtwork(k knulli) (artworkReport, error) {
 	var r artworkReport
-	_, err := a.visitSidecars(k, "png", artworkLimit, func(sys, file string, data []byte) (bool, error) {
+	_, err := a.visitSidecars(k, "png", artworkLimit, func(s sidecar) (bool, error) {
+		sys, file := s.sys, s.file
+		data, err := s.fetch()
+		if err != nil {
+			return false, err
+		}
 		if !validArtwork(data) {
 			return false, errArtwork
 		}
@@ -62,10 +67,8 @@ func (a *agent) checkArtwork(k knulli) (artworkReport, error) {
 // any file there, even one another game or the user's own scraper refers to.
 // Upload only when the game has no image and nothing sits at any such name.
 func (a *agent) fillArtwork(k knulli) (int, error) {
-	return a.visitSidecars(k, "png", artworkLimit, func(sys, file string, data []byte) (bool, error) {
-		if !validArtwork(data) {
-			return false, errArtwork
-		}
+	return a.visitSidecars(k, "png", artworkLimit, func(s sidecar) (bool, error) {
+		sys, file := s.sys, s.file
 		if err := k.idle(); err != nil {
 			return false, err
 		}
@@ -82,13 +85,31 @@ func (a *agent) fillArtwork(k knulli) (int, error) {
 		base := filepath.Base(file)
 		stem := strings.TrimSuffix(base, filepath.Ext(base))
 		dest := path.Join(dir, stem+"-image.png")
-		for _, ext := range []string{".png", ".jpg", ".jpeg", ".gif", ".svg"} {
-			if _, err := a.roms.Lstat(path.Join(dir, stem+"-image"+ext)); !errors.Is(err, fs.ErrNotExist) {
-				return false, nil
+		taken := func() bool {
+			for _, ext := range []string{".png", ".jpg", ".jpeg", ".gif", ".svg"} {
+				if _, err := a.roms.Lstat(path.Join(dir, stem+"-image"+ext)); !errors.Is(err, fs.ErrNotExist) {
+					return true
+				}
 			}
+			return false
+		}
+		if taken() {
+			return false, nil
+		}
+		// Only now is the cover known to be needed. The download takes time,
+		// so look again before the upload.
+		data, err := s.fetch()
+		if err != nil {
+			return false, err
+		}
+		if !validArtwork(data) {
+			return false, errArtwork
 		}
 		if err := k.idle(); err != nil {
 			return false, err
+		}
+		if taken() {
+			return false, nil
 		}
 		latest, err := k.readFields(route, sys, file, id)
 		if err != nil || !maps.Equal(before, latest) {
