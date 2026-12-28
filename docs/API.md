@@ -174,13 +174,13 @@ Everything from `description` to `rating` can be null. `cover` is 0 or 1; ask `/
   "platforms": { "Game Boy": 1 },
   "mappings": { "Game Boy": "Game Boy" },
   "collections": [{ "id": 1, "name": "Trip", "kind": "global", "games": [] }],
-  "job": { "id": 1, "state": "complete", "attempts": 1, "message": "1 files indexed", "started": 1798016279 },
+  "job": { "id": 1, "state": "complete", "attempts": 1, "message": "1 files indexed, 1 skipped", "started": 1798016279, "skipped": { "total": 1, "files": [{ "path": "psx/Set.m3u", "reason": "Disc 2.chd is missing or can't be used." }] } },
   "endpoint": "https://games.example.org",
   "firmware": []
 }
 ```
 
-`matched` counts games that fit the filters, so the last page is `ceil(matched / 40) - 1`. `total`, `missing`, `duplicates` and `platforms` ignore the filters. With `page` set, `games` inside `collections` is always empty: use `GET /collections`. `job` is null before the first scan, and its `state` is `queued`, `running`, `complete` or `failed`.
+`matched` counts games that fit the filters, so the last page is `ceil(matched / 40) - 1`. `total`, `missing`, `duplicates` and `platforms` ignore the filters. With `page` set, `games` inside `collections` is always empty: use `GET /collections`. `job` is null before the first scan, and its `state` is `queued`, `running`, `complete` or `failed`. A complete scan can have skipped files that need fixing: `skipped.total` counts them all, and `skipped.files` names the first 100 by path. Only the administrator gets names; for others `files` is empty. Bytes in a name that are not UTF-8 are written like `\xff`.
 
 ### Collections
 

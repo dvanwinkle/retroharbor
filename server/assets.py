@@ -1,5 +1,6 @@
 """Bounded optional local assets. No provider network requests."""
 
+import errno
 import hashlib
 import json
 import os
@@ -15,7 +16,19 @@ from sqlalchemy import Connection, Engine
 
 from .accounts import caller
 from .devices import authorize, open_regular
-from .discs import InvalidDisc
+
+# Errors that concern one file. Others mean that the storage itself is failing.
+# None is what open_regular raises for a link or anything else but a file.
+FILE_ERRORS = {None, errno.EACCES, errno.EPERM, errno.ELOOP, errno.EISDIR}
+
+
+class Unusable(ValueError):
+    """A file the owner has to fix, by its path in the library."""
+
+    def __init__(self, path: str, reason: str):
+        super().__init__(reason)
+        self.path = path
+        self.reason = reason
 
 
 class Metadata(BaseModel):
@@ -40,7 +53,7 @@ def valid_png(body: bytes) -> bool:
 
 
 class Provider(Protocol):
-    def load(self, path: Path) -> dict[str, bytes]: ...
+    def load(self, path: Path) -> dict[str, bytes | Unusable]: ...
 
 
 def read(root: Path, path: str, limit: int) -> bytes:
@@ -55,8 +68,8 @@ class Local:
     def __init__(self, root: Path):
         self.root = root
 
-    def load(self, path: Path) -> dict[str, bytes]:
-        result = {}
+    def load(self, path: Path) -> dict[str, bytes | Unusable]:
+        result: dict[str, bytes | Unusable] = {}
         for kind in ("json", "png"):
             filename = f"{path}.{kind}"
             try:
@@ -67,12 +80,22 @@ class Local:
                     if not valid_png(body):
                         raise ValueError
                 result[kind] = body
-            except FileNotFoundError:
-                continue
-            except (ValueError, OSError) as exc:
-                raise InvalidDisc(
-                    f"{filename}: check size, permissions and {kind} format."
-                ) from exc
+            except ValueError:
+                result[kind] = Unusable(
+                    filename,
+                    "Check that it is valid JSON with a title and known fields, up to 64 KiB."
+                    if kind == "json"
+                    else "Check that it is a PNG up to 2 MiB and 2048 pixels a side.",
+                )
+            except OSError as exc:
+                # A long game name can leave no room for the extra ending.
+                if exc.errno in (errno.ENOENT, errno.ENAMETOOLONG):
+                    continue
+                if exc.errno not in FILE_ERRORS:
+                    raise
+                result[kind] = Unusable(
+                    filename, "It can't be read. Check permissions."
+                )
         return result
 
 
@@ -85,21 +108,24 @@ def firmware(root: Path) -> list[tuple[str, str, str, str]]:
     """BIOS files under .retroharbor/bios, laid out like a handheld's BIOS
     folder. Each device decides what it may install; an optional checksum
     list adds the owner's own check."""
+    listing = ".retroharbor/checksums.json"
     try:
-        spec = json.loads(read(root, ".retroharbor/checksums.json", 65536))
+        spec = json.loads(read(root, listing, 65536))
     except FileNotFoundError:
         spec = {}
-    except (OSError, ValueError) as exc:
-        raise InvalidDisc("Check .retroharbor/checksums.json") from exc
+    except ValueError as exc:
+        raise Unusable(listing, "Check that it is valid JSON up to 64 KiB.") from exc
+    except OSError as exc:
+        if exc.errno not in FILE_ERRORS:
+            raise
+        raise Unusable(listing, "It can't be read. Check permissions.") from exc
     if not isinstance(spec, dict) or not all(
         BIOS_NAME.fullmatch(name)
         and isinstance(sha, str)
         and re.fullmatch("[0-9a-f]{64}", sha)
         for name, sha in spec.items()
     ):
-        raise InvalidDisc(
-            "Check firmware paths and SHA-256 values in .retroharbor/checksums.json"
-        )
+        raise Unusable(listing, "Check its firmware paths and SHA-256 values.")
     folder = root / ".retroharbor" / "bios"
     names = set(spec)
     for parent, dirs, files in os.walk(folder):
@@ -109,7 +135,7 @@ def firmware(root: Path) -> list[tuple[str, str, str, str]]:
             if BIOS_NAME.fullmatch(name):
                 names.add(name)
         if len(names) > BIOS_FILES:
-            raise InvalidDisc(f"Keep .retroharbor/bios under {BIOS_FILES} files.")
+            raise Unusable(".retroharbor/bios", f"Keep it under {BIOS_FILES} files.")
     rows = []
     for name in sorted(names):
         try:

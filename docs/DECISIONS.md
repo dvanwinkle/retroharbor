@@ -233,3 +233,11 @@ Each player still has one request per game, and its status changes in place. Ask
 A decision names the status it was based on, and is refused if that has changed. Two decisions at once therefore cannot silently overwrite each other. Without that field only a pending request can be decided, as before, so older apps cannot undo a decision by accident. Every decision is audited, with the one it replaced.
 
 Taking back an approval syncs the child's handhelds, which remove the game like any other that left the collection (decision 036). Until a handheld syncs, its copy stays playable, and the screen says so. The game stays in the collection, so approving it again sends it again. Handhelds of standard users never depended on approval and do not change. A title that nobody is approved for any more leaves the list of those waiting for a file.
+
+## 043 · Skip bad files instead of failing the scan
+
+A scan used to stop at the first file it could not use, so one bad name or playlist among thousands hid every new game. It now skips that file, finishes and lists what it skipped with a reason. The list is stored with the scan, limited to 100 files with the full count, and names are shown only to the administrator because play rules can hide games from others.
+
+A skipped file must not cost anything the library already has. Its previous entry is kept, including the stored identity and every part of a disc set, so handhelds are not told to remove or change files because a playlist or track is broken. The set stays listed even if a track is really gone, until its playlist or sheet is fixed or removed. When a playlist is new, the discs it seems to name are held back rather than added as separate games, because fixing it later would leave those behind as missing. Paths in a broken playlist may be wrong, so files beside it also match by name alone. A new playlist that cannot be read at all gives no names, so its discs are added as games.
+
+Only problems that belong to one file are skipped: its name, permissions, format, or a change during the scan. Input and output errors, unreadable folders, a scan that can read none of the files, and an empty scan after a populated one still fail and change nothing, because they look the same as a lost mount. A single file on a damaged disk therefore still fails the scan, which then names it.

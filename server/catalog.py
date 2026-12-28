@@ -45,6 +45,15 @@ def describe(row: Any, shelves: set[int]) -> dict[str, Any]:
     )
 
 
+def scan_job(row: Any, admin: bool) -> dict[str, Any]:
+    """Only the administrator sees file names, which can include games that a
+    user's play rules hide."""
+    skipped = json.loads(row.skipped or '{"total":0,"files":[]}')
+    if not admin:
+        skipped["files"] = []
+    return dict(row._mapping, skipped=skipped)
+
+
 def register(admin: APIRouter, router: APIRouter, db: Engine, public: str) -> None:
     def hidden(c: Connection, req: Request) -> str:
         return json.dumps(blocked(c, caller(req).person))
@@ -182,7 +191,7 @@ def register(admin: APIRouter, router: APIRouter, db: Engine, public: str) -> No
                 mappings=mappings,
                 platforms=platforms,
                 collections=groups,
-                job=dict(job._mapping) if job else None,
+                job=scan_job(job, who.admin) if job else None,
                 endpoint=public,
                 firmware=[
                     dict(r._mapping)

@@ -36,6 +36,10 @@ def view(c):
     raise AssertionError("scan timed out")
 
 
+def reasons(data):
+    return {f["path"]: f["reason"] for f in data["job"]["skipped"]["files"]}
+
+
 def test_access(folder):
     with client() as c:
         assert c.get("/api/v1/library").status_code == 401
@@ -116,7 +120,7 @@ def test_library(folder):
         assert rom.read_bytes() == b"synthetic"
     with sqlite3.connect(folder.parents[1] / "data/app.db") as db:
         assert db.execute("select version_num from alembic_version").fetchone() == (
-            "024",
+            "025",
         )
         db.execute("insert into jobs(state,attempts) values('running',1)")
     with client() as c:
@@ -172,7 +176,8 @@ def test_disc_sets(folder):
         (folder / "Track one.bin").unlink()
         c.post("/api/v1/scan")
         data = view(c)
-        assert data["games"] == games and data["job"]["state"] == "failed"
+        assert data["games"] == games and data["job"]["state"] == "complete"
+        assert list(reasons(data)) == ["gb/Disc 1.cue", "gb/Voyage.m3u"]
         (folder / "Track one.bin").write_bytes(b"new")
         c.post("/api/v1/scan")
         assert sorted(g["copies"] for g in view(c)["games"]) == [0, 1]
@@ -323,10 +328,10 @@ def test_paging_and_mapping(folder):
         (folder / "Set.m3u").write_text("Lost.chd")
         c.post("/api/v1/scan")
         result = view(c)
-        assert (
-            "Set.m3u" in result["job"]["message"]
-            and "Lost.chd" in result["job"]["message"]
-        )
+        assert result["job"]["message"] == "45 files indexed, 1 skipped"
+        assert reasons(result) == {
+            "gb/Set.m3u": "Lost.chd is missing or can't be used."
+        }
         assert result["total"] == 45
 
 
@@ -555,10 +560,13 @@ def test_sidecars_and_firmware(folder):
         assert result["games"][0]["genre"] == "Puzzle"
         assert result["games"][0]["shelves"] == []
         sidecar.write_text("invalid")
+        (bios.parents[1] / "checksums.json").write_text("invalid")
         c.post("/api/v1/scan")
-        failed = view(c)
-        assert failed["job"]["state"] == "failed"
-        assert failed["games"] == result["games"]
+        kept = view(c)
+        assert kept["job"]["state"] == "complete"
+        assert list(reasons(kept)) == [".retroharbor/checksums.json", "gb/File.gb.json"]
+        assert kept["games"] == result["games"]
+        assert kept["firmware"] == result["firmware"]
 
 
 def test_family_boundaries(folder):
