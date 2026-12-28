@@ -97,16 +97,30 @@ pace = Pace()
 
 
 def http(
-    url: str, body: bytes | None = None, headers: dict[str, str] | None = None
+    url: str,
+    body: bytes | None = None,
+    headers: dict[str, str] | None = None,
+    limit: float | None = None,
 ) -> bytes:
+    """With a limit in seconds, it asks once and gives up on an answer that is
+    still trickling in by then."""
     request = urllib.request.Request(url, data=body, headers=headers or {})
-    for attempt in range(3):
+    tries = 1 if limit else 3
+    for attempt in range(tries):
+        end = time.monotonic() + limit if limit else None
         try:
-            with urllib.request.urlopen(request, timeout=20) as response:
-                return bytes(response.read(4 << 20))
+            with urllib.request.urlopen(request, timeout=limit or 20) as response:
+                if end is None:
+                    return bytes(response.read(4 << 20))
+                answer = b""
+                while len(answer) < 4 << 20 and (part := response.read1(1 << 16)):
+                    answer += part
+                    if time.monotonic() > end:
+                        raise TimeoutError
+                return answer
         except urllib.error.HTTPError as exc:
             if exc.code == 429:
-                if attempt < 2:
+                if attempt < tries - 1:
                     time.sleep(1 + attempt)
                 continue
             # Signing in answers 400 to an unknown client. Elsewhere that is

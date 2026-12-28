@@ -73,7 +73,7 @@ Any signed-in user can call these. They return only what that user may see.
 | `GET /wants` | The want list in `items`. Each `state` is `waiting`, `arrived` or `sent`. |
 | `GET /find?q=&system=&sort=&original=false&page=0` | IGDB games for the library's systems, marked `owned` and `wanted`. `sort` is `name`, `popular` or `newest`. `original=true` keeps only games from a system's own time. |
 | `GET /find/systems` | Values for `system` |
-| `GET /find/cover/{cover}` | The cover named by a found or wanted game |
+| `GET /find/cover/{cover}` | The cover named by a found or wanted game. 404 means there is none. After 502 or 503, show a placeholder and try again later. |
 | `GET /devices` | The user’s handhelds (all of them for the administrator), whether they are online, and their last sync |
 
 ### Administrator only
@@ -295,7 +295,7 @@ The list is shared by the household. Wanting a game looks for it in the owner's 
 }
 ```
 
-There is no total: load the next page while `more` is true. `owned` names the systems it is already in the library for. A text search ignores `sort`. Wait about 350 ms after typing before searching, because the server makes at most four IGDB requests a second for everyone. Without IGDB credentials this returns 409, and 502 when IGDB fails.
+There is no total: load the next page while `more` is true. `owned` names the systems it is already in the library for. A text search ignores `sort`. Wait about 350 ms after typing before searching, because the server makes at most four IGDB requests a second for everyone. Without IGDB credentials this returns 409, 502 when IGDB fails, and 503 with `Retry-After` when too many requests are already waiting for it.
 
 `GET /find/systems` returns `{"configured": true, "systems": [{"folder": "gb", "name": "Game Boy", "until": 2003}]}`. Use `folder` as `system` in `/find` and `POST /wants`.
 

@@ -3,10 +3,11 @@ and marks the ones already in the library; it never offers game files."""
 
 import json
 import re
-from collections import OrderedDict
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from threading import Lock
+from threading import BoundedSemaphore, Lock
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
@@ -15,11 +16,11 @@ from sqlalchemy import Engine
 
 from . import igdb, shelves, wants
 from .accounts import adult
-from .assets import valid_png
+from .covers import Covers
 from .inbox import Inbox, folders
 
 PAGE = 40
-COVERS = 400  # kept in memory, so paging back does not fetch them again
+ROOM = 8  # requests that may wait for IGDB, out of the 40 the server can run
 FIELDS = (
     "fields name,summary,first_release_date,genres.name,cover.image_id,platforms,"
     "involved_companies.developer,involved_companies.company.name; "
@@ -86,13 +87,27 @@ class Finder:
     def __init__(self, db: Engine, root: Path) -> None:
         self.db, self.root = db, root
         self.lock = Lock()  # one browse request at a time
+        self.room = BoundedSemaphore(ROOM)
         self.client: igdb.Client | None = None
         self.seen: tuple[str, ...] = ()
         self.systems: dict[str, tuple[int, str]] = {}
-        self.covers: OrderedDict[str, bytes] = OrderedDict()
+
+    @contextmanager
+    def turn(self) -> Iterator[None]:
+        """Wait for the lock. Each request that waits holds a worker thread, so
+        only a few may, or a slow IGDB would hold up the whole server."""
+        if not self.room.acquire(blocking=False):
+            raise HTTPException(
+                503, "IGDB is slow to answer. Try again later.", {"Retry-After": "10"}
+            )
+        try:
+            with self.lock:
+                yield
+        finally:
+            self.room.release()
 
     def query(self, endpoint: str, body: str) -> list[dict[str, Any]]:
-        """Call with the lock held."""
+        """Call within a turn."""
         with self.db.connect() as c:
             found = igdb.credentials(c)
         if not found:
@@ -107,7 +122,7 @@ class Finder:
     def platforms(self) -> dict[str, tuple[int, str]]:
         """Library folders IGDB knows, with its platform ID and name."""
         names = tuple(folders(self.root))
-        with self.lock:
+        with self.turn():
             if not names:
                 return {}
             if names != self.seen:
@@ -193,7 +208,7 @@ class Want(BaseModel):
 
 
 def register(members: APIRouter, db: Engine, root: Path, box: Inbox) -> None:
-    finder = Finder(db, root)
+    finder, covers = Finder(db, root), Covers()
 
     # IGDB is not filtered by age, so children cannot browse it.
     @members.get("/find/systems")
@@ -240,7 +255,7 @@ def register(members: APIRouter, db: Engine, root: Path, box: Inbox) -> None:
         else:
             where = f"platforms = ({','.join(map(str, sorted(labels)))}){rest}"
         body = f"{start}{FIELDS}where {where}; {order}"
-        with finder.lock:
+        with finder.turn():
             rows = finder.query(
                 "games", f"{body}limit {PAGE + 1}; offset {page * PAGE};"
             )
@@ -276,7 +291,7 @@ def register(members: APIRouter, db: Engine, root: Path, box: Inbox) -> None:
         if form.system and form.system not in platforms:
             raise HTTPException(404, "IGDB does not list that system.")
         labels = dict([platforms[form.system]] if form.system else platforms.values())
-        with finder.lock:
+        with finder.turn():
             rows = finder.query("games", f"{FIELDS}where id = {form.id};")
         if not rows:
             raise HTTPException(404, "IGDB no longer has that game.")
@@ -305,21 +320,9 @@ def register(members: APIRouter, db: Engine, root: Path, box: Inbox) -> None:
         return {"id": form.id}
 
     @members.get("/find/cover/{image}")
-    def cover(req: Request, image: str) -> Response:
+    async def cover(req: Request, image: str) -> Response:
         """Covers come through the server, so browsers never contact IGDB."""
         adult(req)
         if not re.fullmatch(r"[A-Za-z0-9_]{1,40}", image):
             raise HTTPException(404, "Unknown cover")
-        body = finder.covers.get(image)
-        if body is None:
-            try:
-                body = igdb.http(igdb.COVER.format(image))
-            except igdb.Failed as exc:
-                raise HTTPException(502, str(exc)) from None
-            if not valid_png(body):
-                raise HTTPException(404, "Unknown cover")
-            with finder.lock:
-                finder.covers[image] = body
-                while len(finder.covers) > COVERS:
-                    finder.covers.popitem(last=False)
-        return Response(body, media_type="image/png")
+        return Response(await covers.get(image, req.receive), media_type="image/png")

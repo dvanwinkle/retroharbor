@@ -291,3 +291,11 @@ A size and time cannot prove what is in a file. So they only decide that a game 
 For details, the agent remembers which fields a file offers, not that they were filled, and asks the menu whether any is missing. For covers the menu's own answer is enough. Something the menu refused, or lost when its list was rebuilt, is therefore fetched again without a separate record of failures. Because a reset does not come with a sync, the service also looks once a day while idle.
 
 All of this is one file in private state, apart from the inventory, so an older agent ignores it. If it is missing or damaged, or cannot be written, the sync does the full work instead of failing.
+
+## 049 · Bound what waits for IGDB
+
+Find games fetches covers and searches through the server (decision 031). Each request held one of the server's 40 worker threads until IGDB answered, so one page of 40 slow covers stopped everything else that needs a thread. Covers now have four threads of their own, and requests that wait for one hold no thread. The image server gets about five seconds for a cover, asked once. A browser waits up to 15 seconds, including the queue, and then draws its usual placeholder. Requests for the same cover share one fetch. A queued cover is dropped when the last browser that wanted it leaves, and a fetch under way is finished and kept. The queue holds 120 covers, and more are refused with 503.
+
+Failures are never stored. The web app tries a missing cover again after 10 and then 40 seconds while it is on screen. It cannot see why an image failed, so this includes covers IGDB does not have.
+
+Searches had the same problem, because they wait for each other. At most eight requests may now wait for an IGDB search, and further ones get 503 at once. They keep their longer time limit and retries, because there is no page to show without the answer.

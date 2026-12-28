@@ -1,7 +1,13 @@
+import asyncio
 import json
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from threading import Event, Semaphore
 
-from server import igdb
+import pytest
+from fastapi import HTTPException
+
+from server import covers, find, igdb
 from tests.test_api import AUTH, client, folder, view  # noqa: F401
 from tests.test_igdb import COVER
 
@@ -29,7 +35,7 @@ ROWS = [
 def fake(monkeypatch, rows=ROWS):
     asked = []
 
-    def http(url, body=None, headers=None):
+    def http(url, body=None, headers=None, limit=None):
         if url.startswith(igdb.TOKEN_URL):
             asked.append("token")
             return b'{"access_token":"token","expires_in":3600}'
@@ -112,7 +118,7 @@ def test_shows_only_original_releases(folder, monkeypatch):  # noqa: F811
     slugs = {"megadrive": "genesis-slash-megadrive"}
     answer = igdb.http
 
-    def http(url, body=None, headers=None):
+    def http(url, body=None, headers=None, limit=None):
         if url.endswith("/platforms"):
             return json.dumps(
                 [
@@ -192,3 +198,196 @@ def test_reports_more_pages_and_igdb_failures(folder, monkeypatch):  # noqa: F81
             502,
             "Could not reach IGDB.",
         )
+
+
+def test_slow_covers_leave_other_requests_alone(folder, monkeypatch):  # noqa: F811
+    fake(monkeypatch)
+    answer, started, release = igdb.http, Semaphore(0), Event()
+    limits = []
+
+    def http(url, body=None, headers=None, limit=None):
+        if url.startswith("https://images.igdb.com/"):
+            limits.append(limit)
+            started.release()
+            assert release.wait(20)
+        return answer(url, body, headers)
+
+    monkeypatch.setattr(igdb, "http", http)
+    with client() as c, ThreadPoolExecutor(40) as browsers:
+        assert c.get("/api/v1/find/cover/co1").status_code == 401
+        c.post("/api/v1/auth/setup", json=AUTH)
+        waiting = [
+            browsers.submit(c.get, f"/api/v1/find/cover/co{n}") for n in range(40)
+        ]
+        try:
+            for _ in range(covers.SLOTS):
+                assert started.acquire(timeout=10)
+            assert c.get("/health").json() == {"ok": True}
+            assert c.get("/api/v1/library").status_code == 200
+            # Both answered while every slot was still taken.
+            assert not release.is_set() and not any(w.done() for w in waiting)
+            assert limits == [covers.LIMIT] * covers.SLOTS
+        finally:
+            release.set()
+        assert {w.result().status_code for w in waiting} == {200}
+        assert len(limits) == 40
+
+
+def test_slow_searches_leave_other_requests_alone(folder, monkeypatch):  # noqa: F811
+    fake(monkeypatch)
+    answer, release = igdb.http, Event()
+
+    def http(url, body=None, headers=None, limit=None):
+        if url.endswith("/games"):
+            assert release.wait(20)
+        return answer(url, body, headers)
+
+    monkeypatch.setattr(igdb, "http", http)
+    with client() as c, ThreadPoolExecutor(40) as browsers:
+        c.post("/api/v1/auth/setup", json=AUTH)
+        c.post("/api/v1/igdb/credentials", json=KEYS)
+        assert c.get("/api/v1/find/systems").json()["configured"]
+        searches = [browsers.submit(c.get, "/api/v1/find?q=moon") for _ in range(40)]
+        try:
+            refused = as_completed(searches, timeout=10)
+            for _ in range(40 - find.ROOM):
+                reply = next(refused).result()
+                assert reply.status_code == 503 and reply.headers["retry-after"]
+            assert c.get("/api/v1/library").status_code == 200
+            assert not release.is_set()
+        finally:
+            release.set()
+        assert [s.result().status_code for s in searches].count(200) == find.ROOM
+        assert c.get("/api/v1/find?q=moon").status_code == 200
+
+
+class Browser:
+    """One that stays until it is told to leave."""
+
+    def __init__(self):
+        self.left = asyncio.Event()
+
+    async def receive(self):
+        await self.left.wait()
+        return {"type": "http.disconnect"}
+
+
+class Images:
+    """An image server that answers when told to."""
+
+    def __init__(self, monkeypatch):
+        self.asked, self.release, self.fault = [], Event(), None
+        monkeypatch.setattr(igdb, "http", self.http)
+
+    def http(self, url, limit):
+        self.asked.append(url.rpartition("/")[2].removesuffix(".png"))
+        assert self.release.wait(20)
+        if self.fault:
+            raise self.fault
+        return COVER
+
+    async def until(self, count):
+        async with asyncio.timeout(10):
+            while len(self.asked) < count:
+                await asyncio.sleep(0.001)
+
+
+def test_covers_are_shared_and_dropped_with_their_last_browser(monkeypatch):
+    monkeypatch.setattr(covers, "SLOTS", 1)
+    monkeypatch.setattr(covers, "QUEUE", 3)
+    images = Images(monkeypatch)
+
+    async def scene():
+        store = covers.Covers()
+
+        def ask(image):
+            browser = Browser()
+            return browser, asyncio.create_task(store.get(image, browser.receive))
+
+        first, again = ask("a"), ask("a")
+        await images.until(1)
+        (leaver, dropped), (one, _), (_, kept) = ask("b"), ask("c"), ask("c")
+        await asyncio.sleep(0)
+        with pytest.raises(HTTPException) as full:
+            await store.get("d", Browser().receive)
+        assert full.value.status_code == 503
+        # The last browser to leave takes a queued cover with it, and only then.
+        leaver.left.set()
+        one.left.set()
+        with pytest.raises(HTTPException):
+            await dropped
+        assert set(store.fetches) == {"a", "c"}
+        # One under way is finished and kept, even with nobody waiting.
+        for browser, task in (first, again):
+            browser.left.set()
+            with pytest.raises(HTTPException):
+                await task
+        images.release.set()
+        assert await kept == COVER
+        assert images.asked == ["a", "c"]
+        assert await store.get("a", Browser().receive) == COVER
+        assert images.asked == ["a", "c"] and not store.fetches
+
+    asyncio.run(scene())
+
+
+@pytest.mark.parametrize(
+    ("fault", "status"),
+    [(igdb.Failed("Could not reach IGDB."), 502), (igdb.Missing("404"), 404)],
+)
+def test_a_failed_cover_is_fetched_again_later(monkeypatch, fault, status):
+    images = Images(monkeypatch)
+    images.fault = fault
+
+    async def scene():
+        store = covers.Covers()
+        with monkeypatch.context() as short:
+            short.setattr(covers, "WAIT", 0.01)
+            with pytest.raises(HTTPException) as slow:
+                await store.get("a", Browser().receive)
+        assert slow.value.status_code == 503
+        images.release.set()
+        with pytest.raises(HTTPException) as failed:
+            await store.get("a", Browser().receive)
+        assert failed.value.status_code == status
+        images.fault = None
+        assert await store.get("a", Browser().receive) == COVER
+
+    asyncio.run(scene())
+
+
+def test_a_limited_request_asks_once_and_stops_a_trickle(monkeypatch):
+    now, sizes = [0.0], []
+
+    class Trickle:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def read1(self, size):
+            now[0] += 2
+            sizes.append(size)
+            return b"x" if len(sizes) < 100 else b""
+
+    def opened(request, timeout):
+        assert timeout == 5
+        return Trickle()
+
+    monkeypatch.setattr(igdb.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(igdb.urllib.request, "urlopen", opened)
+    with pytest.raises(igdb.Failed):
+        igdb.http(igdb.COVER.format("a"), limit=5)
+    assert len(sizes) == 3
+
+    asked = []
+
+    def crowded(request, timeout):
+        asked.append(request.full_url)
+        raise igdb.urllib.error.HTTPError(request.full_url, 429, "Busy", {}, None)
+
+    monkeypatch.setattr(igdb.urllib.request, "urlopen", crowded)
+    with pytest.raises(igdb.Refused):
+        igdb.http(igdb.COVER.format("a"), limit=5)
+    assert len(asked) == 1
