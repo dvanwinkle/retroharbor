@@ -78,12 +78,14 @@ const statuses = [
 
 type Props = {
   api: Api;
+  /** Scanning, file status, removal, matching and player rules. */
+  admin: boolean;
   data: LibraryData;
   filters: Filters;
   set: (patch: Partial<Filters>) => void;
   refresh: () => void;
   family?: FamilyData;
-  onFamilyChange: () => void;
+  onFamilyChange?: () => void;
 };
 
 function pageList(current: number, count: number) {
@@ -102,6 +104,7 @@ type Removed = {
 
 export function Library({
   api,
+  admin,
   data,
   filters,
   set,
@@ -133,6 +136,9 @@ export function Library({
     (unsupported?.extensions ?? []).reduce((sum, e) => sum + e.count, 0);
   const systems = [...new Set(Object.values(data.mappings))].sort();
   const shelf = data.collections.find((c) => c.id === filters.shelf);
+  // Only the administrator changes the collections for everyone.
+  const editable = data.collections.filter((c) => admin || c.kind !== "global");
+  const mine = !!shelf && editable.includes(shelf);
   const visible = data.games;
   const pages = Math.ceil(data.matched / PAGE);
   const waiting = family?.waiting ?? [];
@@ -235,22 +241,26 @@ export function Library({
             · {plural(data.collections.length, "collection")}
           </p>
         </div>
-        <div className="scan">
-          <button
-            disabled={busy || scanning}
-            onClick={() =>
-              void run(async () => {
-                await api("scan", {});
-                refresh();
-              })
-            }
-          >
-            {scanning ? "Scanning…" : job ? "Rescan library" : "Scan library"}
-          </button>
-          <div role="status">{job?.message}</div>
-        </div>
+        {admin && (
+          <div className="scan">
+            <button
+              disabled={busy || scanning}
+              onClick={() =>
+                void run(async () => {
+                  await api("scan", {});
+                  refresh();
+                })
+              }
+            >
+              {scanning ? "Scanning…" : job ? "Rescan library" : "Scan library"}
+            </button>
+            <div role="status">{job?.message}</div>
+          </div>
+        )}
       </section>
-      {scanning && <progress className="progress" aria-label="Scan progress" />}
+      {admin && scanning && (
+        <progress className="progress" aria-label="Scan progress" />
+      )}
       {alert}
       {skipped &&
         unsupported &&
@@ -298,7 +308,12 @@ export function Library({
             )}
           </details>
         )}
-      {!data.total ? (
+      {!data.total && !admin ? (
+        <section className="empty">
+          <h2>No games yet</h2>
+          <p>Games show up here once the administrator has added them.</p>
+        </section>
+      ) : !data.total ? (
         <section className="empty">
           <h2>Bring your games aboard</h2>
           <p>
@@ -356,24 +371,26 @@ export function Library({
               <option value="platform">Platform</option>
             </select>
           </section>
-          <div className="chips" role="group" aria-label="File status">
-            {statuses.map(([value, label]) => (
-              <button
-                key={value}
-                className="chip"
-                aria-pressed={filters.health === value}
-                onClick={() => set({ health: value })}
-              >
-                {label}
-                {value === "missing" && (
-                  <span className="count">{data.missing}</span>
-                )}
-                {value === "copies" && (
-                  <span className="count">{data.duplicates}</span>
-                )}
-              </button>
-            ))}
-          </div>
+          {admin && (
+            <div className="chips" role="group" aria-label="File status">
+              {statuses.map(([value, label]) => (
+                <button
+                  key={value}
+                  className="chip"
+                  aria-pressed={filters.health === value}
+                  onClick={() => set({ health: value })}
+                >
+                  {label}
+                  {value === "missing" && (
+                    <span className="count">{data.missing}</span>
+                  )}
+                  {value === "copies" && (
+                    <span className="count">{data.duplicates}</span>
+                  )}
+                </button>
+              ))}
+            </div>
+          )}
           {active.length > 0 && (
             <div className="chips active" aria-label="Active filters">
               {active.map(([key, label]) => (
@@ -431,12 +448,14 @@ export function Library({
               {shelf.kind === "device" ? (
                 <a href="#collections">Change what it follows</a>
               ) : (
-                <button
-                  className="quiet small"
-                  onClick={() => setDialog("rename")}
-                >
-                  Rename
-                </button>
+                mine && (
+                  <button
+                    className="quiet small"
+                    onClick={() => setDialog("rename")}
+                  >
+                    Rename
+                  </button>
+                )
               )}
             </div>
           )}
@@ -497,7 +516,7 @@ export function Library({
                         )}
                         {!g.copies ? (
                           <span className="tag missing">Missing</span>
-                        ) : g.copies > 1 ? (
+                        ) : admin && g.copies > 1 ? (
                           <span className="tag copies">{g.copies} copies</span>
                         ) : null}
                       </span>
@@ -574,7 +593,7 @@ export function Library({
       >
         <b role="status">{selected.length} selected</b>
         <button onClick={() => setDialog("collect")}>Add to collection</button>
-        {shelf && (
+        {shelf && mine && (
           <button
             className="quiet"
             disabled={busy}
@@ -583,9 +602,11 @@ export function Library({
             Remove from {shelf.name}
           </button>
         )}
-        <button className="quiet" onClick={() => setDialog("rules")}>
-          Player rules
-        </button>
+        {admin && (
+          <button className="quiet" onClick={() => setDialog("rules")}>
+            Player rules
+          </button>
+        )}
         {waiting.length > 0 && selected.length === 1 && (
           <button className="quiet" onClick={() => setDialog("link")}>
             Link to request
@@ -600,6 +621,7 @@ export function Library({
         <Detail
           game={detail}
           art={art(detail.id)}
+          admin={admin}
           onMatch={() => setMatching(detail)}
           collections={data.collections}
           selected={selected.includes(detail.id)}
@@ -652,7 +674,7 @@ export function Library({
             </label>
             <button disabled={busy}>Create collection</button>
           </form>
-          {data.collections.length > 0 && (
+          {editable.length > 0 && (
             <form
               className="stack"
               onSubmit={(e) => {
@@ -674,9 +696,10 @@ export function Library({
                   <option value="" disabled>
                     Choose collection
                   </option>
-                  {data.collections.map((c) => (
+                  {editable.map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.name}
+                      {c.kind === "device" && " · handheld"}
                     </option>
                   ))}
                 </select>
@@ -752,7 +775,7 @@ export function Library({
                 setLink(linked(requests));
                 select([]);
                 setDialog(undefined);
-                onFamilyChange();
+                onFamilyChange?.();
               });
             }}
           >
@@ -780,6 +803,7 @@ export function Library({
 function Detail({
   game,
   art,
+  admin,
   onMatch,
   collections,
   selected,
@@ -789,6 +813,7 @@ function Detail({
 }: {
   game: Game;
   art: string;
+  admin: boolean;
   onMatch: () => void;
   collections: Shelf[];
   selected: boolean;
@@ -858,10 +883,12 @@ function Detail({
         <button className={selected ? "quiet" : ""} onClick={onToggle}>
           {selected ? "Deselect" : "Select"}
         </button>
-        <button className="quiet" onClick={onMatch}>
-          Change IGDB match
-        </button>
-        {!game.copies && (
+        {admin && (
+          <button className="quiet" onClick={onMatch}>
+            Change IGDB match
+          </button>
+        )}
+        {admin && !game.copies && (
           <button className="danger" onClick={onRemove}>
             Remove from library
           </button>

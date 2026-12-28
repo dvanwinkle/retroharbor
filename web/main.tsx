@@ -81,13 +81,15 @@ const views = [
 ] as const;
 type View = (typeof views)[number][0];
 const userViews = [
+  ["library", "Library"],
   ["games", "My games"],
   ["find", "Find games"],
   ["wants", "Want list"],
   ["collections", "Collections"],
 ] as const;
-// Finding and wanting games is for adults: IGDB is not filtered by age.
-const childViews = [userViews[0], userViews[3]] as const;
+// Children ask for the games shared with them. Finding and wanting games is
+// for adults: IGDB is not filtered by age.
+const childViews = [userViews[1], userViews[4]] as const;
 
 /** The section named in the address, or the first one. */
 function useView<K extends string>(views: readonly (readonly [K, string])[]) {
@@ -288,19 +290,18 @@ function SignIn({
   );
 }
 
-function Admin() {
-  const [view, heading] = useView<View>(views);
+/** The library page's games and filters, loaded while the page is `shown`. */
+function useLibrary(shown: boolean) {
   const [filters, setFilters] = useState<Filters>(noFilters);
   const [data, setData] = useState<LibraryData>();
-  const [libraryError, setLibraryError] = useState("");
+  const [error, setError] = useState("");
   const [revision, invalidate] = useState(0);
-  const family = usePoll<FamilyData>(api, "family", 15000);
-  const devices = usePoll<Device[]>(api, "devices", 15000);
   const refresh = () => invalidate((n) => n + 1);
   const scanning =
     data?.job?.state === "queued" || data?.job?.state === "running";
 
   useEffect(() => {
+    if (!shown) return;
     let active = true;
     const { query, platform, shelf, health, sort, page } = filters;
     const params = new URLSearchParams({
@@ -317,23 +318,41 @@ function Admin() {
           .then((next) => {
             if (!active) return;
             setData(next);
-            setLibraryError("");
+            setError("");
             if (!next.games.length && page > 0)
               setFilters((f) => ({ ...f, page: 0 }));
           })
-          .catch((e) => active && setLibraryError(e.message)),
+          .catch((e) => active && setError(e.message)),
       100,
     );
     return () => {
       active = false;
       clearTimeout(timer);
     };
-  }, [filters, revision]);
+  }, [filters, revision, shown]);
   useEffect(() => {
-    if (!scanning) return;
+    if (!scanning || !shown) return;
     const t = setTimeout(refresh, 650);
     return () => clearTimeout(t);
-  }, [data]);
+  }, [data, shown]);
+  const set = (patch: Partial<Filters>) =>
+    setFilters((f) => ({ ...f, page: 0, ...patch }));
+  const alert = error && (
+    <p role="alert" className="alert">
+      {error}
+      <button className="quiet" onClick={refresh}>
+        Retry
+      </button>
+    </p>
+  );
+  return { data, filters, set, refresh, alert };
+}
+
+function Admin() {
+  const [view, heading] = useView<View>(views);
+  const { data, filters, set, refresh, alert } = useLibrary(true);
+  const family = usePoll<FamilyData>(api, "family", 15000);
+  const devices = usePoll<Device[]>(api, "devices", 15000);
 
   const badges: Partial<Record<View, number>> = {
     requests:
@@ -341,8 +360,6 @@ function Admin() {
         0) + (family.data?.waiting.length ?? 0),
     devices: devices.data?.filter((d) => d.state === "pending").length ?? 0,
   };
-  const set = (patch: Partial<Filters>) =>
-    setFilters((f) => ({ ...f, page: 0, ...patch }));
   const collections = data?.collections ?? [];
   const people = family.data?.people ?? [];
   const reloadFamily = () => void family.load();
@@ -351,19 +368,13 @@ function Admin() {
     <>
       <Tabs views={views} view={view} badges={badges} />
       <main ref={heading} className="content" tabIndex={-1}>
-        {libraryError && (
-          <p role="alert" className="alert">
-            {libraryError}
-            <button className="quiet" onClick={refresh}>
-              Retry
-            </button>
-          </p>
-        )}
+        {alert}
         {!data ? (
           <Skeleton count={6} />
         ) : view === "library" ? (
           <Library
             api={api}
+            admin
             data={data}
             filters={filters}
             set={set}
@@ -418,11 +429,28 @@ function Admin() {
 function User({ child }: { child: boolean }) {
   const views = child ? childViews : userViews;
   const [view, heading] = useView<(typeof userViews)[number][0]>(views);
+  const library = useLibrary(view === "library");
   return (
     <>
       <Tabs views={views} view={view} />
       <main ref={heading} className="content" tabIndex={-1}>
-        {view === "find" ? (
+        {view === "library" ? (
+          <>
+            {library.alert}
+            {library.data ? (
+              <Library
+                api={api}
+                admin={false}
+                data={library.data}
+                filters={library.filters}
+                set={library.set}
+                refresh={library.refresh}
+              />
+            ) : (
+              <Skeleton count={6} />
+            )}
+          </>
+        ) : view === "find" ? (
           <Find api={api} />
         ) : view === "wants" ? (
           <Wants api={api} />

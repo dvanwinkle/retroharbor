@@ -787,11 +787,7 @@ test("users keep their own collections and follow shared ones", async ({
     await page.getByLabel("Password", { exact: true }).fill(password);
     await page.getByText("Sign in", { exact: true }).click();
   };
-  // Exact, because the sign-in page says "All your games."
-  const yourGames = page.getByRole("heading", {
-    name: "Your games",
-    exact: true,
-  });
+  const library = page.getByRole("heading", { name: "Game library" });
   const add = async (game: string) => {
     await page.getByLabel("Add a game").fill(game);
     await page.getByRole("button", { name: "Add " + game }).click();
@@ -846,7 +842,7 @@ test("users keep their own collections and follow shared ones", async ({
   await page.getByText("Sign out").click();
 
   await signIn("robin", "synthetic adult password");
-  await expect(yourGames).toBeVisible();
+  await expect(library).toBeVisible();
   await check();
   await page.getByRole("link", { name: /^Collections/ }).click();
   await page.getByRole("button", { name: "Open Harbor picks" }).click();
@@ -888,7 +884,7 @@ test("users keep their own collections and follow shared ones", async ({
   await page.getByRole("button", { name: "Close" }).click();
   await page.getByText("Sign out").click();
   await signIn("robin", "another synthetic password");
-  await expect(yourGames).toBeVisible();
+  await expect(library).toBeVisible();
 });
 
 test("play hours are entered in local time", async ({ browser }) => {
@@ -1848,4 +1844,138 @@ test("extra time and unsaved play rules do not undo each other", async ({
   await expect(daily).toHaveValue("45");
   await expect(heron.getByLabel("Weekly limit")).toHaveValue("300");
   await expect(extra).toBeVisible();
+});
+
+test("adults browse the library and add games from it", async ({ page }) => {
+  const signIn = async (name: string, password: string) => {
+    await page.getByLabel("Username", { exact: true }).fill(name);
+    await page.getByLabel("Password", { exact: true }).fill(password);
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  };
+  const create = async (name: string, type: string) => {
+    await page.getByLabel("Player username").fill(name);
+    await page.getByLabel("Player password").fill("synthetic player password");
+    await page.getByLabel("Account type").selectOption(type);
+    await page.getByText("Create player").click();
+    await expect(page.getByRole("heading", { name })).toBeVisible();
+  };
+  const look = async (name: string) => {
+    for (const width of [1280, 375, 320]) {
+      await page.setViewportSize({ width, height: 812 });
+      expect(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth <= innerWidth,
+        ),
+      ).toBe(true);
+      // Labels must fit their own tab, not run into the next one.
+      expect(
+        await page
+          .locator(".tabs > a")
+          .evaluateAll((tabs) =>
+            tabs.every((t) => t.scrollWidth <= t.clientWidth),
+          ),
+      ).toBe(true);
+      expect(
+        (await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id),
+      ).toEqual([]);
+      await page.screenshot({ path: `test-results/${name}-${width}.png` });
+    }
+    await page.setViewportSize({ width: 1280, height: 812 });
+  };
+  await page.goto(base + "/#family");
+  await signIn("player", "synthetic test password");
+  await create("finch", "standard");
+  await create("tern", "child");
+  await page.getByRole("link", { name: /^Collections/ }).click();
+  await page.getByLabel("New collection for everyone").fill("Shared shelf");
+  await page.getByRole("button", { name: "Create" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Close" }).click();
+  await page.getByText("Sign out").click();
+
+  // The handheld is synthetic; the server's own tests cover adding to one.
+  const sent: unknown[] = [];
+  await page.route("**/api/v1/library?*", async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.collections.push({
+      id: 9001,
+      name: "Pocket one",
+      kind: "device",
+      games: [],
+    });
+    await route.fulfill({ response, json });
+  });
+  await page.route("**/api/v1/collections/9001", (route) => {
+    sent.push(route.request().postDataJSON());
+    return route.fulfill({ json: { id: 9001 } });
+  });
+  await signIn("finch", "synthetic player password");
+  const games = page.getByRole("list", { name: "Games", exact: true });
+  await expect(games.getByRole("listitem")).not.toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Library" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  // None of the administrator's tools.
+  await expect(page.getByRole("button", { name: /can library/ })).toHaveCount(
+    0,
+  );
+  await expect(page.getByRole("group", { name: "File status" })).toHaveCount(0);
+  await look("adult-library");
+  await page.getByLabel("Search games").fill("seabird");
+  await expect(games.getByRole("listitem")).toHaveCount(1);
+  await games.getByRole("button", { name: /Seabird/ }).click();
+  const detail = page.getByRole("dialog", { name: "Seabird" });
+  await expect(detail.getByText("Platform")).toBeVisible();
+  await expect(
+    detail.getByRole("button", { name: /IGDB|Remove from library/ }),
+  ).toHaveCount(0);
+  await look("adult-detail");
+  await detail.getByRole("button", { name: "Select" }).click();
+  await detail.getByRole("button", { name: "Close" }).click();
+  const dock = page.getByRole("region", { name: "Selected games" });
+  await expect(dock.getByRole("button")).toHaveText([
+    "Add to collection",
+    "Clear",
+  ]);
+  await dock.getByRole("button", { name: "Add to collection" }).click();
+  const dialog = page.getByRole("dialog", { name: "Add to collection" });
+  // Only what this person may change is offered.
+  await expect(dialog.getByRole("option")).toHaveText([
+    "Choose collection",
+    "Pocket one · handheld",
+  ]);
+  await look("adult-collect");
+  await dialog
+    .getByLabel("Existing collection")
+    .selectOption("Pocket one · handheld");
+  await dialog.getByRole("button", { name: "Add games" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(sent).toEqual([{ add: [expect.any(String)] }]);
+
+  await games.getByRole("checkbox", { name: "Select Seabird" }).click();
+  await dock.getByRole("button", { name: "Add to collection" }).click();
+  await dialog.getByLabel("Collection name").fill("Finch picks");
+  await dialog.getByRole("button", { name: "Create collection" }).click();
+  await expect(page.getByText("Finch picks · collection")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Rename" })).toBeVisible();
+  await expect(games.getByRole("listitem")).toHaveCount(1);
+  await page.getByLabel("Collection", { exact: true }).selectOption({
+    label: "Shared shelf",
+  });
+  await expect(page.getByText("Shared shelf · collection")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Rename" })).toHaveCount(0);
+  await page.getByRole("link", { name: /^Collections/ }).click();
+  await expect(
+    page.getByRole("button", { name: "Open Finch picks" }),
+  ).toBeVisible();
+  await page.getByText("Sign out").click();
+
+  // Children keep the request page, whatever address they open.
+  await page.goto(base + "/#library");
+  await signIn("tern", "synthetic player password");
+  await expect(
+    page.getByRole("heading", { name: "Your games", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByRole("link", { name: "Library" })).toHaveCount(0);
 });
