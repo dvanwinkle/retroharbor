@@ -28,6 +28,7 @@ type Entry = {
   from: number[];
   state?: string;
   request?: string | null;
+  reason?: string;
 };
 type Detail = Collection & { contents: Entry[] };
 
@@ -38,6 +39,7 @@ const states: Record<string, [string, string]> = {
   missing: ["File missing", "bad"],
   blocked: ["Blocked by play rules", "bad"],
   approval: ["Needs approval", "warn"],
+  skipped: ["Skipped", "bad"],
 };
 
 export function Collections({ api, admin }: { api: Api; admin: boolean }) {
@@ -249,6 +251,7 @@ function Editor({
                   {g.platform}
                   {!g.own && " · from " + from.join(", ")}
                 </small>
+                {g.reason && <small>{g.reason}</small>}
               </span>
               {text && <Pill tone={tone}>{text}</Pill>}
               {g.state === "approval" && (admin || g.request !== "pending") && (

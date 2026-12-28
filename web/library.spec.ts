@@ -1080,3 +1080,102 @@ test("see which files a scan skipped", async ({ page }) => {
     await page.screenshot({ path: `test-results/skipped-${width}.png` });
   }
 });
+
+test("see which games a handheld skipped and why", async ({ page }) => {
+  // Server tests cover real reports. Here one is simulated for the screens.
+  const reason = "The handheld has no folder for this system.";
+  const game = (title: string, state: string, more = {}) => ({
+    id: title,
+    title,
+    platform: "Game Boy",
+    own: true,
+    from: [],
+    state,
+    ...more,
+  });
+  const shelf = {
+    id: 90,
+    name: "Pocket",
+    kind: "device",
+    person: null,
+    device: "pocket",
+    editable: true,
+    games: [],
+    follows: [],
+    total: 3,
+  };
+  const device = {
+    id: "pocket",
+    person: null,
+    name: "Pocket",
+    state: "approved",
+    version: "1",
+    seen: 1798016279,
+    free: 1000,
+    online: 1,
+    revision: 3,
+    applied: 3,
+    report: "applied",
+    report_detail: "",
+    skipped: 2,
+    kept: 1,
+  };
+  await page.route("**/api/v1/collections", (route) =>
+    route.fulfill({ json: [shelf] }),
+  );
+  await page.route("**/api/v1/collections/90", (route) =>
+    route.fulfill({
+      json: {
+        ...shelf,
+        contents: [
+          game("Seabird", "installed"),
+          game("Sky Port", "skipped", { reason }),
+          game("Star Quest", "skipped", {
+            reason:
+              "It was deleted on the handheld. To install it again, remove it here, let the handheld sync, then add it back.",
+          }),
+        ],
+      },
+    }),
+  );
+  await page.route("**/api/v1/devices", (route) =>
+    route.fulfill({ json: [device] }),
+  );
+  const check = async (name: string) => {
+    for (const width of [1280, 375]) {
+      await page.setViewportSize({ width, height: 812 });
+      expect(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth <= innerWidth,
+        ),
+      ).toBe(true);
+      expect(
+        (await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id),
+      ).toEqual([]);
+      await page.screenshot({ path: `test-results/${name}-${width}.png` });
+    }
+  };
+  await page.goto(base);
+  await page.getByLabel("Username").fill("player");
+  await page.getByLabel("Password").fill("synthetic test password");
+  await page.getByText("Sign in", { exact: true }).click();
+  await page.getByRole("link", { name: /^Collections/ }).click();
+  await page.getByRole("button", { name: "Open Pocket" }).click();
+  const games = page.getByRole("list", { name: "Games in this collection" });
+  const skipped = games.getByRole("listitem").filter({ hasText: "Sky Port" });
+  await expect(skipped).toContainText("Skipped");
+  await expect(skipped).toContainText(reason);
+  await expect(
+    games.getByRole("listitem").filter({ hasText: "Seabird" }),
+  ).toContainText("On the handheld");
+  await check("skipped-games");
+  await page.getByRole("button", { name: "Close" }).click();
+  await page.setViewportSize({ width: 1280, height: 812 });
+  await page.getByRole("link", { name: /^Devices/ }).click();
+  const card = page.getByRole("article", { name: "Pocket" });
+  await expect(card).toContainText("2 games skipped");
+  await expect(card).toContainText("1 removed game stayed on the handheld");
+  await expect(card).not.toContainText("Up to date");
+  await card.scrollIntoViewIfNeeded();
+  await check("skipped-device");
+});

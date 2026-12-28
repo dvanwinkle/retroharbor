@@ -5,6 +5,7 @@ import {
   Skeleton,
   ago,
   bytes,
+  plural,
   useAction,
   useConfirm,
   usePoll,
@@ -25,6 +26,8 @@ export type Device = {
   applied: number;
   report: string;
   report_detail: string;
+  skipped: number;
+  kept: number;
   collection?: number | null;
 };
 type Props = {
@@ -38,9 +41,27 @@ function Sync({ d }: { d: Device }) {
   if (!d.revision) return <p className="note">No games chosen yet.</p>;
   if (d.applied === d.revision)
     return (
-      <p>
-        <Pill tone="good">Up to date</Pill> Revision {d.revision} applied
-      </p>
+      <>
+        <p>
+          {d.skipped ? (
+            <Pill tone="warn">{plural(d.skipped, "game")} skipped</Pill>
+          ) : (
+            <Pill tone="good">Up to date</Pill>
+          )}{" "}
+          Revision {d.revision} applied
+        </p>
+        {d.skipped > 0 && (
+          <p className="note">
+            Its collection says why. Once that is fixed, choose Sync now.
+          </p>
+        )}
+        {d.kept > 0 && (
+          <p className="note">
+            {plural(d.kept, "removed game")} stayed on the handheld, because the
+            files were changed or the system’s folder is missing.
+          </p>
+        )}
+      </>
     );
   const steps = ["Queued", "Downloading", "Applied"];
   const at = d.report === "downloading" ? 1 : 0;
