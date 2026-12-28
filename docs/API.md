@@ -110,7 +110,7 @@ Any signed-in user can call these. They return only what that user may see.
 | `POST /inbox/upload?name=Game.gb` | the file's bytes | Uploads one game to the inbox, up to 4 GB. A name already in the inbox is a 409, and so is storage that can’t add a file safely. |
 | `POST /inbox/check` | none | Checks the inbox now, including files that couldn’t be read or filed before |
 | `POST /inbox/{id}` | `{"action": "add", "system": "gb"}` or `{"action": "remove"}` | Files a waiting game, or permanently deletes the inbox file |
-| `POST /requests/{person}/{offer}/{action}` | none | `approved` or `declined` |
+| `POST /requests/{person}/{offer}/{action}` | `{"was": "pending"}`, optional | Decides a request, or changes a decision. `action` is `approved` or `declined`. |
 | `POST /fulfillment/{offer}` | `{"game": "<id>"}` | Links a library game to an approved request |
 | `POST /share` | `{"people": [1], "collection": 1}` or a `title` | Shares games with players |
 | `POST /policies/{person}/extend` | none | Adds 15 minutes of play time |
@@ -239,7 +239,7 @@ Everything from `description` to `rating` can be null. `cover` is 0 or 1; ask `/
 | `blocked` | The owner's play rules do not allow it |
 | `approval` | A child's game that needs approval |
 
-A game that cannot be sent never holds up the others. A child adding a game to their handheld asks for it, and it is sent once approved under Requests. For a game that is only followed, add it to ask. The administrator adding it approves it.
+A game that cannot be sent never holds up the others. A child adding a game to their handheld asks for it, and it is sent once approved under Requests. For a game that is only followed, add it to ask. The administrator adding it approves it. A game in the `approval` state also has `request`: the status of the child's request for it, or null if they have not asked. After `declined`, adding the game again asks again.
 
 ### Want list
 
@@ -384,7 +384,7 @@ Hide uploads when `writable` is false. Send the raw file as the body, not a mult
 }
 ```
 
-`role` is `child` or `standard`. `name` in a request is the player's name, and `status` is `pending`, `approved`, `declined` or `cancelled`. Decide one with its `person` and `offer`, while `status` is `pending`; a second decision is a 409. `games` and `unrated` count the library and its games without an age rating. A null `game` means the library has no file for it yet, and `waiting` lists approved titles that need one.
+`role` is `child` or `standard`. `name` in a request is the player's name, and `status` is `pending`, `approved`, `declined` or `cancelled`. The latest activity comes first. Decide one with its `person` and `offer`. Send the `status` you showed as `was`, for example `{"was": "approved"}` to take back an approval; without it, only a `pending` request can be decided. If the status is no longer that one, because someone else decided or the player asked again or cancelled, nothing changes and the answer is a 409: load the list again. Taking back an approval syncs a child's handhelds without the game. A player asking again after a no makes the same request `pending` again. `games` and `unrated` count the library and its games without an age rating. A null `game` means the library has no file for it yet, and `waiting` lists approved titles that need one.
 
 `GET /policies`:
 

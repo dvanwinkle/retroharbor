@@ -187,6 +187,7 @@ def register(members: APIRouter, db: Engine) -> None:
             row = find(c, who, key)
             hidden = set(policy.blocked(c, who.person))
             states = devices.states(c, row.device) if row.device else {}
+            asked = family.asked(c, row.person) if row.device else {}
             result = describe(c, who, [row])[0]
             result["contents"] = [
                 {
@@ -197,6 +198,11 @@ def register(members: APIRouter, db: Engine) -> None:
                     "own": bool(g.own),
                     "from": json.loads(g.sources),
                     **({"state": states.get(g.id, "")} if row.device else {}),
+                    **(
+                        {"request": asked.get(g.id)}
+                        if states.get(g.id) == "approval"
+                        else {}
+                    ),
                 }
                 for g in c.exec_driver_sql(
                     TREE

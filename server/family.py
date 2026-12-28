@@ -34,6 +34,11 @@ class Label(BaseModel):
     name: str = Field(min_length=1, max_length=50)
 
 
+class Decision(BaseModel):
+    # The status the administrator saw. Another one means it changed meanwhile.
+    was: Literal["pending", "approved", "declined"] = "pending"
+
+
 class Binding(BaseModel):
     game: str = Field(pattern="^[a-f0-9]{64}$")
 
@@ -71,6 +76,29 @@ def offer_for(c: Connection, game: str | None, title: str) -> int:
     return int(key)
 
 
+def record(c: Connection, person: int, offer: int, approve: bool) -> bool:
+    """Open a request, or approve it. An open request or an approval stays as it
+    is when asked again, so each game has at most one request to review."""
+    return bool(
+        c.exec_driver_sql(
+            """insert into requests values(?,?,?) on conflict(person,offer) do update
+            set status=excluded.status,rowid=(select max(rowid)+1 from requests)
+            where status in ('cancelled','declined') or (status='pending' and excluded.status='approved')
+            returning offer""",
+            (person, offer, "approved" if approve else "pending"),
+        ).first()
+    )
+
+
+def asked(c: Connection, person: int | None) -> dict[str, str]:
+    """The status of a user's request for each game, an open one first."""
+    found = c.exec_driver_sql(
+        "select o.game,r.status from requests r join offers o on o.id=r.offer where r.person=? and o.game is not null order by r.status='pending'",
+        (person,),
+    )
+    return {r.game: r.status for r in found}
+
+
 def ask(c: Connection, person: int | None, game: str, approve: bool) -> None:
     """A game picked for a child's handheld needs approval. Picking it is the
     request, or the approval when the administrator does it."""
@@ -86,10 +114,11 @@ def ask(c: Connection, person: int | None, game: str, approve: bool) -> None:
     ).scalar_one()
     offer = offer_for(c, game, title)
     c.exec_driver_sql("insert or ignore into eligible values(?,?)", (person, offer))
-    c.exec_driver_sql(
-        "insert into requests values(?,?,?) on conflict(person,offer) do update set status=excluded.status where excluded.status='approved' or status='cancelled'",
-        (person, offer, "approved" if approve else "pending"),
-    )
+    if record(c, person, offer, approve) and approve:
+        c.exec_driver_sql(
+            "insert into audit(event) values(?)",
+            (f"request {person}/{offer} approved",),
+        )
 
 
 def register(
@@ -211,29 +240,61 @@ def register(
 
     @private.post("/requests/{person}/{offer}/{action}")
     def decide(
-        person: int, offer: int, action: Literal["approved", "declined"]
+        person: int,
+        offer: int,
+        action: Literal["approved", "declined"],
+        form: Decision | None = None,
     ) -> dict[str, str]:
+        """Decide a request, or change an earlier decision."""
+        was = form.was if form else "pending"
         with db.begin() as c:
             c.exec_driver_sql("begin immediate")
-            require(c, person, offer)
-            if not c.exec_driver_sql(
-                "update requests set status=? where person=? and offer=? and status='pending' returning offer",
-                (action, person, offer),
-            ).first():
-                raise HTTPException(409, "Already reviewed")
+            if action == "approved":
+                require(c, person, offer)
+            if (
+                was == action
+                or not c.exec_driver_sql(
+                    "update requests set status=?,rowid=(select max(rowid)+1 from requests) where person=? and offer=? and status=? returning offer",
+                    (action, person, offer, was),
+                ).first()
+            ):
+                raise HTTPException(
+                    409, "This request has changed. Check it and decide again."
+                )
             if action == "approved":
                 c.exec_driver_sql(
                     "insert or ignore into fulfillment(offer) select id from offers where id=? and game is null",
                     (offer,),
                 )
+            elif was == "approved":
+                # A linked catalog title can be a second approval of one game.
+                for twin in c.exec_driver_sql(
+                    """update requests set status='declined' where person=:person and status='approved'
+                    and offer in (select id from offers where game=(select game from offers where id=:id)) returning offer""",
+                    {"person": person, "id": offer},
+                ).scalars():
+                    c.exec_driver_sql(
+                        "insert into audit(event) values(?)",
+                        (f"request {person}/{twin} declined, same game as {offer}",),
+                    )
+                # Nobody else may be waiting for a file for it.
+                c.exec_driver_sql(
+                    "delete from fulfillment where offer=:id and not exists(select 1 from requests where offer=:id and status='approved')",
+                    {"id": offer},
+                )
+            if "approved" in (action, was):
                 devices.resync_person(c, person)
+            told = "no longer approved" if was == "approved" else action
             c.exec_driver_sql(
                 "insert into notices(person,message) select ?,title||' · '||? from offers where id=?",
-                (person, action, offer),
+                (person, told, offer),
             )
             c.exec_driver_sql(
                 "insert into audit(event) values(?)",
-                (f"request {person}/{offer} {action}",),
+                (
+                    f"request {person}/{offer} {action}"
+                    + ("" if was == "pending" else f", was {was}"),
+                ),
             )
         return {"status": action}
 
@@ -284,7 +345,7 @@ def register(
                 ),
                 "notices": rows(
                     c,
-                    "select message from notices where person=? order by id desc limit 10",
+                    "select id,message from notices where person=? order by id desc limit 10",
                     person,
                 ),
             }
@@ -325,11 +386,9 @@ def register(
     def request(req: Request, offer: int) -> dict[str, bool]:
         person = member(req)
         with db.begin() as c:
+            c.exec_driver_sql("begin immediate")
             require(c, person, offer)
-            c.exec_driver_sql(
-                "insert into requests values(?,?,'pending') on conflict(person,offer) do update set status='pending' where status='cancelled'",
-                (person, offer),
-            )
+            record(c, person, offer, approve=False)
             return {"requested": True}
 
     @api.post("/player/{offer}/favorite")

@@ -221,3 +221,13 @@ This replaces the way decision 030 wrote games. It created the file under its fi
 The move must fail when the name is taken, even if it was taken a moment ago. A hard link does that; the temporary name is removed afterwards. Some network shares have no hard links, so the fallback is a rename that the system refuses when the name exists. A plain rename would replace the other file, so it is never used. Storage that offers neither keeps the game in the inbox with an explanation, and refuses uploads.
 
 A crash can still leave a temporary file. RetroHarbor looks for them at startup and then hourly, and removes those with its exact name pattern, in the folder where it makes them, that this server is not using and that have been unchanged for an hour. The hour protects a second server that shares the library. Half games left by earlier versions look like any other library file, so they are not removed automatically.
+
+## 042 · Let decisions on requests change
+
+A decision used to be final: a declined game could not be approved under Requests, asking again was accepted but did nothing, and an approval could only be undone with a play rule. The administrator can now change a decision in either direction, and a player can ask again after a no, with the request button or by adding the game to a handheld's collection.
+
+Each player still has one request per game, and its status changes in place. Asking while it is open does nothing, and it can only be asked again after the administrator has answered or the player has cancelled, so a player cannot pile up requests. There is no waiting time after a no: a request nobody wants to answer can be left open. Requests are listed by latest activity, so a repeated one is seen.
+
+A decision names the status it was based on, and is refused if that has changed. Two decisions at once therefore cannot silently overwrite each other. Without that field only a pending request can be decided, as before, so older apps cannot undo a decision by accident. Every decision is audited, with the one it replaced.
+
+Taking back an approval syncs the child's handhelds, which remove the game like any other that left the collection (decision 036). Until a handheld syncs, its copy stays playable, and the screen says so. The game stays in the collection, so approving it again sends it again. Handhelds of standard users never depended on approval and do not change. A title that nobody is approved for any more leaves the list of those waiting for a file.

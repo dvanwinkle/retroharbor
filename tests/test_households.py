@@ -3,6 +3,7 @@
 import hashlib
 import sqlite3
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from alembic import command
@@ -366,6 +367,159 @@ def test_a_childs_handheld_needs_approval(home):
     assert page["total"] == page["matched"] == 3
     assert k.get(f"{API}/games/{ids['Fog']}").status_code == 404
     assert k.post(edit, json={"add": [ids["Fog"]]}).status_code == 409
+
+
+def test_decisions_can_change_and_be_asked_again(home):
+    c, folder, ids, *_ = home  # noqa: F811
+    kid = add_user(c, "Kid", "child")
+    for key in ("kid1", "kid2"):
+        add_device(c, folder, key, kid)
+    k, _ = sign_in(c, "Kid")
+    edit, other = (
+        f"{API}/collections/{shelf_of(k, d)['id']}" for d in ("kid1", "kid2")
+    )
+
+    def requests():
+        listed = c.get(API + "/family").json()["requests"]
+        return [(r["title"], r["status"]) for r in listed]
+
+    def decide(action, **body):
+        path = f"{API}/requests/{kid}/{offer}/{action}"
+        return c.post(path, json=body).status_code
+
+    def seen():
+        [game] = k.get(edit).json()["contents"]
+        return game["state"], game.get("request")
+
+    for path in (edit, other):
+        assert k.post(path, json={"add": [ids["Fog"]]}).is_success
+    assert requests() == [("Fog", "pending")], "one request for both"
+    offer = c.get(API + "/family").json()["requests"][0]["offer"]
+    asked = f"{API}/player/{offer}/request"
+    assert seen() == ("approval", "pending")
+    assert decide("declined") == 200
+    assert seen() == ("approval", "declined")
+
+    # Both ways of asking again reach the administrator, and only once.
+    assert k.post(asked).is_success and k.post(asked).is_success
+    assert requests() == [("Fog", "pending")]
+    assert decide("declined") == 200
+    assert k.post(edit, json={"add": [ids["Fog"]]}).is_success
+    assert requests() == [("Fog", "pending")]
+
+    # A decision applies only to the status it was made on.
+    assert decide("approved", was="declined") == 409
+    assert decide("declined") == 200
+    assert decide("approved") == 409, "an older app cannot change a decision"
+    assert decide("declined", was="declined") == 409
+    assert decide("approved", was="cancelled") == 422
+    assert requests() == [("Fog", "declined")]
+    path = f"{API}/requests/{kid}/{offer}/approved"
+    assert k.post(path, json={"was": "declined"}).status_code == 403
+    assert held(folder, "kid1") == set()
+
+    assert decide("approved", was="declined") == 200
+    assert held(folder, "kid1") == held(folder, "kid2") == {"Fog"}
+    assert k.post(asked).is_success
+    assert requests() == [("Fog", "approved")], "asking keeps an approval"
+    confirm(folder, "kid1")
+    before = revision(folder, "kid1"), revision(folder, "kid2")
+    assert decide("declined", was="approved") == 200
+    assert held(folder, "kid1") == held(folder, "kid2") == set()
+    after = revision(folder, "kid1"), revision(folder, "kid2")
+    assert after == (before[0] + 1, before[1] + 1), "both are told to sync"
+    assert decide("declined", was="approved") == 409
+    assert decide("approved", was="declined") == 200
+    # It can be taken back, but not given, while play rules block it.
+    rules = {"unknown": True, "deny": [ids["Fog"]]}
+    c.post(f"{API}/policies/{kid}", json=rules)
+    assert decide("declined", was="approved") == 200
+    assert decide("approved", was="declined") == 403
+
+    told = [n["message"] for n in k.get(API + "/player").json()["notices"]]
+    assert told[:3] == [
+        "Fog · no longer approved",
+        "Fog · approved",
+        "Fog · no longer approved",
+    ]
+    with data(folder) as db:
+        events = db.execute(
+            "select event from audit where event like 'request %' order by rowid"
+        ).fetchall()
+    key = f"request {kid}/{offer} "
+    assert [e.removeprefix(key) for (e,) in events] == [
+        "declined",
+        "declined",
+        "declined",
+        "approved, was declined",
+        "declined, was approved",
+        "approved, was declined",
+        "declined, was approved",
+    ]
+
+
+def test_taking_back_an_approval_covers_every_title_linked_to_the_game(home):
+    c, folder, ids, *_ = home  # noqa: F811
+    kid = add_user(c, "Kid", "child")
+    add_device(c, folder, "kid1", kid)
+    k, _ = sign_in(c, "Kid")
+    shelf = f"{API}/collections/{shelf_of(c, 'kid1')['id']}"
+    assert c.post(shelf, json={"add": [ids["Fog"]]}).is_success
+    c.post(API + "/share", json={"title": "Fog, the game", "people": [kid]})
+    offers = {o["title"]: o["id"] for o in k.get(API + "/player").json()["choices"]}
+    title = offers["Fog, the game"]
+    k.post(f"{API}/player/{title}/request")
+    assert c.post(f"{API}/requests/{kid}/{title}/approved").is_success
+    link = {"game": ids["Fog"]}
+    assert c.post(f"{API}/fulfillment/{title}", json=link).is_success
+    assert held(folder, "kid1") == {"Fog"}
+
+    back = f"{API}/requests/{kid}/{offers['Fog']}/declined"
+    assert c.post(back, json={"was": "approved"}).is_success
+    assert held(folder, "kid1") == set()
+    listed = c.get(API + "/family").json()["requests"]
+    assert {r["status"] for r in listed} == {"declined"}
+
+
+def test_racing_decisions_and_the_latest_request_first(home):
+    c, folder, ids, ann, bob = home  # noqa: F811
+    for title in ("First", "Second"):
+        body = {"title": title, "people": [ann, bob]}
+        assert c.post(API + "/share", json=body).is_success
+    family = lambda: c.get(API + "/family").json()  # noqa: E731
+    a, _ = sign_in(c, "Ann")
+    b, _ = sign_in(c, "Bob")
+    offers = {o["title"]: o["id"] for o in a.get(API + "/player").json()["choices"]}
+    first, second = offers["First"], offers["Second"]
+    for who, offer in ((a, first), (b, first), (a, second)):
+        assert who.post(f"{API}/player/{offer}/request").is_success
+
+    def decide(person, action, was="pending"):
+        path = f"{API}/requests/{person}/{first}/{action}"
+        return c.post(path, json={"was": was}).status_code
+
+    with ThreadPoolExecutor(2) as pool:
+        codes = list(pool.map(lambda act: decide(ann, act), ("approved", "declined")))
+    assert sorted(codes) == [200, 409]
+    if codes[0] == 409:
+        assert decide(ann, "approved", "declined") == 200
+    assert decide(bob, "approved") == 200
+
+    # A title waits for a file while anyone is approved for it.
+    assert decide(ann, "declined", "approved") == 200
+    assert [w["id"] for w in family()["waiting"]] == [first]
+    assert decide(bob, "declined", "approved") == 200
+    assert family()["waiting"] == []
+    link = {"game": ids["Fog"]}
+    assert c.post(f"{API}/fulfillment/{first}", json=link).status_code == 409
+
+    assert a.post(f"{API}/player/{first}/request").is_success
+    listed = [(r["person"], r["offer"], r["status"]) for r in family()["requests"]]
+    assert listed == [
+        (ann, first, "pending"),
+        (bob, first, "declined"),
+        (ann, second, "pending"),
+    ]
 
 
 def test_upgrade_keeps_collections_and_what_handhelds_hold(tmp_path):
