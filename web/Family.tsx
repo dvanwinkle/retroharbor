@@ -28,6 +28,7 @@ export type Handheld = {
 };
 export type FamilyData = {
   people: (Item & { role: string })[];
+  disabled: (Item & { role: string })[];
   devices: {
     id: string;
     name: string;
@@ -53,6 +54,7 @@ export function Family({
 }) {
   const policies = usePoll<Entry[]>(api, "policies", 15000);
   const { run, busy, alert } = useAction();
+  const adding = useAction();
   const [confirmation, confirm] = useConfirm();
   const [notice, tell] = useState("");
   const [resetting, reset] = useState<Item>();
@@ -142,7 +144,7 @@ export function Family({
                     points: [
                       "Their sessions end now.",
                       "Assigned devices are revoked. Installed games stay on them.",
-                      "This cannot be undone here.",
+                      "You can enable the account again here. Its handhelds must then be paired again.",
                     ],
                     confirm: "Disable account",
                     danger: true,
@@ -224,6 +226,7 @@ export function Family({
       )}
       <section className="panel">
         <h2>Add a player</h2>
+        {adding.alert}
         <form
           className="row"
           onSubmit={(e) => {
@@ -236,7 +239,7 @@ export function Family({
             const rules = preset
               ? { ...open, esrb, pegi, unknown: !!unknown }
               : null;
-            void run(async () => {
+            void adding.run(async () => {
               await api("people", { ...account, rules });
               form.reset();
               choose(0);
@@ -285,7 +288,7 @@ export function Family({
               <input type="checkbox" name="unknown" /> Include unrated games
             </label>
           )}
-          <button disabled={busy}>Create player</button>
+          <button disabled={adding.busy}>Create player</button>
         </form>
         <p className="note">
           {preset > 0 &&
@@ -295,6 +298,52 @@ export function Family({
           also needs your approval for each game on a handheld.
         </p>
       </section>
+      {family && family.disabled.length > 0 && (
+        <section className="panel" aria-labelledby="disabled-accounts">
+          <h2 id="disabled-accounts">Disabled accounts</h2>
+          <p>
+            They can’t sign in, and their handhelds are revoked. Enabling one
+            brings back its play rules, collections, requests and history. Its
+            handhelds stay revoked until you pair them again.
+          </p>
+          <ul className="list">
+            {family.disabled.map((p) => (
+              <li key={p.id}>
+                <span>
+                  <b>{p.name}</b>
+                  <small>{p.role === "child" ? "Child" : "Standard"}</small>
+                </span>
+                <button
+                  className="quiet"
+                  disabled={busy}
+                  aria-label={"Enable " + p.name}
+                  onClick={async () => {
+                    if (
+                      await confirm({
+                        title: "Enable " + p.name + "?",
+                        points: [
+                          "They sign in again with the password they had. If someone else may know it, reset it right after.",
+                          "Browsers and apps that were signed in stay signed out.",
+                          "Handhelds stay revoked. Pair each one again and choose " +
+                            p.name +
+                            " under Devices. It starts with an empty collection.",
+                        ],
+                        confirm: "Enable account",
+                      })
+                    )
+                      void run(async () => {
+                        await api("people/" + p.id + "/enable", {});
+                        reload();
+                      });
+                  }}
+                >
+                  Enable
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
     </>
   );
 }

@@ -972,6 +972,67 @@ test("play hours are entered in local time", async ({ browser }) => {
   await context.close();
 });
 
+test("enable a disabled account again", async ({ page }) => {
+  const check = async (name: string) => {
+    for (const width of [1280, 375]) {
+      await page.setViewportSize({ width, height: 812 });
+      await disabled.scrollIntoViewIfNeeded();
+      expect(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth <= innerWidth,
+        ),
+      ).toBe(true);
+      expect(
+        (await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id),
+      ).toEqual([]);
+      await page.screenshot({ path: `test-results/${name}-${width}.png` });
+    }
+  };
+  const create = async (name: string) => {
+    await page.getByLabel("Player username").fill(name);
+    await page.getByLabel("Player password").fill("synthetic child password");
+    await page.getByText("Create player").click();
+  };
+  const plover = page.getByRole("article", { name: "plover" });
+  const disabled = page.getByRole("region", { name: "Disabled accounts" });
+  const dialog = page.getByRole("dialog");
+  await page.goto(base);
+  await page.getByLabel("Username").fill("player");
+  await page.getByLabel("Password").fill("synthetic test password");
+  await page.getByText("Sign in", { exact: true }).click();
+  await page.getByRole("link", { name: /^Family/ }).click();
+  await create("plover");
+  await plover.getByRole("button", { name: "Disable account" }).click();
+  await expect(dialog).toContainText("You can enable the account again");
+  await dialog.getByRole("button", { name: "Disable account" }).click();
+  await expect(plover).toHaveCount(0);
+  await expect(disabled).toContainText("plover");
+
+  await create("Plover");
+  await expect(page.getByRole("alert")).toContainText(
+    "plover is a disabled account. Enable it",
+  );
+  await expect(page.getByRole("alert")).toBeInViewport();
+  await check("disabled-accounts");
+  await disabled.getByRole("button", { name: "Enable plover" }).click();
+  await expect(dialog).toContainText("the password they had");
+  await expect(dialog).toContainText("Handhelds stay revoked");
+  await check("enable-account");
+  await dialog.getByRole("button", { name: "Enable account" }).click();
+  await expect(plover).toBeVisible();
+  await expect(disabled).toHaveCount(0);
+
+  await page.getByText("Sign out").click();
+  await page.getByLabel("Username", { exact: true }).fill("plover");
+  await page
+    .getByLabel("Password", { exact: true })
+    .fill("synthetic child password");
+  await page.getByText("Sign in", { exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "Your games", exact: true }),
+  ).toBeVisible();
+});
+
 test("change a decision and ask again after a no", async ({ page }) => {
   const check = async (name: string) => {
     for (const width of [1280, 375]) {

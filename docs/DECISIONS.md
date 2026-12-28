@@ -299,3 +299,13 @@ Find games fetches covers and searches through the server (decision 031). Each r
 Failures are never stored. The web app tries a missing cover again after 10 and then 40 seconds while it is on screen. It cannot see why an image failed, so this includes covers IGDB does not have.
 
 Searches had the same problem, because they wait for each other. At most eight requests may now wait for an IGDB search, and further ones get 503 at once. They keep their longer time limit and retries, because there is no page to show without the answer.
+
+## 050 · Enable a disabled account again
+
+Disabling an account was final: it was listed nowhere, and its name could not be used again. Accounts are still never deleted, so the name stays taken, but disabled ones are now listed under Family and can be enabled. Creating an account with such a name says so. This comparison ignores case in every alphabet.
+
+Enabling brings back the same account with its play rules, personal collections, requests and history. Its password works again, because the usual reason is a mistake or a break, and the administrator can reset it. Nothing that was signed in comes back: sign-ins end when the account is disabled, and again when it is enabled in case one was under way at that moment.
+
+Its handhelds stay revoked, because one may have been lost or passed on meanwhile. Pairing one again makes it a new handheld with an empty collection. While an account is disabled its requests are hidden, and linking a file to an approved title sends it nowhere. Afterwards pending requests wait for a decision again and approvals still count, but a handheld chosen with an approval is not used unless it is approved and still theirs, so an old approval puts nothing on a handheld by itself.
+
+Like disabling, this is only for the administrator's web sign-in and not for API tokens (decision 033), and it is audited.

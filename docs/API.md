@@ -379,6 +379,7 @@ Hide uploads when `writable` is false. Send the raw file as the body, not a mult
 ```json
 {
   "people": [{ "id": 1, "name": "junior", "role": "child" }],
+  "disabled": [{ "id": 2, "name": "robin", "role": "standard" }],
   "devices": [{ "id": "d1", "name": "Handheld", "person": 1, "revision": 0 }],
   "requests": [
     { "person": 1, "offer": 1, "name": "junior", "title": "Future", "status": "pending", "game": null, "handhelds": [] }
@@ -389,7 +390,7 @@ Hide uploads when `writable` is false. Send the raw file as the body, not a mult
 }
 ```
 
-`role` is `child` or `standard`. `name` in a request is the player's name, and `status` is `pending`, `approved`, `declined` or `cancelled`. The latest activity comes first. Decide one with its `person` and `offer`. Send the `status` you showed as `was`, for example `{"was": "approved"}` to take back an approval; without it, only a `pending` request can be decided. If the status is no longer that one, because someone else decided or the player asked again or cancelled, nothing changes and the answer is a 409: load the list again. Taking back an approval syncs a child's handhelds without the game. A player asking again after a no makes the same request `pending` again. `games` and `unrated` count the library and its games without an age rating. A null `game` means the library has no file for it yet, and `waiting` lists approved titles that need one.
+`role` is `child` or `standard`. `disabled` lists accounts that are turned off, which appear nowhere else in this answer. Only the administrator's web app can enable one again. `name` in a request is the player's name, and `status` is `pending`, `approved`, `declined` or `cancelled`. The latest activity comes first. Decide one with its `person` and `offer`. Send the `status` you showed as `was`, for example `{"was": "approved"}` to take back an approval; without it, only a `pending` request can be decided. If the status is no longer that one, because someone else decided or the player asked again or cancelled, nothing changes and the answer is a 409: load the list again. Taking back an approval syncs a child's handhelds without the game. A player asking again after a no makes the same request `pending` again. `games` and `unrated` count the library and its games without an age rating. A null `game` means the library has no file for it yet, and `waiting` lists approved titles that need one.
 
 Approving does not put a game on a handheld by itself. Send `device`, the ID of one of the player's handhelds from `devices`, to approve the game and add it to that handheld's collection in one step. A handheld that is not approved or not theirs is a 409 and nothing changes; `device` with `declined` is a 422. A game the player's play rules block cannot be approved (403). For a title without a file, the choice is kept until `POST /fulfillment/{offer}` links one. It is dropped if the approval is taken back, and not used while the handheld is revoked or someone else's.
 

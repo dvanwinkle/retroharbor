@@ -146,6 +146,114 @@ def test_app_sign_in(home):
     assert phone.get(API + "/player").status_code == 401
 
 
+def test_a_disabled_account_can_be_enabled_again(home):
+    c, folder, ids, _, bob = home  # noqa: F811
+    rules = {
+        **AUTH,
+        "name": "Zoë",
+        "role": "child",
+        "rules": {"daily": 60, "unknown": True},
+    }
+    zoe = c.post(API + "/people", json=rules).json()["id"]
+    add_device(c, folder, "zoe1", zoe)
+    phone, _ = sign_in(c, "Zoë")
+    mine = make(phone, "Mine", ids["Star"])
+    shelf = shelf_of(phone, "zoe1")["id"]
+    path = f"{API}/collections/{shelf}"
+    assert phone.post(path, json={"add": [ids["Star"]]}).is_success
+    assert c.post(path, json={"add": [ids["Moon"]]}).is_success
+    offer = c.post(API + "/share", json={"title": "Future", "people": [zoe]}).json()
+    [future] = offer["offers"]
+    assert phone.post(f"{API}/player/{future}/request").is_success
+    approve = f"{API}/requests/{zoe}/{future}/approved"
+    assert c.post(approve, json={"device": "zoe1"}).is_success
+    before = c.get(API + "/family").json()
+    assert before["disabled"] == [] and len(before["requests"]) == 3
+    held_before = held(folder, "zoe1")
+
+    disable, enable = (f"{API}/people/{zoe}/{x}" for x in ("disable", "enable"))
+    assert c.post(disable).is_success
+    family = c.get(API + "/family").json()
+    assert family["disabled"] == [{"id": zoe, "name": "Zoë", "role": "child"}]
+    assert zoe not in {p["id"] for p in family["people"]}
+    assert family["requests"] == []
+
+    # The name stays taken in any case, and the error says why.
+    for name, words in (
+        ("ZOË", "Zoë is a disabled account. Enable it"),
+        ("BOB", "Username taken"),
+        (AUTH["name"].upper(), "Username taken"),
+    ):
+        reply = c.post(API + "/people", json={**rules, "name": name})
+        assert reply.status_code == 409 and words in reply.json()["detail"], name
+
+    # A file linked meanwhile reaches no handheld.
+    body = {"game": ids["Tide"]}
+    assert c.post(f"{API}/fulfillment/{future}", json=body).json()["requests"] == []
+    assert held(folder, "zoe1") == held_before
+
+    # Only the administrator's own sign-in may enable it.
+    script = c.post(API + "/tokens", json={"name": "S", "access": "manage"}).json()
+    headers = {"Authorization": "Bearer " + script["token"]}
+    fresh = TestClient(c.app, base_url=URL, headers=headers)
+    assert fresh.post(enable).status_code == 403
+    assert sign_in(c, "Bob")[0].post(enable).status_code == 403
+    assert sign_in(c, AUTH["name"])[0].post(enable).status_code == 403
+    assert TestClient(c.app, base_url=URL).post(enable).is_error
+    login = {"name": "Zoë", "password": AUTH["password"]}
+    web = TestClient(c.app, base_url=URL, headers=dict(c.headers))
+    assert web.post(API + "/auth/login", json=login).status_code == 401
+    assert c.post(f"{API}/people/99/enable").status_code == 404
+
+    # Sign-ins that slipped in while it was being disabled.
+    late = hashlib.sha256(b"late").hexdigest()
+    with data(folder) as db:
+        db.execute(
+            "insert into sessions(token,expires,person) values(?,unixepoch()+999,?)",
+            (late, zoe),
+        )
+        db.execute(
+            "insert into tokens(name,hash,manage,person,login) values('Late',?,0,?,1)",
+            (hashlib.sha256(b"rh_late").hexdigest(), zoe),
+        )
+
+    assert c.post(enable).json() == {"enabled": True}
+    after = c.get(API + "/family").json()
+    assert after["disabled"] == []
+    assert {"id": zoe, "name": "Zoë", "role": "child"} in after["people"]
+    assert phone.get(API + "/player").status_code == 401
+    web.cookies.set("session", "late")
+    assert web.get(API + "/player").status_code == 401
+    stale = TestClient(c.app, base_url=URL, headers={"Authorization": "Bearer rh_late"})
+    assert stale.get(API + "/player").status_code == 401
+
+    # Everything but the handheld is back, and doing it again changes nothing.
+    phone, reply = sign_in(c, "Zoë")
+    assert c.post(enable).is_success
+    assert phone.get(API + "/player").json()["daily"] == 60
+    assert reply["person"] == zoe
+    assert phone.get(f"{API}/collections/{mine}").json()["games"] == [ids["Star"]]
+    assert {(r["title"], r["status"]) for r in after["requests"]} == {
+        ("Star", "pending"),
+        ("Moon", "approved"),
+        ("Future", "approved"),
+    }
+    assert all(r["handhelds"] == [] for r in after["requests"])
+    assert phone.get(API + "/devices").json() == []
+    assert zoe not in {d["person"] for d in after["devices"]}
+    assert c.post(f"{API}/devices/zoe1/access/approve").status_code == 409
+    with data(folder) as db:
+        events = [e for (e,) in db.execute("select event from audit")]
+    assert events.count(f"enabled {zoe}") == 1
+
+    # A handheld paired afterwards gets old approvals only once they are added.
+    add_device(c, folder, "zoe2", zoe)
+    assert held(folder, "zoe2") == set()
+    add = {"add": [ids["Moon"], ids["Tide"]]}
+    assert phone.post(f"{API}/collections/{shelf_of(phone, 'zoe2')['id']}", json=add)
+    assert held(folder, "zoe2") == {"Moon", "Tide"}
+
+
 def test_owner_app_sign_in(home):
     c, *_ = home
     phone, reply = sign_in(c, AUTH["name"])

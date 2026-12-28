@@ -84,7 +84,7 @@ Players sign in with their own usernames and passwords. A pending request can be
 
 When a player has a handheld, the administrator approves a game and adds it to that handheld in one step. With several, choose which one; **Don’t add to a handheld** only approves it. The choice for a title without a file is kept until one is linked, unless the approval is taken back or the handheld is no longer theirs. Requests shows which handhelds each approved game goes to, or why it can't ([decision 046](docs/DECISIONS.md)).
 
-A child's handheld receives only games approved for them. Ready requires the device to acknowledge the revision. Disabling a player invalidates sessions and revokes assigned devices without deleting installed content. The current server has a single optional family group and one administrator. Recovery copies are managed centrally by this administrator and restricted to devices assigned to the same player. Devices without an owner share the administrator’s save scope.
+A child's handheld receives only games approved for them. Ready requires the device to acknowledge the revision. Disabling a player invalidates sessions and revokes assigned devices without deleting installed content. Disabled accounts are listed under **Family** and can be enabled again with their password, play rules, collections, requests and history. Old sign-ins stay ended, and handhelds stay revoked until they are paired again ([decision 050](docs/DECISIONS.md)). The current server has a single optional family group and one administrator. Recovery copies are managed centrally by this administrator and restricted to devices assigned to the same player. Devices without an owner share the administrator’s save scope.
 
 ### Play rules and experimental session measurement
 

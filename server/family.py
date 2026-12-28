@@ -184,11 +184,16 @@ def register(
         password = hasher.hash(form.password)
         with db.begin() as c:
             c.exec_driver_sql("begin immediate")
-            if c.exec_driver_sql(
-                "select 1 from admin where name=? collate nocase union select 1 from people where name=?",
-                (form.name, form.name),
-            ).first():
-                raise HTTPException(409, "Username taken")
+            for name, active in c.exec_driver_sql(
+                "select name,1 active from admin union all select name,active from people order by active desc"
+            ):
+                if name.casefold() == form.name.casefold():
+                    raise HTTPException(
+                        409,
+                        "Username taken"
+                        if active
+                        else f"{name} is a disabled account. Enable it under Disabled accounts, or choose another name.",
+                    )
             key = c.exec_driver_sql(
                 "insert into people(name,password,role) values(?,?,?) returning id",
                 (form.name, password, form.role),
@@ -215,6 +220,25 @@ def register(
                 "insert into audit(event) values(?)", (f"disabled {person}",)
             )
         return {"disabled": True}
+
+    @private.post("/people/{person}/enable")
+    def enable(person: int) -> dict[str, bool]:
+        """Bring a disabled account back as it was. Its handhelds stay revoked."""
+        with db.begin() as c:
+            c.exec_driver_sql("begin immediate")
+            active = c.exec_driver_sql(
+                "select active from people where id=?", (person,)
+            ).scalar()
+            if active is None:
+                raise HTTPException(404, "Unknown user")
+            if not active:
+                # A sign-in that was under way while disabling must not revive.
+                tokens.end_sign_ins(c, person)
+                c.exec_driver_sql("update people set active=1 where id=?", (person,))
+                c.exec_driver_sql(
+                    "insert into audit(event) values(?)", (f"enabled {person}",)
+                )
+        return {"enabled": True}
 
     @private.post("/people/{person}/password")
     def reset(person: int, form: Password) -> dict[str, bool]:
@@ -276,6 +300,9 @@ def register(
                     f"select count(*) from games g where {RATING} not in ({known})"
                 ).scalar_one(),
                 "people": rows(c, "select id,name,role from people where active=1"),
+                "disabled": rows(
+                    c, "select id,name,role from people where active=0 order by name"
+                ),
                 "devices": rows(
                     c,
                     "select id,name,person,revision from devices where state='approved'",
