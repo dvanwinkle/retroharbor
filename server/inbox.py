@@ -31,6 +31,7 @@ from sqlalchemy import Connection, Engine
 from starlette.concurrency import run_in_threadpool
 
 from . import igdb, wants
+from .devices import open_regular
 from .discs import DESCRIPTORS, TRACKS
 from .library import FORMATS, stamped
 
@@ -360,6 +361,15 @@ def contents(inbox: int, name: str) -> Iterator[bytes]:
         raise Trouble(f"RetroHarbor can’t read this file. {advice(exc)}") from exc
 
 
+def duplicate(out: dict[str, Any], path: str) -> dict[str, Any]:
+    return dict(
+        out,
+        state="duplicate",
+        target=path,
+        detail=f"Already in your library as {path}.",
+    )
+
+
 class Inbox:
     def __init__(self, db: Engine, root: Path, lookups: igdb.Lookups) -> None:
         self.db, self.root, self.lookups = db, root, lookups
@@ -373,6 +383,8 @@ class Inbox:
         self.checking = False  # and it has begun
         # Path in the library to stamp and hash, for one pass over the inbox.
         self.hashes: dict[str, tuple[str, str]] | None = None
+        # The same for files the index doesn't know as they are now.
+        self.read: dict[str, tuple[str, str]] = {}
         self.writable = False
         self.swept = -math.inf
 
@@ -490,7 +502,9 @@ class Inbox:
                 known and known.retry and (self.checking or known.retry <= time.time())
             )
             if known and known.state != "ready" and not due:
-                continue
+                if known.state != "duplicate" or self.kept(known):
+                    continue
+                # Its copy in the library is gone, so it is a new game again.
             # A file already checked and unchanged is complete; a new one may
             # still be arriving.
             fresh = time.time() - changed < SETTLE
@@ -596,14 +610,21 @@ class Inbox:
         out["sha"] = sha256.hexdigest()
         existing = folders(self.root)
         with self.db.connect() as c:
-            have = c.exec_driver_sql(
-                "select path from files where sha=? and present=1 limit 1",
+            paths = c.exec_driver_sql(
+                "select path from files where sha=? and present=1 order by path",
                 (out["sha"],),
-            ).scalar()
-        if have:
-            return dict(
-                out, state="duplicate", detail=f"Already in your library as {have}."
-            )
+            ).scalars()
+            listed = list(paths)
+        for have in listed:
+            # The index is as old as the last scan.
+            try:
+                there = self.holds(have, out["sha"])
+            except OSError as exc:
+                raise Trouble(
+                    f"RetroHarbor can’t read {have} in your library to compare. {advice(exc)}"
+                ) from exc
+            if there:
+                return duplicate(out, have)
         known = self.dats.roms.get(sha1.hexdigest()) or self.dats.roms.get(
             md5.hexdigest()
         )
@@ -633,9 +654,7 @@ class Inbox:
             )
             return out
         if copy := self.present(root, out["system"], size, out["sha"]):
-            return dict(
-                out, state="duplicate", detail=f"Already in your library as {copy}."
-            )
+            return duplicate(out, copy)
         out["target"] = f"{out['system']}/{target}"
         try:
             self.file(root, inbox, name, out["system"], target, out["sha"], size)
@@ -649,6 +668,43 @@ class Inbox:
             raise Trouble(blocked(exc, out["system"])) from exc
         return dict(out, state="filed")
 
+    def holds(self, path: str, sha: str) -> bool:
+        """Whether this library file is there now with this content. It is read
+        only if it is not as the index has it. Raises OSError when the storage
+        gives no definite answer."""
+        try:
+            with open_regular(self.root.resolve(), path) as f:
+                stamp = stamped(os.fstat(f.fileno()))
+                known = self.read.get(path)
+                if not known or known[0] != stamp:
+                    with self.db.connect() as c:
+                        row = c.exec_driver_sql(
+                            "select stamp,sha from files where path=? and present=1",
+                            (path,),
+                        ).first()
+                    known = (row.stamp, row.sha) if row else None
+                if known and known[0] == stamp:
+                    return known[1] == sha
+                h = hashlib.sha256()
+                while chunk := f.read(1 << 20):
+                    h.update(chunk)
+                if stamped(os.fstat(f.fileno())) != stamp:
+                    return False  # still being written
+                self.read[path] = (stamp, h.hexdigest())
+                return h.hexdigest() == sha
+        except OSError as exc:
+            # Without a number it is a folder or another kind of file.
+            if exc.errno in (None, errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+                return False
+            raise
+
+    def kept(self, row: Any) -> bool:
+        """Whether a duplicate's copy is still in the library, as far as known."""
+        try:
+            return self.holds(row.target, row.sha)
+        except OSError:
+            return False
+
     def present(self, root: int, system: str, size: int, sha: str) -> str:
         """A same-content file in the system folder. Files whose hash is known,
         from the index or this pass, are read again only if they changed."""
@@ -660,6 +716,8 @@ class Inbox:
                         "select path,stamp,sha from files where present=1"
                     )
                 }
+            for path, entry in self.read.items():
+                self.hashes.setdefault(path, entry)
         try:
             folder = opendir(root, system)
         except OSError:
@@ -683,7 +741,7 @@ class Inbox:
                             after = stamped(os.fstat(f.fileno()))
                         found = h.hexdigest()
                         if after == stamp:
-                            self.hashes[path] = (stamp, found)
+                            self.hashes[path] = self.read[path] = (stamp, found)
                 except OSError:
                     continue
                 if found == sha:
@@ -924,6 +982,21 @@ def register(
             if not row or row.state == "filed":
                 raise HTTPException(404, "That file is no longer waiting.")
             if form.action == "remove":
+                if row.state == "duplicate":
+                    # This may be the only copy left, whatever the last check said.
+                    try:
+                        there = box.holds(row.target, row.sha)
+                    except OSError as exc:
+                        raise HTTPException(
+                            409,
+                            f"RetroHarbor can’t read the copy in your library, so this file stays. {advice(exc)}",
+                        ) from None
+                    if not there:
+                        box.wake.set()
+                        raise HTTPException(
+                            409,
+                            "The copy in your library is gone, so this file stays. It will be checked again.",
+                        )
                 fd = os.open(
                     root / ".retroharbor" / "inbox",
                     os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,

@@ -365,7 +365,7 @@ Editing its collection queues a sync by itself. `/sync` and `/assign` return `{"
 ```
 
 - `checking` is true from `POST /inbox/check` until that check is over. Poll `GET /inbox` for what it found. Servers before this field finished the check before answering.
-- `state`: `ready` is being processed, `held` waits for the reason in `detail`, which is a decision to make or something to fix, such as a file the server can’t read or full storage, `duplicate` is already in the library, `ignored` is not a usable game file, and `filed` is done.
+- `state`: `ready` is being processed, `held` waits for the reason in `detail`, which is a decision to make or something to fix, such as a file the server can’t read or full storage, `duplicate` is already in the library as `target`, `ignored` is not a usable game file, and `filed` is done.
 - `system` and `target` are library folders and paths. Offer `folders` as choices when `system` is empty.
 - `dump`: `good` matches a DAT, `unknown` does not, and `unchecked` means there is no DAT for the system. It can be empty.
 - `game` and `title` appear after the scan that follows filing.

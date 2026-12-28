@@ -138,6 +138,9 @@ export function Inbox({ api }: { api: Api }) {
       title: `Remove ${item.name} from the inbox?`,
       points: [
         "The file is deleted from the inbox folder.",
+        ...(item.state === "duplicate"
+          ? [`It stays if ${item.target} is no longer in your library.`]
+          : []),
         "Nothing in your library changes.",
       ],
       confirm: "Remove file",

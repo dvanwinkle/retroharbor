@@ -345,3 +345,9 @@ The audit log could not be read and only grew. The administrator can now read it
 Entries, integration events and players' notices are deleted once they are a year old, checked daily. The newest event and notice always stay: SQLite would give their numbers out again, and a service that asks for everything after a number would miss the next ones.
 
 Tokens can no longer change an IGDB match (decision 052), including those of apps the administrator signed in to. Another match can change a game's age rating, and a lost phone must not loosen what a child may play (decision 033). A token can still choose among the suggestions for a game that waits for review, as before decision 052.
+
+## 055 · Look at the library before calling a file a duplicate
+
+The inbox called a file a duplicate because the last scan had seen the same content, and never looked again. If the library file had been deleted since, removing the inbox file could delete the only copy.
+
+Now the library file must be there, with the content the index has for it or, if it changed since the scan, after reading it again. This is repeated on every pass over the inbox while the file waits, which costs one look at the file's timestamps. When the copy is gone, the file is handled like any new one, so it is normally filed. Removing a duplicate looks once more at that moment and refuses if the copy is gone or can't be read. Storage that gives no clear answer is never taken as "gone" for filing: the file waits and is tried again.

@@ -125,6 +125,104 @@ def test_never_replaces_or_duplicates_library_files(box):
         assert "Sun copy.gb" not in found
 
 
+def test_a_duplicate_needs_its_copy_in_the_library(box, monkeypatch):
+    by_hand(monkeypatch)
+    gb = box.parents[1] / "gb"
+    for name in ("Moon.gb", "Sun.gb", "Star.gb", "Fog.gb"):
+        (gb / name).write_bytes(f"synthetic {name}".encode())
+    with client() as c:
+        c.post("/api/v1/auth/setup", json=AUTH)
+        c.post("/api/v1/scan")
+        view(c)
+
+        def add(name, copy):
+            (box / copy).write_bytes(f"synthetic {name}".encode())
+
+        def remove(item):
+            return c.post(f"/api/v1/inbox/{item['id']}", json={"action": "remove"})
+
+        # Gone since the scan before the first look: filed, not a duplicate.
+        (gb / "Moon.gb").unlink()
+        add("Moon.gb", "Moon copy.gb")
+        # Changed since the scan, to something else.
+        (gb / "Star.gb").write_bytes(b"something else entirely")
+        add("Star.gb", "Star copy.gb")
+        add("Sun.gb", "Sun copy.gb")
+        add("Fog.gb", "Fog copy.gb")
+        found = {i["name"]: i for i in check_inbox(c)["items"]}
+        assert found["Moon copy.gb"]["state"] == "filed"
+        assert found["Star copy.gb"]["state"] == "filed"
+        sun, fog = found["Sun copy.gb"], found["Fog copy.gb"]
+        assert (sun["state"], sun["target"]) == ("duplicate", "gb/Sun.gb")
+        view(c)
+
+        # Gone after it was called a duplicate: removing it is refused.
+        (gb / "Sun.gb").unlink()
+        reply = remove(sun)
+        assert reply.status_code == 409 and "gone" in reply.json()["detail"]
+        assert (box / "Sun copy.gb").exists()
+
+        # Storage that can't say is no reason to delete, or to file it again.
+        def broken(root, path):
+            raise OSError(errno.EIO, "synthetic")
+
+        monkeypatch.setattr(inbox, "open_regular", broken)
+        reply = remove(fog)
+        assert reply.status_code == 409 and "can’t read" in reply.json()["detail"]
+        found = {i["name"]: i for i in check_inbox(c)["items"]}
+        assert found["Fog copy.gb"]["state"] == "held"
+        assert found["Fog copy.gb"]["detail"].endswith("It will be tried again.")
+        assert (box / "Fog copy.gb").exists()
+        monkeypatch.undo()
+        by_hand(monkeypatch)
+        monkeypatch.setattr(inbox, "SETTLE", 0)
+
+        # The next check files the one whose copy is gone and settles the other.
+        found = {i["name"]: i for i in check_inbox(c)["items"]}
+        assert found["Sun copy.gb"]["state"] == "filed"
+        assert (gb / "Sun copy.gb").read_bytes() == b"synthetic Sun.gb"
+        fog = found["Fog copy.gb"]
+        assert fog["state"] == "duplicate"
+        view(c)
+
+        # A copy that was replaced by a link or folder is not a copy either.
+        (gb / "Fog.gb").rename(box.parent / "elsewhere")
+        (gb / "Fog.gb").symlink_to(box / "Fog copy.gb")
+        assert remove(fog).status_code == 409
+        (gb / "Fog.gb").unlink()
+        (gb / "Fog.gb").mkdir()
+        assert remove(fog).status_code == 409
+        (gb / "Fog.gb").rmdir()
+        (box.parent / "elsewhere").rename(gb / "Fog.gb")
+        assert remove(fog).is_success
+        assert not (box / "Fog copy.gb").exists() and (gb / "Fog.gb").exists()
+
+
+def test_a_waiting_duplicate_is_not_read_again(box, monkeypatch):
+    by_hand(monkeypatch)
+    gb, reads, real = box.parents[1] / "gb", [], inbox.contents
+
+    def counted(fd, name):
+        reads.append(name)
+        return real(fd, name)
+
+    (gb / "Moon.gb").write_bytes(b"synthetic moon")
+    with client() as c:
+        c.post("/api/v1/auth/setup", json=AUTH)
+        c.post("/api/v1/scan")
+        view(c)
+        # Put there by hand, so no scan knows it yet.
+        (gb / "Added.gb").write_bytes(b"synthetic added")
+        (box / "Moon copy.gb").write_bytes(b"synthetic moon")
+        (box / "Added copy.gb").write_bytes(b"synthetic added")
+        monkeypatch.setattr(inbox, "contents", counted)
+        for _ in range(3):
+            found = {i["name"]: i for i in check_inbox(c)["items"]}
+            assert {i["state"] for i in found.values()} == {"duplicate"}
+        assert found["Added copy.gb"]["target"] == "gb/Added.gb"
+        assert sorted(reads) == ["Added copy.gb", "Moon copy.gb"]
+
+
 def test_upload(box):
     gb = box.parents[1] / "gb"
     with client() as c:

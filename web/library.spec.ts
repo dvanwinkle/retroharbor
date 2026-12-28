@@ -2039,3 +2039,64 @@ test("read recent activity in plain words", async ({ page }) => {
   );
   await expect(activity.getByRole("button")).toHaveCount(0);
 });
+
+test("a duplicate stays when its copy in the library is gone", async ({
+  page,
+}) => {
+  await page.route("**/api/v1/inbox", async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.items = [
+      {
+        id: 7001,
+        name: "Lantern copy.gb",
+        size: 17,
+        state: "duplicate",
+        system: "",
+        source: "",
+        dump: "",
+        target: "gb/Lantern (Synthetic Long Name for Small Screens).gb",
+        detail:
+          "Already in your library as gb/Lantern (Synthetic Long Name for Small Screens).gb.",
+        game: null,
+        title: null,
+        details: "",
+        changed: 1798016279,
+      },
+    ];
+    await route.fulfill({ response, json });
+  });
+  await page.route("**/api/v1/inbox/7001", (route) =>
+    route.fulfill({
+      status: 409,
+      json: {
+        detail:
+          "The copy in your library is gone, so this file stays. It will be checked again.",
+      },
+    }),
+  );
+  await page.goto(base + "/#inbox");
+  await page.getByLabel("Username").fill("player");
+  await page
+    .getByLabel("Password", { exact: true })
+    .fill("synthetic test password");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page.getByText("Already in library")).toBeVisible();
+  for (const width of [1280, 375]) {
+    await page.setViewportSize({ width, height: 812 });
+    await page.getByRole("button", { name: /^Remove/ }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toContainText("It stays if gb/Lantern");
+    expect(await dialog.evaluate((d) => d.scrollWidth <= d.clientWidth)).toBe(
+      true,
+    );
+    expect(
+      (await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id),
+    ).toEqual([]);
+    await page.screenshot({ path: `test-results/duplicate-${width}.png` });
+    await dialog.getByRole("button", { name: "Remove file" }).click();
+    const alert = page.getByRole("alert");
+    await expect(alert).toContainText("so this file stays");
+    await alert.getByRole("button", { name: "Dismiss" }).click();
+  }
+});
