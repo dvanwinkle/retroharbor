@@ -425,6 +425,74 @@ test("browse IGDB for games and see which are in the library", async ({
   await page.screenshot({ path: "test-results/find-original-phone.png" });
 });
 
+test("a cover that came too late is tried again", async ({ page }) => {
+  const art =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="86"><rect width="120" height="86" fill="teal"/></svg>';
+  let slow = true;
+  let asked = 0;
+  await page.route("**/api/v1/find/systems", (route) =>
+    route.fulfill({
+      json: {
+        configured: true,
+        systems: [{ folder: "gb", name: "Game Boy", until: 2003 }],
+      },
+    }),
+  );
+  await page.route("**/api/v1/find?*", (route) =>
+    route.fulfill({
+      json: {
+        games: [
+          {
+            id: 1,
+            name: "Moon",
+            summary: "A synthetic test game.",
+            year: 1990,
+            genres: ["Puzzle"],
+            developer: "Tide Works",
+            systems: ["Game Boy"],
+            cover: "co1abc",
+            owned: [],
+            wanted: false,
+          },
+        ],
+        more: false,
+      },
+    }),
+  );
+  await page.route("**/api/v1/find/cover/co1abc", (route) => {
+    asked++;
+    return slow
+      ? route.fulfill({ status: 503, json: { detail: "Try again later." } })
+      : route.fulfill({ contentType: "image/svg+xml", body: art });
+  });
+  await page.clock.install();
+  await page.goto(base);
+  await page.getByLabel("Username").fill("player");
+  await page.getByLabel("Password").fill("synthetic test password");
+  await page.getByText("Sign in", { exact: true }).click();
+  await page.getByRole("link", { name: /^Find games/ }).click();
+  const card = page.locator(".card");
+  await expect(card.locator("svg.art")).toBeVisible();
+  await page.screenshot({ path: "test-results/find-cover-late.png" });
+  await page.setViewportSize({ width: 375, height: 812 });
+  await expect(card.locator("svg.art")).toBeVisible();
+  await page.screenshot({ path: "test-results/find-cover-late-phone.png" });
+  expect(asked).toBe(1);
+  await page.clock.fastForward(10_000);
+  await expect.poll(() => asked).toBe(2);
+  await expect(card.locator("svg.art")).toBeVisible();
+  slow = false;
+  // The next timer starts once the browser has seen the failure.
+  await expect(async () => {
+    await page.clock.fastForward(40_000);
+    await expect(card.locator("img.art")).toBeVisible({ timeout: 500 });
+  }).toPass();
+  await page.screenshot({ path: "test-results/find-cover-phone.png" });
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await expect(card.locator("img.art")).toBeVisible();
+  await page.screenshot({ path: "test-results/find-cover.png" });
+});
+
 test("choose what happens when wanted games arrive", async ({ page }) => {
   const want = (id: number, name: string, state: string) => ({
     id,

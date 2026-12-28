@@ -26,14 +26,39 @@ type Filters = {
   page: number;
 };
 
+// Seconds until a cover that did not come is tried again, and once more.
+const RETRIES = [10, 40];
+
 function Art({ game }: { game: Game }) {
   const [failed, setFailed] = useState(false);
+  const src = "/api/v1/find/cover/" + game.cover;
+  useEffect(() => {
+    if (!failed) return;
+    const image = new Image();
+    let tries = 0;
+    let timer = 0;
+    const later = () => {
+      if (tries < RETRIES.length)
+        timer = window.setTimeout(
+          () => (image.src = src),
+          RETRIES[tries++] * 1000,
+        );
+    };
+    image.onload = () => setFailed(false);
+    image.onerror = later;
+    later();
+    return () => {
+      clearTimeout(timer);
+      image.onload = image.onerror = null;
+      image.removeAttribute("src");
+    };
+  }, [failed, src]);
   return game.cover && !failed ? (
     <img
       className="art"
       loading="lazy"
       alt=""
-      src={"/api/v1/find/cover/" + game.cover}
+      src={src}
       onError={() => setFailed(true)}
     />
   ) : (
