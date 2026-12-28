@@ -85,6 +85,7 @@ Any signed-in user can call these. They return only what that user may see.
 | `GET /policies` | Play rules and today's reported seconds |
 | `GET /saves` | Save versions and restores, without contents |
 | `GET /igdb` | Lookup status and matches to review |
+| `GET /igdb/games/{id}?q=` | A library game's current match, and IGDB games on its system to pick from. Without `q` it searches for the file's title. |
 | `GET /firmware` | BIOS file states |
 
 ## Manage
@@ -117,6 +118,7 @@ Any signed-in user can call these. They return only what that user may see.
 | `POST /platforms` | `{"source": "...", "label": "Game Boy"}` | Renames a platform. `source` is a key of `mappings` in `/library`. |
 | `POST /igdb/match` | none | Looks up new games |
 | `POST /igdb/review/{game}` | `{"match": <IGDB ID>}` or `null` | Settles an uncertain match |
+| `POST /igdb/games/{id}` | `{"match": <IGDB ID>}` or `{"match": null}`; `match` is required | Replaces a game's match, whatever it was, or leaves it without one |
 
 ## Building an app
 
@@ -428,6 +430,9 @@ Approving does not put a game on a handheld by itself. Send `device`, the ID of 
 
 - `GET /saves`: `{"versions": [{"id", "person", "game", "name", "sha", "created", "size", "title", "device"}], "restores": [{"id", "version", "state", "device"}]}`
 - `GET /igdb`: `{"configured", "running", "error", "screenshots_waiting", "counts", "review": [{"game", "title", "platform", "candidates": [{"id", "name", "year"}]}]}`. `counts` maps `matched`, `review` and `none` to numbers and leaves out zeros.
+- `GET /igdb/games/{id}`: `{"state", "match", "own": {"details", "cover"}, "search", "games": [{"id", "name", "year", "cover"}]}`. `state` is `matched`, `review`, `none`, or empty when the game was never looked up. `own` says which of the owner's own files win over IGDB. `search` is the text that was searched. `cover` works with `/find/cover/{cover}`.
+
+`POST /igdb/games/{id}` answers `{"state": "matched"}` or `{"state": "none"}` once title, details, cover, rating and screenshots have changed together. It fetches everything first, so allow it up to a minute. It returns 400 when IGDB does not list the game for the library game's system, 409 without IGDB credentials, 502 when IGDB fails and 503 with `Retry-After` when too many requests are waiting. After any of these the old match is unchanged. `null` needs neither credentials nor IGDB. A game's cover can change this way, so fetch it again after a change.
 - `GET /firmware`: `[{"platform", "name", "sha", "state"}]`
 
 ## Suggested first version

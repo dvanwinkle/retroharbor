@@ -58,7 +58,7 @@ RATED = {
 def fake(monkeypatch, shots=(), broken=()):
     searches = []
 
-    def http(url, body=None, headers=None):
+    def http(url, body=None, headers=None, limit=None):
         if url.startswith(igdb.TOKEN_URL):
             assert "client_secret=synthetic0secret" in url
             return b'{"access_token":"token","expires_in":3600}'
@@ -503,7 +503,7 @@ def slow(request, monkeypatch):
     fake(monkeypatch, shots=("sc1",))
     answer, reached, released, answered = igdb.http, Event(), Event(), []
 
-    def http(url, body=None, headers=None):
+    def http(url, body=None, headers=None, limit=None):
         if "/t_720p/" in url:
             reached.set()
             released.wait(15)
@@ -643,3 +643,296 @@ def test_the_server_stops_without_waiting_for_a_slow_lookup(
         assert db.execute("select match,shots from igdb").fetchall() == [(1, None)]
         assert db.execute("select count(*) from screenshots").fetchone() == (0,)
     assert "failed" not in caplog.text
+
+
+NEW_COVER = COVER + b"another"
+OTHER = {
+    "id": 5,
+    "name": "Moon Harbor",
+    "platforms": [33],
+    "summary": "Another synthetic game.",
+    "cover": {"image_id": "co5new"},
+    "age_ratings": [rated("ESRB", "M")],
+    "screenshots": [{"id": 1, "image_id": "new1"}, {"id": 2, "image_id": "new2"}],
+}
+BARE = {"id": 6, "name": "Moon Bare", "platforms": [33, 6]}
+ELSEWHERE = {"id": 7, "name": "Moon Elsewhere", "platforms": [6]}
+
+
+@pytest.fixture
+def shelf(folder, monkeypatch):  # noqa: F811
+    """Moon, matched to IGDB game 1, and the games an administrator can pick
+    instead. `trouble` may give an error for a request."""
+    fake(monkeypatch, shots=("sc1",))
+    answer = igdb.http
+    kit = SimpleNamespace(folder=folder, trouble=lambda url, text: None, asked=[])
+
+    def http(url, body=None, headers=None, limit=None):
+        text = (body or b"").decode()
+        kit.asked.append(url + " " + text)
+        if error := kit.trouble(url, text):
+            raise error
+        if url.endswith("/co5new.png"):
+            return NEW_COVER
+        if ",platforms," in text:
+            wanted = int(text.rsplit("=", 1)[1].strip(" ;"))
+            rows = [g for g in (OTHER, BARE, ELSEWHERE) if g["id"] == wanted]
+            return json.dumps(rows).encode()
+        return answer(url, body, headers)
+
+    monkeypatch.setattr(igdb, "http", http)
+    with client() as c:
+        library(c, folder, ["Moon"])
+        assert look_up(c)["error"] == ""
+        kit.c, kit.game = c, view(c)["games"][0]["id"]
+        kit.url = "/api/v1/igdb/games/" + kit.game
+        yield kit
+
+
+def stored(kit):
+    """Everything that comes from a game's match."""
+    with sqlite3.connect(kit.folder.parents[1] / "data/app.db") as db:
+        return (
+            db.execute("select state,match,rating,shots from igdb").fetchall(),
+            dict(db.execute("select name,body from media")),
+            [x for (x,) in db.execute("select image from screenshots order by 1")],
+        )
+
+
+def test_a_wrong_match_can_be_corrected(shelf):
+    c, pick = shelf.c, lambda match: shelf.c.post(shelf.url, json={"match": match})
+    listed = c.get(shelf.url).json()
+    assert (listed["state"], listed["match"]) == ("matched", 1)
+    assert listed["search"] == "Moon"
+    assert [g["id"] for g in listed["games"]] == [4, 1]
+    assert c.get(shelf.url, params={"q": "Star"}).json()["games"][0]["id"] == 2
+
+    assert pick(5).json() == {"state": "matched"}
+    rows, media, shots = stored(shelf)
+    assert rows == [("matched", 5, "M", 1)] and shots == ["new1", "new2"]
+    assert media["igdb.png"] == NEW_COVER
+    game = view(c)["games"][0]
+    assert (game["title"], game["rating"], game["genre"]) == ("Moon Harbor", "M", "")
+
+    assert pick(6).is_success
+    rows, media, shots = stored(shelf)
+    assert rows == [("matched", 6, "", 1)] and shots == []
+    assert set(media) == {"igdb.json"}, "the old cover does not stay behind"
+    assert not view(c)["games"][0]["cover"]
+    assert c.get("/api/v1/covers/" + shelf.game).status_code == 404
+
+    assert pick(None).json() == {"state": "none"}
+    assert stored(shelf) == ([("none", None, None, None)], {}, [])
+    assert view(c)["games"][0]["title"] == "Moon", "the file name again"
+    c.post("/api/v1/scan")
+    view(c)
+    look_up(c)
+    assert stored(shelf)[0] == [("none", None, None, None)], "the choice sticks"
+    assert pick(5).is_success, "also from none"
+    with sqlite3.connect(shelf.folder.parents[1] / "data/app.db") as db:
+        events = db.execute("select event from audit where event like 'IGDB%'")
+        assert [e.split(" from ")[1] for (e,) in events] == [
+            "1 to 5",
+            "5 to 6",
+            "6 to none",
+            "none to 5",
+        ]
+
+
+def test_a_match_is_checked_on_the_server(shelf):
+    c, before = shelf.c, stored(shelf)
+    for body, code in (
+        ({"match": 7}, 400),  # not on this system
+        ({"match": 99}, 502),  # not on IGDB
+        ({"match": 0}, 422),
+        ({}, 422),
+    ):
+        assert c.post(shelf.url, json=body).status_code == code, body
+    assert c.post("/api/v1/igdb/games/nope", json={"match": 5}).status_code == 404
+    assert c.post("/api/v1/igdb/games/nope", json={"match": None}).status_code == 404
+    assert c.get("/api/v1/igdb/games/nope").status_code == 404
+    adult = {**AUTH, "name": "adult", "role": "standard"}
+    assert c.post("/api/v1/people", json=adult).is_success
+    c.post("/api/v1/auth/login", json={**AUTH, "name": "adult"})
+    assert c.get(shelf.url).status_code == 403
+    assert c.post(shelf.url, json={"match": 5}).status_code == 403
+    assert c.post(shelf.url, json={"match": None}).status_code == 403
+    assert stored(shelf) == before
+
+
+@pytest.mark.parametrize(
+    "part", ["/platforms", ",platforms,", "/co5new.png", "/new2.jpg"]
+)
+def test_a_failure_partway_keeps_the_old_match(shelf, part):
+    before = stored(shelf)
+    down = igdb.Failed("Could not reach IGDB.")
+    shelf.trouble = lambda url, text: down if part in url + text else None
+    reply = shelf.c.post(shelf.url, json={"match": 5})
+    assert (reply.status_code, reply.json()["detail"]) == (502, str(down))
+    assert stored(shelf) == before
+
+
+def test_a_correction_waits_for_igdb_without_holding_the_database(shelf):
+    path = shelf.folder.parents[1] / "data/app.db"
+    written = []
+
+    def trouble(url, text):
+        with sqlite3.connect(path, timeout=0) as db:
+            db.execute("insert or replace into settings values('synthetic','1')")
+        written.append(url)
+
+    shelf.trouble = trouble
+    assert shelf.c.post(shelf.url, json={"match": 5}).is_success
+    assert len(written) >= 6, "sign-in, system, game, cover and two screenshots"
+
+
+def test_a_missing_screenshot_is_left_for_the_next_lookup(shelf):
+    gone = igdb.Missing("IGDB answered 404.")
+    shelf.trouble = lambda url, text: gone if "/new2.jpg" in url else None
+    assert shelf.c.post(shelf.url, json={"match": 5}).is_success
+    rows, _, shots = stored(shelf)
+    assert rows == [("matched", 5, "M", None)] and shots == ["new1"]
+
+
+def test_no_match_needs_no_igdb(shelf):
+    c = shelf.c
+    shelf.trouble = lambda url, text: igdb.Failed("Could not reach IGDB.")
+    assert c.get(shelf.url).status_code == 502
+    assert c.post("/api/v1/igdb/forget").is_success
+    shelf.asked.clear()
+    for reply in (c.get(shelf.url), c.post(shelf.url, json={"match": 5})):
+        assert reply.status_code == 409
+        assert "credentials in Settings" in reply.json()["detail"]
+    assert c.post(shelf.url, json={"match": None}).is_success
+    assert not shelf.asked and not view(c)["games"][0]["cover"]
+
+
+def test_the_owners_files_survive_a_correction(shelf):
+    c = shelf.c
+    (shelf.folder / "Moon.gb.json").write_text('{"title": "My Moon", "rating": "E"}')
+    (shelf.folder / "Moon.gb.png").write_bytes(COVER)
+    c.post("/api/v1/scan")
+    view(c)
+    for match in (5, 6, None):
+        assert c.post(shelf.url, json={"match": match}).is_success
+        game = view(c)["games"][0]
+        assert (game["title"], game["rating"]) == ("My Moon", "E")
+        assert c.get("/api/v1/covers/" + shelf.game).content == COVER
+        assert set(stored(shelf)[1]) == {"game.json", "game.png"}
+    assert c.get(shelf.url).json()["own"] == {"details": True, "cover": True}
+
+
+def test_too_many_waiting_requests_are_refused(shelf, monkeypatch):
+    reached, released = [], Event()
+
+    def trouble(url, text):
+        reached.append(url)
+        released.wait(15)
+
+    shelf.trouble = trouble
+    asking = [Thread(target=shelf.c.get, args=(shelf.url,)) for _ in range(igdb.ROOM)]
+    for t in asking:
+        t.start()
+    until(lambda: len(reached) == igdb.ROOM)
+    reply = shelf.c.get(shelf.url)
+    released.set()
+    for t in asking:
+        t.join()
+    assert reply.status_code == 503 and reply.headers["retry-after"]
+
+
+def test_a_choice_wins_over_a_lookup_running_at_the_same_moment(shelf):
+    """The lookup already holds its own answer when the administrator chooses."""
+    c, chosen = shelf.c, []
+    with sqlite3.connect(shelf.folder.parents[1] / "data/app.db") as db:
+        for table in ("igdb", "media", "screenshots"):
+            db.execute("delete from " + table)
+
+    def trouble(url, text):
+        if url.endswith("/co1abc.png") and not chosen:
+            chosen.append(c.post(shelf.url, json={"match": 5}).status_code)
+
+    shelf.trouble = trouble
+    assert look_up(c)["error"] == "" and chosen == [200]
+    rows, media, shots = stored(shelf)
+    assert rows == [("matched", 5, "M", 1)] and shots == ["new1", "new2"]
+    assert media["igdb.png"] == NEW_COVER
+
+
+def test_a_review_finished_elsewhere_is_not_overwritten(shelf):
+    c, chosen = shelf.c, []
+    with sqlite3.connect(shelf.folder.parents[1] / "data/app.db") as db:
+        db.execute("update igdb set state='review',candidates='[{\"id\": 2}]'")
+
+    def trouble(url, text):
+        if "where id = 2;" in text and not chosen:
+            chosen.append(c.post(shelf.url, json={"match": 5}).status_code)
+
+    shelf.trouble = trouble
+    reply = c.post("/api/v1/igdb/review/" + shelf.game, json={"match": 2})
+    assert (chosen, reply.status_code) == ([200], 404)
+    assert stored(shelf)[0] == [("matched", 5, "M", 1)]
+
+
+def test_rules_handhelds_and_wants_follow_the_new_match(shelf):
+    c, path = shelf.c, shelf.folder.parents[1] / "data/app.db"
+    limits = {"esrb": "T", "pegi": "12", "unknown": True}
+    child = {**AUTH, "name": "kid", "role": "child", "rules": limits}
+    kid = c.post("/api/v1/people", json=child).json()["id"]
+    pocket = c.post("/api/v1/collections", json={"name": "P", "games": [shelf.game]})
+    for key, person in (("kid1", kid), ("own1", None), ("idle1", None)):
+        with sqlite3.connect(path) as db:
+            db.execute(
+                "insert into devices(id,name,token,state) values(?,?,?,'pending')",
+                (key, key, key),
+            )
+        device = "/api/v1/devices/" + key
+        assert c.post(device + "/access/approve").is_success
+        assert c.post(device + "/owner", json={"person": person}).is_success
+        if key == "own1":
+            to = {"collection": pocket.json()["id"]}
+            assert c.post(device + "/assign", json=to).is_success
+    with sqlite3.connect(path) as db:
+        db.executemany(
+            "insert into wants(id,name,system,systems,folders) values(?,?,'','[]','[\"gb\"]')",
+            [(1, "Moon"), (5, "Moon Harbor")],
+        )
+    own = {s["device"]: s["id"] for s in c.get("/api/v1/collections").json()}
+    add = {"add": [shelf.game]}  # approves it for the child as well
+    assert c.post(f"/api/v1/collections/{own['kid1']}", json=add).is_success
+
+    def now():
+        with sqlite3.connect(path) as db:
+            files = db.execute("select device from desired order by 1").fetchall()
+            extras = db.execute(
+                "select device,kind from extras order by 1,2"
+            ).fetchall()
+            revisions = dict(db.execute("select id,revision from devices"))
+        wants = {w["id"]: w["state"] for w in c.get("/api/v1/wants").json()["items"]}
+        return [x for (x,) in files], extras, revisions, wants
+
+    files, extras, before, wants = now()
+    assert files == ["kid1", "own1"] and wants == {1: "arrived", 5: "waiting"}
+    assert extras.count(("own1", "png")) == 1
+
+    assert c.post(shelf.url, json={"match": 5}).is_success  # rated M
+    files, _, after, wants = now()
+    assert files == ["own1"], "the rules now keep it from the child"
+    assert wants == {1: "waiting", 5: "arrived"}
+    assert after["own1"] == before["own1"] + 1
+    assert after["idle1"] == before["idle1"], "it does not have the game"
+
+    assert c.post(shelf.url, json={"match": 5}).is_success
+    assert now()[2] == after, "nothing changed for any handheld"
+
+    assert c.post(shelf.url, json={"match": 6}).is_success  # no cover, no rating
+    files, extras, _, _ = now()
+    assert files == ["kid1", "own1"]
+    assert extras == [("kid1", "json"), ("own1", "json")]
+
+
+def test_an_odd_answer_is_not_a_server_error(shelf, monkeypatch):
+    before = stored(shelf)
+    monkeypatch.setitem(OTHER, "genres", 7)
+    reply = shelf.c.post(shelf.url, json={"match": 5})
+    assert (reply.status_code, stored(shelf)) == (502, before)

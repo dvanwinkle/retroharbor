@@ -215,6 +215,7 @@ def register(
             ).first()
             if not row:
                 raise HTTPException(404, "Not assigned")
+            body: bytes | None
             if row.kind == "bios":
                 try:
                     body = read(root, ".retroharbor/bios/" + row.name, 32 << 20)
@@ -224,7 +225,7 @@ def register(
                 body = c.exec_driver_sql(
                     "select body from media where game=? and kind=?",
                     (row.game, row.kind),
-                ).scalar_one()
-            if hashlib.sha256(body).hexdigest() != row.sha:
+                ).scalar()
+            if body is None or hashlib.sha256(body).hexdigest() != row.sha:
                 raise HTTPException(409, "Reassign collection")
             return Response(body, media_type="application/octet-stream")

@@ -1590,3 +1590,108 @@ test("find games and backups without typing accents", async ({ page }) => {
   await page.getByLabel("Filter backups").fill("cafés");
   await expect(backups).toHaveCount(0);
 });
+
+test("correct a wrong IGDB match", async ({ page }) => {
+  const sent: unknown[] = [];
+  const searched: (string | null)[] = [];
+  let match: number | null = 1;
+  let down = false;
+  await page.route("**/api/v1/library?*", async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    if (json.games?.length) {
+      json.games[0].title = match === 1 ? "Wrong Moon" : "Right Moon";
+      json.games[0].cover = match === 1 ? 1 : 0;
+    }
+    await route.fulfill({ response, json });
+  });
+  await page.route("**/api/v1/covers/*", (route) =>
+    route.fulfill({ path: "public/icon192.png" }),
+  );
+  await page.route("**/api/v1/find/cover/*", (route) =>
+    route.fulfill({ path: "public/icon192.png" }),
+  );
+  await page.route("**/api/v1/igdb/games/*", (route) => {
+    if (down)
+      return route.fulfill({
+        status: 502,
+        json: { detail: "Could not reach IGDB." },
+      });
+    const request = route.request();
+    if (request.method() === "POST") {
+      const body = request.postDataJSON();
+      sent.push(body);
+      match = body.match;
+      return route.fulfill({ json: { state: match ? "matched" : "none" } });
+    }
+    const q = new URL(request.url()).searchParams.get("q");
+    searched.push(q);
+    return route.fulfill({
+      json: {
+        state: match ? "matched" : "none",
+        match,
+        own: { details: false, cover: true },
+        search: q || "Moon",
+        games: [
+          { id: 1, name: "Wrong Moon", year: 2024, cover: "co1abc" },
+          {
+            id: 5,
+            name: "Right Moon: The Long Synthetic Subtitle of the Harbor",
+            year: 1990,
+            cover: null,
+          },
+        ],
+      },
+    });
+  });
+  await page.goto(base);
+  await page.getByLabel("Username").fill("player");
+  await page.getByLabel("Password").fill("synthetic test password");
+  await page.getByText("Sign in", { exact: true }).click();
+  const card = page.locator(".card .open").first();
+  await card.click();
+  await expect(
+    page.getByRole("dialog", { name: "Wrong Moon" }).locator("img.art"),
+  ).toBeVisible();
+  const change = page.getByRole("button", { name: "Change IGDB match" });
+  await change.click();
+  const dialog = page.getByRole("dialog", { name: /^IGDB match for/ });
+  await expect(dialog.getByLabel("Search IGDB")).toHaveValue("Moon");
+  await expect(dialog.getByText("Your own cover file is used")).toBeVisible();
+  await expect(dialog.getByText("Current", { exact: true })).toBeVisible();
+  for (const width of [1280, 375]) {
+    await page.setViewportSize({ width, height: 812 });
+    expect(await dialog.evaluate((d) => d.scrollWidth <= d.clientWidth)).toBe(
+      true,
+    );
+    expect(
+      (await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id),
+    ).toEqual([]);
+    await page.screenshot({ path: `test-results/match-${width}.png` });
+  }
+  await dialog.getByLabel("Search IGDB").fill("Right");
+  await dialog.getByRole("button", { name: "Search", exact: true }).click();
+  await expect.poll(() => searched).toEqual(["", "Right"]);
+
+  // A failure is explained and leaves the choice open.
+  const right = dialog.getByRole("button", { name: /^Use this: Right Moon/ });
+  down = true;
+  await right.click();
+  await expect(dialog.getByRole("alert")).toContainText(
+    "Could not reach IGDB.",
+  );
+  down = false;
+  await right.click();
+  await expect(dialog.getByRole("status")).toContainText(
+    "now matched to Right Moon",
+  );
+  await dialog.getByRole("button", { name: "Done" }).click();
+  const detail = page.getByRole("dialog", { name: "Right Moon" });
+  await expect(detail.locator("svg.art")).toBeVisible();
+  await expect(detail.locator("img.art")).toHaveCount(0);
+
+  await change.click();
+  await dialog.getByRole("button", { name: "None of these" }).click();
+  await expect(dialog.getByRole("status")).toContainText("no IGDB match now");
+  expect(sent).toEqual([{ match: 5 }, { match: null }]);
+});

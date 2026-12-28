@@ -183,6 +183,14 @@ def resync_person(c: Connection, person: int) -> None:
         sync(c, device.id)
 
 
+def resync_all(c: Connection) -> None:
+    """Sync every handheld that a change to a game's details or rating affects."""
+    for device in c.exec_driver_sql(
+        "select id from devices where state='approved'"
+    ).all():
+        sync(c, device.id)
+
+
 def refresh(db: Engine) -> None:
     """Sync handhelds whose games, details or firmware changed on the server,
     for example after a scan. The rest are left alone."""

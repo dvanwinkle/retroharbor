@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { applyExceptions, open, type Entry } from "./Policy";
 import type { FamilyData, GameRequest } from "./Family";
+import { MatchDialog } from "./Igdb";
 import { linked } from "./Requests";
 import { Cover, Modal, plural, useAction, useConfirm, type Api } from "./ui";
 
@@ -112,6 +113,11 @@ export function Library({
   const [confirmation, confirm] = useConfirm();
   const [selected, select] = useState<string[]>([]);
   const [detail, setDetail] = useState<Game>();
+  const [matching, setMatching] = useState<Game>();
+  // A new match can change the picture behind a cover's address.
+  const [changed, setChanged] = useState<Record<string, number>>({});
+  const art = (id: string) =>
+    "/api/v1/covers/" + id + (changed[id] ? "?v=" + changed[id] : "");
   const [dialog, setDialog] = useState<
     "collect" | "rules" | "link" | "rename"
   >();
@@ -484,7 +490,7 @@ export function Library({
                             className="art"
                             loading="lazy"
                             alt=""
-                            src={"/api/v1/covers/" + g.id}
+                            src={art(g.id)}
                           />
                         ) : (
                           <Cover id={g.id} />
@@ -593,11 +599,24 @@ export function Library({
       {detail && (
         <Detail
           game={detail}
+          art={art(detail.id)}
+          onMatch={() => setMatching(detail)}
           collections={data.collections}
           selected={selected.includes(detail.id)}
           onToggle={() => toggle(visible.indexOf(detail), false)}
           onRemove={() => void removeMissing(detail)}
           onClose={() => setDetail(undefined)}
+        />
+      )}
+      {matching && (
+        <MatchDialog
+          api={api}
+          game={matching}
+          onChanged={() => {
+            setChanged((all) => ({ ...all, [matching.id]: Date.now() }));
+            refresh();
+          }}
+          onClose={() => setMatching(undefined)}
         />
       )}
       {dialog === "collect" && (
@@ -760,6 +779,8 @@ export function Library({
 
 function Detail({
   game,
+  art,
+  onMatch,
   collections,
   selected,
   onToggle,
@@ -767,6 +788,8 @@ function Detail({
   onClose,
 }: {
   game: Game;
+  art: string;
+  onMatch: () => void;
   collections: Shelf[];
   selected: boolean;
   onToggle: () => void;
@@ -795,7 +818,7 @@ function Detail({
   return (
     <Modal title={game.title} onClose={onClose} className="drawer">
       {game.cover ? (
-        <img className="art" alt="" src={"/api/v1/covers/" + game.id} />
+        <img className="art" alt="" src={art} />
       ) : (
         <Cover id={game.id} />
       )}
@@ -834,6 +857,9 @@ function Detail({
       <div className="actions">
         <button className={selected ? "quiet" : ""} onClick={onToggle}>
           {selected ? "Deselect" : "Select"}
+        </button>
+        <button className="quiet" onClick={onMatch}>
+          Change IGDB match
         </button>
         {!game.copies && (
           <button className="danger" onClick={onRemove}>

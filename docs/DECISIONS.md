@@ -321,3 +321,13 @@ Migrations were meant to run in one transaction, but Python's SQLite driver open
 The server does not answer while it copies. Docker alone and Compose only mark such a container unhealthy, but Swarm replaces it, which would start the copy again without end. The image's start period is therefore 10 minutes. A crash still ends the container at once; only a server that hangs during its start is noticed later.
 
 A version that finds a schema it does not know stops, says so and names the newest copy it can use. Going back stays a manual step, because it discards everything since the update. There are no downgrade migrations.
+
+## 052 · Let the administrator correct an IGDB match
+
+A match could only be chosen while a game waited for review, so a wrong one could not be undone without writing a details file. The administrator can now search IGDB from a game's page and pick another game on its system, or none, whatever state the game is in. The server checks the choice against the platforms IGDB lists for the game. When IGDB does not know the library folder, there is nothing to check against and any game is accepted.
+
+Details, cover, rating and screenshots are all fetched before one transaction replaces them, together with the audit entry and the handhelds' new contents. Any failure to reach IGDB or its image server leaves the old match whole. A picture IGDB says it does not have is not a failure: a missing cover is cleared, and a missing screenshot is tried again at the next lookup. Only rows that came from IGDB are cleared, so the owner's own files stay. Lookups skip every game that has an answer, including none, and one already under way drops its result if the administrator chose first. At most four of these requests wait for IGDB, for the reason in decision 049.
+
+The new rating counts at once: it can take a game off a child's handheld or allow it. Handhelds whose contents stay the same do not sync. The want list follows the match. A game without a match still counts by its title (decision 031). A game already sent to a collection stays there.
+
+A handheld fills only empty fields (decisions 010 and 020) and never replaces a value, so it keeps a title, detail or cover it already shows. The screen and README say so. Replacing them would need the agent to prove that a value is its own, which is left for later.
