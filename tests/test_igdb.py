@@ -563,6 +563,34 @@ def test_a_game_filed_during_a_lookup_is_looked_up_after_it(folder, slow, monkey
         assert counts(c) == {"matched": 1} and not box.process()
 
 
+def test_a_lookup_that_just_ended_is_not_repeated(folder, slow, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(inbox.Inbox, "worker", lambda self, stop, fill: None)
+    asked = []
+    monkeypatch.setattr(igdb, "match", lambda *args: asked.append(args) or {})
+    with client() as c:
+        library(c, folder, [])
+        box = c.app.state.archive.box
+        (slow.box / "Moon.gb").write_bytes(b"synthetic moon")
+        box.process()
+        game = view(c)["games"][0]["id"]
+        begin = box.lookups.start
+
+        def late(work):
+            # Another lookup ends between the check and the start of this one.
+            box.unanswered = {game}
+            return begin(work)
+
+        monkeypatch.setattr(box.lookups, "start", late)
+        assert box.lookup()
+        wait(c)
+        assert not asked
+        box.unanswered = set()
+        monkeypatch.setattr(box.lookups, "start", begin)
+        assert box.lookup()
+        wait(c)
+        assert len(asked) == 1
+
+
 def test_a_failed_lookup_is_not_repeated_at_once(folder, slow, monkeypatch):  # noqa: F811
     monkeypatch.setattr(inbox.Inbox, "worker", lambda self, stop, fill: None)
     working = igdb.http

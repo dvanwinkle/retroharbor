@@ -742,26 +742,33 @@ class Inbox:
         finally:
             os.close(folder)
 
+    def unknown(self, c: Connection) -> bool:
+        """Whether a filed game still has to be looked up. One that IGDB could
+        not answer for waits until a lookup is due for another game, or the
+        owner starts one."""
+        waiting = c.exec_driver_sql(
+            """select distinct f.game from inbox i join files f on f.sha=i.sha and f.present=1
+            where i.state='filed' and f.game is not null and not exists(select 1 from igdb g where g.game=f.game)
+            and not exists(select 1 from media m where m.game=f.game and m.kind='json' and m.name not like 'igdb.%')
+            and not exists(select 1 from jobs where state in ('queued','running'))"""
+        ).scalars()
+        return not self.unanswered.issuperset(waiting)
+
     def lookup(self) -> bool:
         """Fetch IGDB details for filed games once the scan has added them, in
         the background. True while a filed game waits for a lookup, including
         one that was already running when the game was filed."""
         with self.db.connect() as c:
-            waiting = c.exec_driver_sql(
-                """select distinct f.game from inbox i join files f on f.sha=i.sha and f.present=1
-                where i.state='filed' and f.game is not null and not exists(select 1 from igdb g where g.game=f.game)
-                and not exists(select 1 from media m where m.game=f.game and m.kind='json' and m.name not like 'igdb.%')
-                and not exists(select 1 from jobs where state in ('queued','running'))"""
-            ).scalars()
-            # One that IGDB could not answer for waits until a lookup is due for
-            # another game, or the owner starts one.
-            due = not self.unanswered.issuperset(waiting)
-            found = igdb.credentials(c) if due else None
+            found = igdb.credentials(c) if self.unknown(c) else None
         if not found or time.monotonic() < self.lookup_due:
             return False
         client = igdb.Client(*found)
 
         def work(stop: Event) -> None:
+            # A lookup that ended since the check above may have settled it.
+            with self.db.connect() as c:
+                if not self.unknown(c):
+                    return
             try:
                 self.unanswered = set(igdb.match(self.db, client, stop))
             except InterruptedError:
