@@ -114,7 +114,7 @@ Any signed-in user can call these. They return only what that user may see.
 | `POST /requests/{person}/{offer}/{action}` | `{"was": "pending", "device": "d1"}`, both optional | Decides a request, or changes a decision. `action` is `approved` or `declined`. `device` puts an approved game on that handheld. |
 | `POST /fulfillment/{offer}` | `{"game": "<id>"}` | Links a library game to an approved title and sends it to the handhelds chosen for it |
 | `POST /share` | `{"people": [1], "collection": 1}` or a `title` | Shares games with players |
-| `POST /policies/{person}/extend` | none | Adds 15 minutes of play time |
+| `POST /policies/{person}/extend` | none | Allows play for the next 15 minutes. Saving rules does not end it |
 | `POST /platforms` | `{"source": "...", "label": "Game Boy"}` | Renames a platform. `source` is a key of `mappings` in `/library`. |
 | `POST /igdb/match` | none | Looks up new games |
 | `POST /igdb/review/{game}` | `{"match": <IGDB ID>}` or `null` | Settles an uncertain match |

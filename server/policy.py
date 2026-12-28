@@ -133,7 +133,7 @@ def register(admin: APIRouter, api: APIRouter, db: Engine) -> None:
             ).first():
                 raise HTTPException(404, "Unknown player")
             rev = c.exec_driver_sql(
-                "insert into policies values(?,?,1,0) on conflict(person) do update set rules=excluded.rules,revision=revision+1,extension=0 returning revision",
+                "insert into policies values(?,?,1,0) on conflict(person) do update set rules=excluded.rules,revision=revision+1 returning revision",
                 (person, form.model_dump_json()),
             ).scalar_one()
             c.exec_driver_sql(

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Meter, Pill, duration, useAction, type Api } from "./ui";
 
 export type Rules = {
@@ -61,6 +61,15 @@ export function applyExceptions(
   return { ...rules, allow, deny };
 }
 
+/** The latest saved rules, keeping every field changed here since `base`. */
+function keepEdits(mine: Rules, base: Rules, latest: Rules): Rules {
+  const edited = Object.entries(mine).filter(
+    ([key, value]) =>
+      JSON.stringify(value) !== JSON.stringify(base[key as keyof Rules]),
+  );
+  return { ...latest, ...Object.fromEntries(edited) };
+}
+
 let titleCache: Promise<Record<string, string>> | undefined;
 function titles(api: Api) {
   titleCache ??= api<{ games: { id: string; title: string }[] }>("library")
@@ -118,7 +127,14 @@ export function Policy({
   const [names, setNames] = useState<Record<string, string>>({});
   const [saved, setSaved] = useState("");
   const { run, busy, alert } = useAction();
-  useEffect(() => setRules(entry?.rules ?? open), [entry?.revision]);
+  const base = useRef(rules);
+  useEffect(() => {
+    // Extra time also makes a new revision, so this can run during an edit.
+    const before = base.current;
+    const latest = entry?.rules ?? open;
+    base.current = latest;
+    setRules((mine) => keepEdits(mine, before, latest));
+  }, [entry?.revision]);
   const exceptions = rules.allow.length + rules.deny.length;
   useEffect(() => {
     if (exceptions) void titles(api).then(setNames, () => {});

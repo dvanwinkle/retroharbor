@@ -1110,3 +1110,21 @@ def test_firmware_is_added_once_per_handheld(home):
     assert sorted(firmware()) == sorted((name, rest[0]) for name in names)
     assert c.post(shelf, json={"remove": rest}).is_success
     assert firmware() == []
+
+
+def test_saving_rules_keeps_extra_time(folder):  # noqa: F811
+    with client() as c:
+        c.post(API + "/auth/setup", json=AUTH)
+        kid = {"name": "Wren", "password": AUTH["password"], "role": "child"}
+        c.post(API + "/people", json={**kid, "rules": {"daily": 30}})
+        entry = c.get(API + "/policies").json()[0]
+        url = f"{API}/policies/{entry['person']}"
+        assert entry["extension"] == 0
+        assert c.post(url + "/extend").is_success
+        given = c.get(API + "/policies").json()[0]
+        assert given["extension"] > 0 and given["rules"] == entry["rules"]
+        assert c.post(url, json={**entry["rules"], "daily": 45}).is_success
+        saved = c.get(API + "/policies").json()[0]
+        assert saved["extension"] == given["extension"]
+        assert saved["rules"]["daily"] == 45
+        assert saved["revision"] == given["revision"] + 1

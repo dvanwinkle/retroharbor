@@ -1784,3 +1784,68 @@ test("an upload a proxy refuses says what to do instead", async ({ page }) => {
     await page.screenshot({ path: `test-results/refused-${width}.png` });
   }
 });
+
+test("extra time and unsaved play rules do not undo each other", async ({
+  page,
+}) => {
+  await page.goto(base + "/#family");
+  await page.getByLabel("Username").fill("player");
+  await page
+    .getByLabel("Password", { exact: true })
+    .fill("synthetic test password");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.getByLabel("Player username").fill("heron");
+  await page.getByLabel("Player password").fill("synthetic child password");
+  await page.getByText("Create player").click();
+  const heron = page.getByRole("article", { name: "heron" });
+  const daily = heron.getByLabel("Daily limit");
+  const save = heron.getByRole("button", { name: "Save rules" });
+  await heron.getByText("Play rules · not set up").click();
+  await daily.fill("60");
+  await save.click();
+  await expect(heron.getByText("Play rules · revision 1")).toBeVisible();
+
+  await daily.fill("45");
+  await heron.getByRole("button", { name: "+15 min now" }).click();
+  await expect(heron.getByText("Play rules · revision 2")).toBeVisible();
+  await expect(daily).toHaveValue("45");
+  const extra = heron.getByText(/^Extra time/);
+  await expect(extra).toBeVisible();
+
+  // Someone else's change to another field comes in beside the edit.
+  await page.evaluate(async () => {
+    const entries = await (await fetch("/api/v1/policies")).json();
+    const entry = entries.find(
+      (e: { rules: { daily: number } }) => e.rules.daily === 60,
+    );
+    await fetch("/api/v1/policies/" + entry.person, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Requested-With": "web",
+      },
+      body: JSON.stringify({ ...entry.rules, weekly: 300 }),
+    });
+  });
+  await expect(heron.getByLabel("Weekly limit")).toHaveValue("300", {
+    timeout: 20000,
+  });
+  await expect(daily).toHaveValue("45");
+
+  await save.click();
+  await expect(heron.getByText("Play rules · revision 4")).toBeVisible();
+  await expect(extra).toBeVisible();
+  for (const width of [1280, 375]) {
+    await page.setViewportSize({ width, height: 812 });
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    ).toBe(true);
+  }
+  await page.reload();
+  await heron.getByText("Play rules · revision 4").click();
+  await expect(daily).toHaveValue("45");
+  await expect(heron.getByLabel("Weekly limit")).toHaveValue("300");
+  await expect(extra).toBeVisible();
+});
