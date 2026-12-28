@@ -11,6 +11,21 @@ import {
 } from "./ui";
 
 type Item = { id: number; name: string; kind?: string };
+export type GameRequest = {
+  offer: number;
+  person: number;
+  title: string;
+  name: string;
+  status: string;
+  game: string | null;
+  handhelds: Handheld[];
+};
+export type Handheld = {
+  id: string;
+  name: string;
+  state: string;
+  reason?: string;
+};
 export type FamilyData = {
   people: (Item & { role: string })[];
   devices: {
@@ -19,14 +34,7 @@ export type FamilyData = {
     person: number | null;
     revision: number;
   }[];
-  requests: {
-    offer: number;
-    person: number;
-    title: string;
-    name: string;
-    status: string;
-    game: string | null;
-  }[];
+  requests: GameRequest[];
   waiting: { id: number; title: string }[];
   games: number;
   unrated: number;

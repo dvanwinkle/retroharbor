@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { FamilyData } from "./Family";
+import type { FamilyData, GameRequest, Handheld } from "./Family";
 import type { Game } from "./Library";
 import {
   Modal,
@@ -11,7 +11,32 @@ import {
   type Api,
 } from "./ui";
 
-type Entry = FamilyData["requests"][number];
+/** Where an approved game is, or why a handheld doesn't get it. */
+function whereabouts(handhelds: Handheld[]) {
+  if (!handhelds.length)
+    return "Not on a handheld yet. Add it to one under Collections.";
+  return handhelds
+    .map(({ name, state, reason }) =>
+      state === "installed"
+        ? `On ${name}.`
+        : state === "queued"
+          ? `Goes to ${name} at its next sync.`
+          : state === "missing"
+            ? `Goes to ${name} once it has a game file.`
+            : state === "blocked"
+              ? `Can’t go to ${name}: play rules block it.`
+              : `Not on ${name} yet.${reason ? " " + reason : ""}`,
+    )
+    .join(" ");
+}
+
+/** What linking a file did for each player with an approval. */
+export function linked(requests: GameRequest[]) {
+  return [
+    "Game linked.",
+    ...requests.map((r) => `${r.name}: ${whereabouts(r.handhelds)}`),
+  ].join(" ");
+}
 
 export function Requests({
   api,
@@ -25,21 +50,35 @@ export function Requests({
   const { run, busy, alert } = useAction();
   const [confirmation, confirm] = useConfirm();
   const [all, setAll] = useState(false);
+  const [notice, tell] = useState("");
   const [linking, setLinking] = useState<{ id: number; title: string }>();
   if (!family) return <Skeleton />;
   const pending = family.requests.filter((r) => r.status === "pending");
   const decided = family.requests.filter((r) => r.status !== "pending");
-  const decide = (r: Entry, action: string) =>
+  const decide = (r: GameRequest, action: string, device?: string) =>
     void run(async () => {
+      tell("");
       try {
-        await api("requests/" + r.person + "/" + r.offer + "/" + action, {
-          was: r.status,
-        });
+        const { handhelds } = await api<{ handhelds: Handheld[] }>(
+          "requests/" + r.person + "/" + r.offer + "/" + action,
+          { was: r.status, device },
+        );
+        if (action === "approved")
+          tell(`${r.title} approved for ${r.name}. ${whereabouts(handhelds)}`);
       } finally {
         reload(); // it may have changed since this list was loaded
       }
     });
-  async function takeBack(r: Entry) {
+  const approval = (r: GameRequest, small = "") => (
+    <Approval
+      request={r}
+      devices={family.devices.filter((d) => d.person === r.person)}
+      busy={busy}
+      small={small}
+      onApprove={(device) => decide(r, "approved", device)}
+    />
+  );
+  async function takeBack(r: GameRequest) {
     const child =
       family?.people.find((p) => p.id === r.person)?.role === "child";
     if (
@@ -78,6 +117,7 @@ export function Requests({
       </section>
       {alert}
       {confirmation}
+      <p role="status">{notice}</p>
       <section className="panel">
         <h2>Waiting for you</h2>
         {!pending.length ? (
@@ -94,9 +134,7 @@ export function Requests({
                   <small>Requested by {r.name}</small>
                 </span>
                 <span className="row">
-                  <button disabled={busy} onClick={() => decide(r, "approved")}>
-                    Approve
-                  </button>
+                  {approval(r)}
                   <button
                     className="quiet"
                     disabled={busy}
@@ -150,7 +188,11 @@ export function Requests({
                 </Pill>
                 <span>
                   <b>{r.title}</b>
-                  <small>{r.name}</small>
+                  <small>
+                    {r.name}
+                    {r.status === "approved" &&
+                      " · " + whereabouts(r.handhelds)}
+                  </small>
                 </span>
                 {r.status === "approved" && (
                   <button
@@ -162,16 +204,7 @@ export function Requests({
                     Take back
                   </button>
                 )}
-                {r.status === "declined" && (
-                  <button
-                    className="quiet small"
-                    disabled={busy}
-                    aria-label={`Approve ${r.title} for ${r.name}`}
-                    onClick={() => decide(r, "approved")}
-                  >
-                    Approve
-                  </button>
-                )}
+                {r.status === "declined" && approval(r, "quiet small")}
               </li>
             ))}
           </ul>
@@ -187,13 +220,74 @@ export function Requests({
           api={api}
           offer={linking}
           onClose={() => setLinking(undefined)}
-          onDone={() => {
+          onDone={(requests) => {
             setLinking(undefined);
+            tell(linked(requests));
             reload();
           }}
         />
       )}
     </>
+  );
+}
+
+/** Approves a game, and puts it on one of the player's handhelds if they have
+ * any. With several, none is picked for the administrator unless the player
+ * already added the game to one. */
+function Approval({
+  request,
+  devices,
+  busy,
+  small,
+  onApprove,
+}: {
+  request: GameRequest;
+  devices: FamilyData["devices"];
+  busy: boolean;
+  small: string;
+  onApprove: (device?: string) => void;
+}) {
+  const picked =
+    devices.length === 1 ? devices[0].id : (request.handhelds[0]?.id ?? "");
+  return (
+    <form
+      className="row"
+      onSubmit={(e) => {
+        e.preventDefault();
+        const device = new FormData(e.currentTarget).get("device");
+        onApprove(device && device !== "none" ? String(device) : undefined);
+      }}
+    >
+      {devices.length > 0 && (
+        <select
+          // A changed list of handhelds must not move the choice to another.
+          key={devices.map((d) => d.id).join() + picked}
+          name="device"
+          required
+          defaultValue={picked}
+          aria-label={`Handheld for ${request.title}, ${request.name}`}
+        >
+          <option value="" disabled>
+            Choose a handheld
+          </option>
+          {devices.map((d) => (
+            <option key={d.id} value={d.id}>
+              Add to {d.name}
+            </option>
+          ))}
+          <option value="none">Don’t add to a handheld</option>
+        </select>
+      )}
+      <button
+        className={small}
+        disabled={busy}
+        aria-label={
+          small ? `Approve ${request.title} for ${request.name}` : undefined
+        }
+      >
+        Approve
+      </button>
+    </form>
   );
 }
 
@@ -206,7 +300,7 @@ function LinkPicker({
   api: Api;
   offer: { id: number; title: string };
   onClose: () => void;
-  onDone: () => void;
+  onDone: (requests: GameRequest[]) => void;
 }) {
   const [query, setQuery] = useState(offer.title);
   const [games, setGames] = useState<Game[]>();
@@ -260,15 +354,17 @@ function LinkPicker({
                       points: [
                         "Every approved request for " +
                           offer.title +
-                          " gets this game.",
+                          " gets this game, on the handheld chosen when you approved it.",
                         "Players are notified that it is available.",
                       ],
                       confirm: "Link game",
                     })
                   )
                     await run(async () => {
-                      await api("fulfillment/" + offer.id, { game: g.id });
-                      onDone();
+                      const { requests } = await api<{
+                        requests: GameRequest[];
+                      }>("fulfillment/" + offer.id, { game: g.id });
+                      onDone(requests);
                     });
                 }}
               >

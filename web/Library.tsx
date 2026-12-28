@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { applyExceptions, open, type Entry } from "./Policy";
-import type { FamilyData } from "./Family";
+import type { FamilyData, GameRequest } from "./Family";
+import { linked } from "./Requests";
 import { Cover, Modal, plural, useAction, useConfirm, type Api } from "./ui";
 
 export type Game = {
@@ -108,6 +109,7 @@ export function Library({
     "collect" | "rules" | "link" | "rename"
   >();
   const [notice, setNotice] = useState<Removed>();
+  const [link, setLink] = useState("");
   const last = useRef(-1);
   const job = data.job;
   const scanning = job?.state === "queued" || job?.state === "running";
@@ -349,6 +351,7 @@ export function Library({
               </button>
             </div>
           )}
+          {link && <p role="status">{link}</p>}
           {notice && (
             <div className="removed" role="status">
               <p>{plural(notice.removed, "game")} removed.</p>
@@ -687,7 +690,11 @@ export function Library({
               e.preventDefault();
               const offer = Number(new FormData(e.currentTarget).get("offer"));
               void run(async () => {
-                await api("fulfillment/" + offer, { game: selected[0] });
+                const { requests } = await api<{ requests: GameRequest[] }>(
+                  "fulfillment/" + offer,
+                  { game: selected[0] },
+                );
+                setLink(linked(requests));
                 select([]);
                 setDialog(undefined);
                 onFamilyChange();

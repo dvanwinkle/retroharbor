@@ -185,6 +185,13 @@ label.inline {
   gap: 10px;
   align-items: center;
 }
+/* The buttons beside a form in a row wrap together with its own. */
+.row > form.row {
+  display: contents;
+}
+.row > select {
+  max-width: 100%;
+}
 .stack {
   display: grid;
   gap: 10px;

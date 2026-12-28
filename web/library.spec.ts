@@ -1206,3 +1206,162 @@ test("see which games a handheld skipped and why", async ({ page }) => {
   await card.scrollIntoViewIfNeeded();
   await check("skipped-device");
 });
+
+test("approve a game onto a handheld", async ({ page }) => {
+  // Stand-ins for paired handhelds and the requests of their players.
+  const finch = { person: 1, name: "finch", status: "pending", game: "a" };
+  const wren = { ...finch, person: 2, name: "wren" };
+  const pocket = { id: "d1", name: "Pocket", state: "queued" };
+  type Row = Omit<typeof finch, "game"> & {
+    offer: number;
+    title: string;
+    game: string | null;
+    handhelds: (typeof pocket)[];
+  };
+  const requests: Row[] = [
+    { ...finch, offer: 1, title: "Moon Bay", handhelds: [] },
+    { ...wren, offer: 1, title: "Moon Bay", handhelds: [] },
+    { ...finch, offer: 2, title: "Seabird", handhelds: [] },
+    { ...finch, offer: 3, title: "Future", game: null, handhelds: [] },
+    {
+      ...wren,
+      person: 3,
+      name: "ibis",
+      offer: 1,
+      title: "Moon Bay",
+      handhelds: [],
+    },
+  ];
+  const device = (id: string, name: string, person: number) => ({
+    id,
+    name,
+    person,
+    revision: 1,
+  });
+  const sent: unknown[] = [];
+  let waiting: { id: number; title: string }[] = [];
+  await page.route("**/api/v1/family", async (route) => {
+    const json = await (await route.fetch()).json();
+    await route.fulfill({
+      json: {
+        ...json,
+        devices: [
+          device("d1", "Pocket", 1),
+          device(
+            "d2",
+            "Living room handheld with a name as long as one can be, 60",
+            2,
+          ),
+          device("d3", "Travel", 2),
+        ],
+        requests,
+        waiting,
+      },
+    });
+  });
+  await page.route("**/api/v1/requests/**", async (route) => {
+    const body = route.request().postDataJSON();
+    sent.push(body);
+    const [person, offer, action] = route.request().url().split("/").slice(-3);
+    const row = requests.find(
+      (r) => r.person === Number(person) && r.offer === Number(offer),
+    )!;
+    const names: Record<string, string> = { d1: "Pocket", d3: "Travel" };
+    row.status = action;
+    row.handhelds = body.device
+      ? [
+          {
+            id: body.device,
+            name: names[body.device],
+            state: row.game ? "queued" : "missing",
+          },
+        ]
+      : [];
+    if (!row.game) waiting = [{ id: row.offer, title: row.title }];
+    await route.fulfill({ json: { status: action, handhelds: row.handhelds } });
+  });
+  await page.route("**/api/v1/fulfillment/3", async (route) => {
+    const row = requests.find((r) => r.offer === 3)!;
+    row.game = "f";
+    row.handhelds = [{ ...pocket, state: "blocked" }];
+    waiting = [];
+    await route.fulfill({ json: { available: true, requests: [row] } });
+  });
+  const check = async (name: string) => {
+    for (const width of [1280, 375]) {
+      await page.setViewportSize({ width, height: 812 });
+      expect(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth <= innerWidth,
+        ),
+      ).toBe(true);
+      expect(
+        (await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id),
+      ).toEqual([]);
+      await page.screenshot({
+        path: `test-results/${name}-${width}.png`,
+        fullPage: true,
+      });
+    }
+    await page.setViewportSize({ width: 1280, height: 812 });
+  };
+  await page.goto(base);
+  await page.getByLabel("Username", { exact: true }).fill("player");
+  await page
+    .getByLabel("Password", { exact: true })
+    .fill("synthetic test password");
+  await page.getByText("Sign in", { exact: true }).click();
+  await page.getByRole("link", { name: /^Requests/ }).click();
+  const row = (title: string, name: string) =>
+    page
+      .getByRole("listitem")
+      .filter({ hasText: title })
+      .filter({ hasText: name });
+  const approve = (title: string, name: string) =>
+    row(title, name).getByRole("button", { name: "Approve" }).click();
+  const told = page.getByRole("status");
+  await expect(page.getByLabel("Handheld for Moon Bay, finch")).toHaveValue(
+    "d1",
+  );
+  await check("approve-onto-handheld");
+
+  // The only handheld is already picked.
+  await approve("Moon Bay", "finch");
+  await expect(told).toHaveText(
+    "Moon Bay approved for finch. Goes to Pocket at its next sync.",
+  );
+  expect(sent.pop()).toEqual({ was: "pending", device: "d1" });
+
+  // With several, nothing is approved until one is picked.
+  await approve("Moon Bay", "wren");
+  await expect(
+    row("Moon Bay", "wren").getByText("Pending", { exact: true }),
+  ).toBeVisible();
+  expect(sent).toEqual([]);
+  await page.getByLabel("Handheld for Moon Bay, wren").selectOption("d3");
+  await approve("Moon Bay", "wren");
+  await expect(told).toContainText("Goes to Travel at its next sync.");
+  expect(sent.pop()).toEqual({ was: "pending", device: "d3" });
+
+  // Approving alone, by choice or because there is no handheld.
+  await page.getByLabel("Handheld for Seabird, finch").selectOption("none");
+  await approve("Seabird", "finch");
+  await expect(told).toContainText("Seabird approved for finch. Not on a");
+  expect(sent.pop()).toEqual({ was: "pending" });
+  await expect(page.getByLabel("Handheld for Moon Bay, ibis")).toHaveCount(0);
+  await approve("Moon Bay", "ibis");
+  await expect(told).toContainText("Moon Bay approved for ibis. Not on a");
+  expect(sent.pop()).toEqual({ was: "pending" });
+
+  // A title without a file keeps the choice until one is linked.
+  await approve("Future", "finch");
+  await expect(told).toContainText("Goes to Pocket once it has a game file.");
+  await check("approved-onto-handheld");
+  await page.getByRole("button", { name: "Link a game" }).click();
+  await page.getByLabel("Search available games").fill("Seabird");
+  await page.getByRole("button", { name: "Use this game" }).click();
+  await page.getByRole("button", { name: "Link game", exact: true }).click();
+  await expect(told).toHaveText(
+    "Game linked. finch: Can’t go to Pocket: play rules block it.",
+  );
+});
