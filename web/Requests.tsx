@@ -11,6 +11,8 @@ import {
   type Api,
 } from "./ui";
 
+type Entry = FamilyData["requests"][number];
+
 export function Requests({
   api,
   family,
@@ -21,17 +23,48 @@ export function Requests({
   reload: () => void;
 }) {
   const { run, busy, alert } = useAction();
+  const [confirmation, confirm] = useConfirm();
+  const [all, setAll] = useState(false);
   const [linking, setLinking] = useState<{ id: number; title: string }>();
   if (!family) return <Skeleton />;
   const pending = family.requests.filter((r) => r.status === "pending");
-  const decided = family.requests
-    .filter((r) => r.status !== "pending")
-    .slice(0, 30);
-  const decide = (person: number, offer: number, action: string) =>
+  const decided = family.requests.filter((r) => r.status !== "pending");
+  const decide = (r: Entry, action: string) =>
     void run(async () => {
-      await api("requests/" + person + "/" + offer + "/" + action, {});
-      reload();
+      try {
+        await api("requests/" + r.person + "/" + r.offer + "/" + action, {
+          was: r.status,
+        });
+      } finally {
+        reload(); // it may have changed since this list was loaded
+      }
     });
+  async function takeBack(r: Entry) {
+    const child =
+      family?.people.find((p) => p.id === r.person)?.role === "child";
+    if (
+      await confirm({
+        title: "Take back approval of " + r.title + "?",
+        points: [
+          ...(!child
+            ? [
+                `${r.name} is not a child account, so their handhelds don’t change. Use play rules to block a game.`,
+              ]
+            : r.game
+              ? [
+                  `It is no longer sent to ${r.name}’s handhelds.`,
+                  "A copy already installed can be played until that handheld next syncs. The sync then takes it out of the games.",
+                  "Saves stay, and so do game files you put on the handheld yourself.",
+                ]
+              : []),
+          `${r.name} is told, and can ask again.`,
+        ],
+        confirm: "Take back",
+        danger: true,
+      })
+    )
+      decide(r, "declined");
+  }
   return (
     <>
       <section className="head">
@@ -44,6 +77,7 @@ export function Requests({
         </div>
       </section>
       {alert}
+      {confirmation}
       <section className="panel">
         <h2>Waiting for you</h2>
         {!pending.length ? (
@@ -60,16 +94,13 @@ export function Requests({
                   <small>Requested by {r.name}</small>
                 </span>
                 <span className="row">
-                  <button
-                    disabled={busy}
-                    onClick={() => decide(r.person, r.offer, "approved")}
-                  >
+                  <button disabled={busy} onClick={() => decide(r, "approved")}>
                     Approve
                   </button>
                   <button
                     className="quiet"
                     disabled={busy}
-                    onClick={() => decide(r.person, r.offer, "declined")}
+                    onClick={() => decide(r, "declined")}
                   >
                     Decline
                   </button>
@@ -104,8 +135,11 @@ export function Requests({
       {decided.length > 0 && (
         <section className="panel">
           <h2>Recent decisions</h2>
+          <p className="note">
+            You can change a decision. Players can ask again after a no.
+          </p>
           <ul className="list">
-            {decided.map((r) => (
+            {decided.slice(0, all ? undefined : 30).map((r) => (
               <li key={r.person + "-" + r.offer}>
                 <Pill tone={r.status === "approved" ? "good" : ""}>
                   {r.status === "approved"
@@ -118,9 +152,34 @@ export function Requests({
                   <b>{r.title}</b>
                   <small>{r.name}</small>
                 </span>
+                {r.status === "approved" && (
+                  <button
+                    className="quiet small"
+                    disabled={busy}
+                    aria-label={`Take back ${r.title} for ${r.name}`}
+                    onClick={() => void takeBack(r)}
+                  >
+                    Take back
+                  </button>
+                )}
+                {r.status === "declined" && (
+                  <button
+                    className="quiet small"
+                    disabled={busy}
+                    aria-label={`Approve ${r.title} for ${r.name}`}
+                    onClick={() => decide(r, "approved")}
+                  >
+                    Approve
+                  </button>
+                )}
               </li>
             ))}
           </ul>
+          {!all && decided.length > 30 && (
+            <button className="quiet" onClick={() => setAll(true)}>
+              Show all {decided.length}
+            </button>
+          )}
         </section>
       )}
       {linking && (

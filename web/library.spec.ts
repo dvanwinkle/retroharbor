@@ -876,3 +876,164 @@ test("play hours are entered in local time", async ({ browser }) => {
   expect(saved).toMatchObject({ zone: "America/New_York", start: 7 });
   await context.close();
 });
+
+test("change a decision and ask again after a no", async ({ page }) => {
+  const check = async (name: string) => {
+    for (const width of [1280, 375]) {
+      await page.setViewportSize({ width, height: 812 });
+      expect(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth <= innerWidth,
+        ),
+      ).toBe(true);
+      expect(
+        (await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id),
+      ).toEqual([]);
+      await page.screenshot({ path: `test-results/${name}-${width}.png` });
+    }
+    await page.setViewportSize({ width: 1280, height: 812 });
+  };
+  const signIn = async (name: string, password: string) => {
+    await page.getByLabel("Username", { exact: true }).fill(name);
+    await page.getByLabel("Password", { exact: true }).fill(password);
+    await page.getByText("Sign in", { exact: true }).click();
+  };
+  const owner = async () => {
+    await page.getByText("Sign out").click();
+    await signIn("player", "synthetic test password");
+    await page.getByRole("link", { name: /^Requests/ }).click();
+  };
+  const child = async () => {
+    await page.getByText("Sign out").click();
+    await signIn("finch", "synthetic child password");
+  };
+  const row = page.getByRole("listitem").filter({ hasText: "finch" });
+  const card = page.locator(".card").filter({ hasText: "Moon Bay" });
+  await page.goto(base);
+  await signIn("player", "synthetic test password");
+  await page.getByRole("link", { name: /^Family/ }).click();
+  await page.getByLabel("Player username").fill("finch");
+  await page.getByLabel("Player password").fill("synthetic child password");
+  await page.getByText("Create player").click();
+  await page.getByRole("checkbox", { name: "finch" }).check();
+  await page.getByLabel("Shared collection").selectOption({ label: "Weekend" });
+  await page.getByRole("button", { name: "Share choices" }).click();
+  await expect(page.getByRole("checkbox", { name: "finch" })).not.toBeChecked();
+
+  await child();
+  await card.getByRole("button", { name: "Request game" }).click();
+  await expect(card.getByText("Requested", { exact: true })).toBeVisible();
+  await owner();
+  await row.getByRole("button", { name: "Decline" }).click();
+  await expect(row.getByText("Declined", { exact: true })).toBeVisible();
+
+  await child();
+  await expect(card.getByText("Not approved")).toBeVisible();
+  await expect(page.getByText("Moon Bay · declined")).toBeVisible();
+  await page.getByRole("button", { name: "Dismiss" }).click();
+  await expect(page.getByText("Moon Bay · declined")).toHaveCount(0);
+  await check("ask-again");
+  await card.getByRole("button", { name: "Ask again" }).click();
+  await expect(card.getByText("Requested", { exact: true })).toBeVisible();
+
+  // The same answer again is news again.
+  await owner();
+  await expect(row.getByText("Pending", { exact: true })).toBeVisible();
+  await row.getByRole("button", { name: "Decline" }).click();
+  await expect(row.getByText("Declined", { exact: true })).toBeVisible();
+  await child();
+  await expect(page.getByText("Moon Bay · declined").first()).toBeVisible();
+
+  await owner();
+  await row.getByRole("button", { name: "Approve Moon Bay for finch" }).click();
+  await expect(row.getByText("Approved", { exact: true })).toBeVisible();
+  await check("decisions");
+  const back = row.getByRole("button", { name: "Take back Moon Bay" });
+  const dialog = page.getByRole("dialog", { name: /^Take back approval/ });
+  await back.click();
+  await expect(dialog).toContainText("until that handheld next syncs");
+  await check("take-back");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(row.getByText("Approved", { exact: true })).toBeVisible();
+
+  // Someone else changes it while this screen still shows the old decision.
+  const { requests } = await page.evaluate(async () =>
+    (await fetch("/api/v1/family")).json(),
+  );
+  const { person, offer } = requests[0];
+  const decide = (action: string, was: string) =>
+    page.evaluate(
+      async ([path, was]) =>
+        (
+          await fetch("/api/v1/requests/" + path, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-Requested-With": "web",
+            },
+            body: JSON.stringify({ was }),
+          })
+        ).status,
+      [`${person}/${offer}/${action}`, was],
+    );
+  await back.click();
+  expect(await decide("declined", "approved")).toBe(200);
+  await dialog.getByRole("button", { name: "Take back" }).click();
+  await expect(page.getByRole("alert")).toContainText("has changed");
+  await expect(row.getByText("Declined", { exact: true })).toBeVisible();
+  expect(await decide("approved", "declined")).toBe(200);
+  await page.reload();
+  await back.click();
+  await dialog.getByRole("button", { name: "Take back" }).click();
+  await expect(row.getByText("Declined", { exact: true })).toBeVisible();
+
+  // A stand-in for a paired handheld's collection.
+  const shelf = {
+    id: 99,
+    name: "Pocket",
+    kind: "device",
+    person,
+    device: "d1",
+    editable: true,
+    games: ["a", "b"],
+    follows: [],
+    total: 2,
+  };
+  const game = { platform: "GB", own: true, from: [], state: "approval" };
+  let added: unknown;
+  await page.route("**/api/v1/collections", (route) =>
+    route.fulfill({ json: [shelf] }),
+  );
+  await page.route("**/api/v1/collections/99", async (route) => {
+    if (route.request().method() === "POST") {
+      added = route.request().postDataJSON();
+      await route.fulfill({ json: { id: 99 } });
+      return;
+    }
+    await route.fulfill({
+      json: {
+        ...shelf,
+        contents: [
+          {
+            ...game,
+            id: "a",
+            title: "Moon Bay",
+            request: added ? "pending" : "declined",
+          },
+          { ...game, id: "b", title: "Seabird", request: "pending" },
+        ],
+      },
+    });
+  });
+  await child();
+  await expect(page.getByText("Moon Bay · no longer approved")).toHaveCount(2);
+  await page.getByRole("link", { name: /^Collections/ }).click();
+  await page.getByRole("button", { name: "Open Pocket" }).click();
+  const ask = page.getByRole("button", { name: /^Ask/ });
+  await expect(ask).toHaveCount(1);
+  await expect(page.getByText("Not approved")).toBeVisible();
+  await check("handheld-ask-again");
+  await ask.click();
+  await expect(ask).toHaveCount(0);
+  expect(added).toEqual({ add: ["a"] });
+});

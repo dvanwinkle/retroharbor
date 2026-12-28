@@ -14,7 +14,7 @@ type PlayerData = {
   daily: number | null;
   extended: boolean;
   choices: { id: number; title: string; status: string; cover: number }[];
-  notices: { message: string }[];
+  notices: { id: number; message: string }[];
   devices: { name: string }[];
   favorites: { label: string; offer: number }[];
 };
@@ -31,7 +31,7 @@ const labels: Record<string, [string, string]> = {
   failed: ["Couldn’t install", "bad"],
 };
 
-function readDismissed(): string[] {
+function readDismissed(): number[] {
   try {
     return JSON.parse(sessionStorage.getItem("dismissed") ?? "[]");
   } catch {
@@ -70,17 +70,16 @@ export function Player({ api }: { api: Api }) {
   if (!data) return error ? <p role="alert">{error}</p> : <Skeleton />;
   const played = Math.floor(data.seconds / 60);
   const left = data.daily === null ? null : data.daily - played;
-  const notices = data.notices
-    .map((n) => n.message)
-    .filter((m) => !dismissed.includes(m));
+  // By ID, because the same answer can be given twice.
+  const notices = data.notices.filter((n) => !dismissed.includes(n.id));
   const names = [...new Set(data.favorites.map((f) => f.label))];
   const send = (path: string, body: unknown = {}) =>
     run(async () => {
       await api(path, body);
       await load();
     });
-  function dismiss(messages: string[]) {
-    const next = [...dismissed, ...messages];
+  function dismiss() {
+    const next = [...dismissed, ...notices.map((n) => n.id)];
     setDismissed(next);
     try {
       sessionStorage.setItem("dismissed", JSON.stringify(next));
@@ -118,11 +117,11 @@ export function Player({ api }: { api: Api }) {
       {notices.length > 0 && (
         <section className="notices" aria-label="News">
           <ul>
-            {notices.slice(0, 3).map((m, i) => (
-              <li key={i}>{m}</li>
+            {notices.slice(0, 3).map((n) => (
+              <li key={n.id}>{n.message}</li>
             ))}
           </ul>
-          <button className="quiet small" onClick={() => dismiss(notices)}>
+          <button className="quiet small" onClick={dismiss}>
             Dismiss
           </button>
         </section>
@@ -187,7 +186,9 @@ export function Player({ api }: { api: Api }) {
                           Cancel request
                         </button>
                       )}
-                      {["eligible", "cancelled"].includes(g.status) && (
+                      {["eligible", "cancelled", "declined"].includes(
+                        g.status,
+                      ) && (
                         <button
                           disabled={busy}
                           className="small"
@@ -195,7 +196,9 @@ export function Player({ api }: { api: Api }) {
                             void send("player/" + g.id + "/request")
                           }
                         >
-                          Request game
+                          {g.status === "declined"
+                            ? "Ask again"
+                            : "Request game"}
                         </button>
                       )}
                       <button

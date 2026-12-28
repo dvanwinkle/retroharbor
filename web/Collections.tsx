@@ -27,6 +27,7 @@ type Entry = {
   own: boolean;
   from: number[];
   state?: string;
+  request?: string | null;
 };
 type Detail = Collection & { contents: Entry[] };
 
@@ -234,7 +235,11 @@ function Editor({
       <h3>{plural(data.contents.length, "game")}</h3>
       <ul className="list" aria-label="Games in this collection">
         {data.contents.map((g) => {
-          const [text, tone] = states[g.state ?? ""] ?? [];
+          const declined = g.state === "approval" && g.request === "declined";
+          const [text, tone] = declined
+            ? ["Not approved", "bad"]
+            : (states[g.state ?? ""] ?? []);
+          const act = admin ? "Approve" : declined ? "Ask again" : "Ask";
           const from = g.from.map((k) => names.get(k) ?? "a followed one");
           return (
             <li key={g.id}>
@@ -246,14 +251,14 @@ function Editor({
                 </small>
               </span>
               {text && <Pill tone={tone}>{text}</Pill>}
-              {g.state === "approval" && (admin || !g.own) && (
+              {g.state === "approval" && (admin || g.request !== "pending") && (
                 <button
                   className="small"
                   disabled={busy}
-                  aria-label={(admin ? "Approve " : "Ask for ") + g.title}
+                  aria-label={act + (admin ? " " : " for ") + g.title}
                   onClick={() => edit({ add: [g.id] })}
                 >
-                  {admin ? "Approve" : "Ask"}
+                  {act}
                 </button>
               )}
               {g.own && data.editable && (
