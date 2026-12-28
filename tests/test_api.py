@@ -1,3 +1,4 @@
+import json
 import sqlite3
 import time
 
@@ -340,6 +341,72 @@ def test_paging_and_mapping(folder):
             "gb/Set.m3u": "Lost.chd is missing or can't be used."
         }
         assert result["total"] == 45
+
+
+def test_search_ignores_accents_and_case(folder):
+    titles = [
+        "Pokémon Red",
+        "Pokemon Blue",
+        "Poke\u0301mon Gold",  # decomposed, as macOS names files
+        "Smørrebrød Æon",
+        "Łódź Straße",
+        "ガンバ",
+        "カンハ",
+        "각시",
+        "Ёлка",
+        "ΟΔΟΣ",
+        "Ab & C-3: It's",
+        "100%_Fun",
+    ]
+    for i, title in enumerate(titles):
+        (folder / f"{i}.gb").write_text(str(i))
+        (folder / f"{i}.gb.json").write_text(json.dumps({"title": title}))
+    with client() as c:
+        c.post("/api/v1/auth/setup", json=AUTH)
+        c.post("/api/v1/scan")
+        assert {g["title"] for g in view(c)["games"]} == set(titles)
+
+        def found(q):
+            page = c.get("/api/v1/library", params={"page": 0, "q": q}).json()
+            assert page["matched"] == len(page["games"])
+            assert page["total"] == len(titles)
+            return {titles.index(g["title"]) for g in page["games"]}
+
+        for q in ("pokemon", "POKÉMON", "Pokémon", "poke\u0301mon"):
+            assert found(q) == {0, 1, 2}
+        for q in ("smorrebrod", "SMØRREBRØD", "aeon", "æon"):
+            assert found(q) == {3}
+        for q in ("lodz", "ŁÓDŹ", "strasse", "STRAẞE", "straße"):
+            assert found(q) == {4}
+        # Marks that make another letter still count, however they are encoded.
+        assert found("ガンバ") == found("カ\u3099") == {5}
+        assert found("カ") == {6}
+        assert found("각") == {7} and found("가") == set()
+        assert found("елка") == found("ЁЛКА") == {8}
+        assert found("οδος") == {9}
+        # Punctuation is compared as typed, and wildcards are plain text.
+        assert found("b & c-3: it's") == {10}
+        assert found("ab c") == found("ab and c") == set()
+        assert found("%_") == {11}
+        assert found("pokémons") == set()
+        assert found("") == set(range(len(titles)))
+
+
+def test_search_pages_with_accents(folder):
+    for i in range(45):
+        (folder / f"Pok{'é' if i % 2 else 'e'}mon {i:02d}.gb").write_text(str(i))
+    (folder / "Other.gb").write_text("other")
+    with client() as c:
+        c.post("/api/v1/auth/setup", json=AUTH)
+        c.post("/api/v1/scan")
+        assert view(c)["total"] == 46
+        pages = [
+            c.get("/api/v1/library", params={"page": n, "q": "POKÉMON"}).json()
+            for n in range(3)
+        ]
+        assert [len(p["games"]) for p in pages] == [40, 5, 0]
+        assert {p["matched"] for p in pages} == {45}
+        assert len({g["id"] for p in pages for g in p["games"]}) == 45
 
 
 def test_device_lifecycle(folder, monkeypatch, signer):

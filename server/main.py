@@ -112,6 +112,7 @@ def create() -> FastAPI:
     @event.listens_for(db, "connect")
     def configure(conn: Any, _: Any) -> None:
         conn.execute("pragma foreign_keys=on")
+        conn.create_function("fold", 1, catalog.fold, deterministic=True)
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:

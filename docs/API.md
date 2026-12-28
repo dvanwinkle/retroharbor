@@ -64,7 +64,7 @@ Any signed-in user can call these. They return only what that user may see.
 
 | Route | Returns |
 | --- | --- |
-| `GET /library?page=0` | 40 games a page, with `matched`, totals, platforms, collections and the latest scan. Filter with `q`, `platform` (display name), `shelf` (collection ID, including the games it follows) and `health` (`present`, `missing` or `copies`). `sort` is `title` or `platform`. Without `page` it returns every game. |
+| `GET /library?page=0` | 40 games a page, with `matched`, totals, platforms, collections and the latest scan. Filter with `q` (part of the title; case and accents don't matter), `platform` (display name), `shelf` (collection ID, including the games it follows) and `health` (`present`, `missing` or `copies`). `sort` is `title` or `platform`. Without `page` it returns every game. |
 | `GET /games/{id}` | One game with its details, number of copies and collection IDs in `shelves` |
 | `GET /games/{id}/screenshots/{image}` | A JPEG named in the game's `screenshots` |
 | `GET /covers/{id}` | A game's PNG cover, or 404 |

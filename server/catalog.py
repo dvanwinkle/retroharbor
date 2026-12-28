@@ -1,6 +1,8 @@
 """Read a consistent catalog page including unfiltered dashboard totals."""
 
 import json
+import re
+import unicodedata
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
@@ -16,6 +18,34 @@ class Rename(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
     source: str = Field(min_length=1, max_length=255)
     label: str = Field(min_length=1, max_length=80)
+
+
+# Letters people type without their stroke or ligature. NFKD keeps these whole.
+LETTERS = str.maketrans(
+    {
+        "æ": "ae",
+        "œ": "oe",
+        "ø": "o",
+        "ł": "l",
+        "đ": "d",
+        "ð": "d",
+        "þ": "th",
+        "ħ": "h",
+        "ı": "i",
+    }
+)
+
+
+def fold(text: str) -> str:
+    """Text without case and accents, so a search finds either spelling.
+
+    web/ui.tsx has the same rules for lists filtered in the browser. Only Latin,
+    Greek and Cyrillic use the marks removed here. Composing the rest again
+    keeps が apart from か, and 각 from 가."""
+    if text.isascii():
+        return text.lower()
+    text = re.sub("[\u0300-\u036f]", "", unicodedata.normalize("NFKD", text))
+    return unicodedata.normalize("NFC", text.casefold().translate(LETTERS))
 
 
 # Its first argument is a JSON list of games to leave out.
@@ -150,8 +180,11 @@ def register(admin: APIRouter, router: APIRouter, db: Engine, public: str) -> No
                     (hide,),
                 ).all()
             )
-            conditions = ["instr(lower(title),lower(?))"]
-            args: list[Any] = [hide, q]
+            conditions = ["true"]
+            args: list[Any] = [hide]
+            if q:
+                conditions.append("instr(fold(title),?)")
+                args.append(fold(q))
             if platform:
                 conditions.append("platform=?")
                 args.append(platform)
