@@ -107,7 +107,7 @@ Any signed-in user can call these. They return only what that user may see.
 | --- | --- | --- |
 | `POST /devices/{id}/owner` | `{"person": 1}` or `null` | Gives a handheld to a user, or takes it back. A user can have several. |
 | `POST /scan` | none | Queues a library scan |
-| `POST /inbox/upload?name=Game.gb` | the file's bytes | Uploads one game to the inbox, up to 4 GB. A name already in the inbox is a 409. |
+| `POST /inbox/upload?name=Game.gb` | the file's bytes | Uploads one game to the inbox, up to 4 GB. A name already in the inbox is a 409, and so is storage that can’t add a file safely. |
 | `POST /inbox/check` | none | Checks the inbox now, including files that couldn’t be read or filed before |
 | `POST /inbox/{id}` | `{"action": "add", "system": "gb"}` or `{"action": "remove"}` | Files a waiting game, or permanently deletes the inbox file |
 | `POST /requests/{person}/{offer}/{action}` | none | `approved` or `declined` |

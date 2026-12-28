@@ -226,3 +226,26 @@ def test_folder_names_and_versions():
         "Moon (Europe)",
         "Moon (Japan)",
     ]
+
+
+@pytest.mark.parametrize(
+    "error,why",
+    [(FileExistsError, "already has a different"), (inbox.Unmovable, "safely")],
+)
+def test_a_copy_that_cannot_get_its_name_changes_nothing(
+    stock, monkeypatch, error, why
+):
+    (stock / "Moon.zip").write_bytes(packed(Moon__gb=b"moon"))
+    box = stock.parents[1] / "inbox"
+
+    def place(fd, temp, name):
+        raise error
+
+    with client() as c:
+        [moon] = start(c, monkeypatch, "Moon")
+        want(c, monkeypatch, moon)
+        monkeypatch.setattr("server.archive.place", place)
+        c.app.state.archive.run()
+        assert why in listed(c)["Moon"]["detail"]
+        assert c.get(API + "/inbox").json()["items"] == []
+        assert list(box.iterdir()) == []

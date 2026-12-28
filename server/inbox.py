@@ -1,18 +1,22 @@
 """Check, file and match games dropped into roms/.retroharbor/inbox.
 
 RetroHarbor only ever creates new files in the library: it never overwrites,
-renames or deletes one that is already there. The only file it deletes is an
-inbox file, after its copy is verified or when the owner removes it.
+renames or deletes one that is already there. The only files it deletes are an
+inbox file, after its copy is verified or when the owner removes it, and its own
+temporary files (decision 041).
 """
 
 import contextlib
+import ctypes
 import errno
 import hashlib
 import logging
+import math
 import os
 import re
 import secrets
 import stat
+import sys
 import time
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterator
@@ -40,6 +44,19 @@ RETRY = 600  # seconds before trying again to read or file a game that failed
 UPLOAD_LIMIT = 4 << 30
 BATCH = 1 << 20  # bytes of an upload to gather before writing them
 DAT_LIMIT = 128 << 20
+STALE = 3600  # seconds a temporary file must sit unchanged to count as left behind
+UPLOAD, IMPORT, FILING = ".upload-", ".import-", ".retroharbor-filing-"
+# What storage answers when it cannot do something at all.
+UNSUPPORTED = {
+    errno.EPERM,
+    errno.EINVAL,
+    errno.ENOSYS,
+    errno.ENOTSUP,
+    errno.EOPNOTSUPP,
+    errno.EMLINK,
+}
+# A rename that fails when the new name is taken, and its flag for that.
+RENAMES = {"linux": ("renameat2", 1), "darwin": ("renameatx_np", 4)}
 FOLDER = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 
 # Folder names a system may use, most common first.
@@ -195,6 +212,94 @@ def shown(name: str) -> str:
     return os.fsencode(name).decode(errors="replace")
 
 
+class Unmovable(OSError):
+    """The storage cannot move a file without risking one that is there."""
+
+
+working: set[str] = set()  # temporary files this server is using
+
+
+def create(folder: int, kind: str) -> tuple[str, int]:
+    """A new hidden file, open for writing. It must be dropped afterwards."""
+    temp = kind + secrets.token_hex(8)
+    working.add(temp)
+    try:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        out = os.open(temp, flags, 0o600, dir_fd=folder)
+    except BaseException:
+        working.discard(temp)
+        raise
+    try:
+        os.fchmod(out, mode(folder, file=True))
+    except BaseException:
+        os.close(out)
+        drop(folder, temp)
+        raise
+    return temp, out
+
+
+def drop(folder: int, temp: str) -> None:
+    """Remove a temporary name, whether or not the file got its final one."""
+    try:
+        os.unlink(temp, dir_fd=folder)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:  # sweep() tries again later
+        log.warning("Could not remove temporary file %s: %s", temp, exc)
+    finally:
+        working.discard(temp)
+
+
+def place(folder: int, temp: str, name: str) -> None:
+    """Give a finished temporary file its name in one step. Raises
+    FileExistsError if the name is taken, and never replaces that file."""
+    try:
+        os.link(temp, name, src_dir_fd=folder, dst_dir_fd=folder, follow_symlinks=False)
+    except OSError as exc:
+        if exc.errno not in UNSUPPORTED:
+            raise
+        rename(folder, temp, name)  # some network storage has no hard links
+
+
+def rename(folder: int, temp: str, name: str) -> None:
+    """Rename a file only if the new name is free, or fail."""
+    call, flag = RENAMES.get(sys.platform, ("", 0))
+    function = getattr(ctypes.CDLL(None, use_errno=True), call, None) if call else None
+    code = errno.ENOSYS
+    if function:
+        function.argtypes = [
+            ctypes.c_int,
+            ctypes.c_char_p,
+            ctypes.c_int,
+            ctypes.c_char_p,
+            ctypes.c_uint,
+        ]
+        if not function(folder, os.fsencode(temp), folder, os.fsencode(name), flag):
+            return
+        code = ctypes.get_errno()
+    if code in UNSUPPORTED:
+        raise Unmovable(code, os.strerror(code), name)
+    raise OSError(code, os.strerror(code), name)
+
+
+def sweep(folder: int, *kinds: str) -> None:
+    """Remove temporary files that a crash left behind. Another server may share
+    the library, so recently changed ones are left alone too."""
+    ours = re.compile(f"(?:{'|'.join(map(re.escape, kinds))})[0-9a-f]{{16}}")
+    for name in os.listdir(folder):
+        if not ours.fullmatch(name) or name in working:
+            continue
+        try:
+            info = os.stat(name, dir_fd=folder, follow_symlinks=False)
+            if stat.S_ISREG(info.st_mode) and time.time() - info.st_mtime > STALE:
+                os.unlink(name, dir_fd=folder)
+                log.info("Removed temporary file %s left by an interruption", name)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            log.warning("Could not remove temporary file %s: %s", name, exc)
+
+
 class Trouble(Exception):
     """Why a file cannot be filed for now, in words for the owner."""
 
@@ -211,6 +316,8 @@ def advice(exc: OSError) -> str:
 
 def blocked(exc: OSError, system: str) -> str:
     """Why a system folder did not take a game."""
+    if isinstance(exc, Unmovable):
+        return "The library’s storage can’t add a file without risking one already there. Move this game into the library yourself."
     if exc.errno in (errno.ENOSPC, errno.EDQUOT):
         return "The library’s storage is full. Free some space."
     if exc.errno in (errno.ELOOP, errno.ENOTDIR):
@@ -239,6 +346,7 @@ class Inbox:
         self.uploaded: set[str] = set()
         self.unanswered: set[str] = set()
         self.writable = False
+        self.swept = -math.inf
 
     def worker(self, stop: Event, fill: Callable[[], None]) -> None:
         while not stop.is_set():
@@ -283,6 +391,9 @@ class Inbox:
                 self.writable = os.access(self.root, os.W_OK) and os.access(
                     ".", os.W_OK, dir_fd=inbox
                 )
+                if time.monotonic() - self.swept > STALE:
+                    self.swept = time.monotonic()
+                    self.tidy(root, inbox)
                 self.dats.load(self.root)
                 waiting = self.pass_(root, inbox, retry)
             finally:
@@ -291,6 +402,22 @@ class Inbox:
         if not waiting:
             self.lookup()
         return waiting
+
+    def tidy(self, root: int, inbox: int) -> None:
+        """Remove what interrupted uploads and copies left behind."""
+        try:
+            sweep(inbox, UPLOAD, IMPORT)
+        except OSError as exc:
+            log.warning("Could not tidy the inbox: %s", exc)
+        for system in folders(self.root):
+            try:
+                folder = opendir(root, system)
+                try:
+                    sweep(folder, FILING)
+                finally:
+                    os.close(folder)
+            except OSError as exc:
+                log.warning("Could not tidy %s: %s", system, exc)
 
     def pass_(self, root: int, inbox: int, retry: bool) -> bool:
         # Duplicates are found through the library index, so it must be current.
@@ -495,6 +622,8 @@ class Inbox:
             return ""
         try:
             for name in os.listdir(folder):
+                if name.startswith("."):  # not a game to the scanner either
+                    continue
                 try:
                     info = os.stat(name, dir_fd=folder, follow_symlinks=False)
                     if not stat.S_ISREG(info.st_mode) or info.st_size != size:
@@ -524,21 +653,21 @@ class Inbox:
     ) -> None:
         folder = opendir(root, system, create=True)
         try:
+            try:  # place() decides, but this saves a pointless copy
+                os.stat(target, dir_fd=folder, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
+                raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), target)
             # Better not to fill the storage first and find out then. Some
             # network storage does not say how large it is.
             space = os.fstatvfs(folder)
             if space.f_blocks and size > space.f_bavail * space.f_frsize:
                 raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
-            out = os.open(
-                target,
-                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                0o600,
-                dir_fd=folder,
-            )
+            temp, out = create(folder, FILING)
             h = hashlib.sha256()
             try:
                 with os.fdopen(out, "wb") as dst:
-                    os.fchmod(out, mode(folder, file=True))
                     for chunk in contents(inbox, name):
                         h.update(chunk)
                         dst.write(chunk)
@@ -546,10 +675,16 @@ class Inbox:
                     os.fsync(out)
                 if h.hexdigest() != sha:
                     raise Changed
-            except BaseException:
-                os.unlink(target, dir_fd=folder)  # only ever the file created above
-                raise
+                place(folder, temp, target)
+            finally:
+                drop(folder, temp)
             try:
+                # The new name must survive a power cut before the original goes.
+                try:
+                    os.fsync(folder)
+                except OSError as exc:
+                    if exc.errno not in UNSUPPORTED:
+                        raise
                 os.unlink(name, dir_fd=inbox)
             except OSError as exc:  # the game is in the library all the same
                 log.warning("Could not remove %s from the inbox: %s", name, exc)
@@ -611,20 +746,13 @@ class Incoming:
     can wait for slow storage, so none may run on the event loop."""
 
     def __init__(self, base: Path) -> None:
-        self.temp = f".upload-{secrets.token_hex(8)}"
         self.folder = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
         try:
-            fd = os.open(self.temp, flags, 0o600, dir_fd=self.folder)
+            self.temp, fd = create(self.folder, UPLOAD)
         except OSError:
             os.close(self.folder)
             raise
         self.out = os.fdopen(fd, "wb")
-        try:
-            os.fchmod(fd, mode(self.folder, file=True))
-        except OSError:
-            self.close()
-            raise
 
     def write(self, data: bytes | bytearray) -> None:
         self.out.write(data)
@@ -632,21 +760,24 @@ class Incoming:
     def keep(self, name: str) -> None:
         self.out.close()
         try:
-            os.stat(name, dir_fd=self.folder, follow_symlinks=False)
-        except FileNotFoundError:
-            os.rename(self.temp, name, src_dir_fd=self.folder, dst_dir_fd=self.folder)
-            self.temp = ""
-        else:
-            raise HTTPException(409, "The inbox already has a file with that name.")
+            place(self.folder, self.temp, name)
+        except FileExistsError:
+            raise HTTPException(
+                409, "The inbox already has a file with that name."
+            ) from None
+        except Unmovable:
+            raise HTTPException(
+                409,
+                "The library’s storage can’t take uploads safely. Copy the file into the library yourself.",
+            ) from None
 
     def close(self) -> None:
-        """Finish, and drop the file unless it was kept."""
+        """Finish, and drop the temporary name."""
         # A failed write was reported already, and would fail here once more.
         with contextlib.suppress(OSError):
             self.out.close()
         try:
-            if self.temp:
-                os.unlink(self.temp, dir_fd=self.folder)
+            drop(self.folder, self.temp)
         finally:
             os.close(self.folder)
 

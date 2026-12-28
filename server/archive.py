@@ -10,7 +10,6 @@ import logging
 import lzma
 import os
 import re
-import secrets
 import time
 import zipfile
 import zlib
@@ -22,7 +21,18 @@ from sqlalchemy import Connection, Engine
 from . import igdb, wants
 from .devices import open_regular
 from .discs import DESCRIPTORS, TRACKS
-from .inbox import EXTENSIONS, HEADERS, Inbox, clean, folders, mode
+from .inbox import (
+    EXTENSIONS,
+    HEADERS,
+    IMPORT,
+    Inbox,
+    Unmovable,
+    clean,
+    create,
+    drop,
+    folders,
+    place,
+)
 from .library import FORMATS
 
 log = logging.getLogger(__name__)
@@ -38,7 +48,6 @@ DAMAGED = (
 )
 PACKED = {"zip", "7z"}
 MEMBERS = 1000
-TEMP = ".import-"
 # Everyday names for folders that are not named like the library's.
 NAMES = {
     "nintendo": "nes",
@@ -252,19 +261,9 @@ class Archive:
             library = folders(self.root)
             into = next((s for s in EXTENSIONS[suffix] if s in library), into)
         root, inbox = self.box.open()
-        temp = TEMP + secrets.token_hex(8)
         try:
-            for old in os.listdir(inbox):
-                if old.startswith(TEMP):  # left by an interrupted copy
-                    os.unlink(old, dir_fd=inbox)
-            out = os.open(
-                temp,
-                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                0o600,
-                dir_fd=inbox,
-            )
+            temp, out = create(inbox, IMPORT)
             try:
-                os.fchmod(out, mode(inbox, file=True))
                 digest, size = hashlib.sha256(), 0
                 with os.fdopen(out, "wb") as dst:
                     while chunk := body.read(1 << 20):
@@ -277,10 +276,7 @@ class Archive:
                     os.fsync(dst.fileno())
                 self.hand_over(want, into, name, inbox, temp, digest.hexdigest())
             finally:
-                try:
-                    os.unlink(temp, dir_fd=inbox)
-                except FileNotFoundError:
-                    pass
+                drop(inbox, temp)
         finally:
             os.close(inbox)
             os.close(root)
@@ -297,12 +293,6 @@ class Archive:
                 return  # taken off the list meanwhile
             if have(c, sha):
                 return  # already here under another name
-            try:
-                os.stat(name, dir_fd=inbox, follow_symlinks=False)
-            except FileNotFoundError:
-                pass
-            else:
-                raise Refused(f"The inbox already has a different {name}.")
             info = os.stat(temp, dir_fd=inbox, follow_symlinks=False)
             c.exec_driver_sql(
                 """insert into inbox(name,stamp,size,sha,state,choice,accept) values(?,?,?,?,'ready',?,1)
@@ -320,7 +310,14 @@ class Archive:
                 "insert into audit(event) values(?)",
                 (f"want {want.id} copied from the archive",),
             )
-            os.rename(temp, name, src_dir_fd=inbox, dst_dir_fd=inbox)
+            try:
+                place(inbox, temp, name)
+            except FileExistsError:
+                raise Refused(f"The inbox already has a different {name}.") from None
+            except Unmovable:  # trying again would only copy it again
+                raise Refused(
+                    "The library’s storage can’t take it safely. Move it into the library yourself."
+                ) from None
         self.box.wake.set()
 
 

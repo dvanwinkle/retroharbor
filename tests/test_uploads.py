@@ -116,7 +116,7 @@ def writer(monkeypatch, before):
     )
 
 
-@pytest.mark.parametrize("step", ["open", "write", "rename"])
+@pytest.mark.parametrize("step", ["open", "write", "link"])
 def test_inbox_uploads_waiting_for_the_share(box, monkeypatch, step):
     reached, released = Event(), Event()
 
@@ -174,3 +174,37 @@ def test_failed_inbox_uploads_leave_nothing_behind(box, monkeypatch):
                 send(c, b"synthetic sun")
         assert not list(box.iterdir())
         assert send(c, b"synthetic sun").status_code == 201
+
+
+def test_an_upload_never_replaces_a_file_that_arrived_meanwhile(box, monkeypatch):
+    real = inbox.place
+
+    def place(fd, temp, name):
+        (box / name).write_bytes(b"copied by hand")
+        real(fd, temp, name)
+
+    monkeypatch.setattr(inbox, "SETTLE", 3600)
+    monkeypatch.setattr(inbox, "place", place)
+    with client() as c:
+        ready(c)
+        assert send(c, b"synthetic sun").status_code == 409
+        assert (box / "Sun.gb").read_bytes() == b"copied by hand"
+        assert [p.name for p in box.iterdir()] == ["Sun.gb"]
+
+
+def test_an_upload_in_progress_is_not_cleaned_up(box, monkeypatch):
+    monkeypatch.setattr(inbox, "STALE", -3600)  # everything looks abandoned
+    left = box / (".upload-" + "0" * 16)
+    with client() as c:
+        ready(c)
+        left.write_bytes(b"synthetic")
+
+        def parts():
+            yield b"synthetic "
+            c.app.state.archive.box.process()
+            yield b"sun"
+
+        assert send(c, parts()).status_code == 201
+        assert not left.exists()
+        c.post("/api/v1/inbox/check")
+    assert (box.parents[1] / "gb/Sun.gb").read_bytes() == b"synthetic sun"

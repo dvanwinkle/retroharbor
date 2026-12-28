@@ -2,7 +2,10 @@ import errno
 import hashlib
 import io
 import os
+import signal
 import sqlite3
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -460,3 +463,130 @@ def test_a_file_moved_away_during_the_check_is_forgotten(box, monkeypatch):
         check(c)
         found, _ = check(c)
         assert list(found) == ["Star.gb"] and found["Star.gb"]["state"] == "filed"
+
+
+KILLED = """
+import hashlib, os, signal, sys
+from pathlib import Path
+from server import inbox
+
+def contents(fd, name):
+    yield b"x" * (1 << 20)
+    yield b"x" * (1 << 20)
+    os.kill(os.getpid(), signal.SIGKILL)
+
+inbox.contents = contents
+box = inbox.Inbox(None, Path(sys.argv[1]))
+root, fd = box.open()
+box.file(root, fd, "Moon.gb", "gb", "Moon.gb", "0" * 64, 3 << 20)
+"""
+
+
+def test_a_kill_during_the_copy_leaves_no_game_behind(box):
+    gb, body = box.parents[1] / "gb", b"x" * (3 << 20)
+    (box / "Moon.gb").write_bytes(body)
+    done = subprocess.run([sys.executable, "-c", KILLED, str(box.parents[1])])
+    assert done.returncode == -signal.SIGKILL
+    [left] = gb.iterdir()
+    assert left.name.startswith(inbox.FILING) and (box / "Moon.gb").exists()
+    os.utime(left, (0, 0))
+    with client() as c:
+        start(c)
+        assert view(c)["games"] == []
+        found, _ = check(c)
+        assert found["Moon.gb"]["state"] == "filed"
+        assert [g["title"] for g in view(c)["games"]] == ["Moon"]
+    assert [p.name for p in gb.iterdir()] == ["Moon.gb"]
+    assert (gb / "Moon.gb").read_bytes() == body
+
+
+def without_links(monkeypatch):
+    def link(*args, **kwargs):
+        raise OSError(errno.EOPNOTSUPP, "Operation not supported")
+
+    monkeypatch.setattr(inbox.os, "link", link)
+
+
+@pytest.mark.parametrize("links", [True, False])
+def test_a_name_taken_during_the_copy_is_left_alone(box, monkeypatch, links):
+    gb, real = box.parents[1] / "gb", inbox.place
+
+    def place(fd, temp, name):
+        (gb / name).write_bytes(b"owner copy")
+        real(fd, temp, name)
+
+    if not links:
+        without_links(monkeypatch)
+    monkeypatch.setattr(inbox, "place", place)
+    (box / "Moon.gb").write_bytes(b"synthetic moon")
+    with client() as c:
+        start(c)
+        found, _ = check(c)
+        assert found["Moon.gb"]["state"] == "held"
+        assert "different file" in found["Moon.gb"]["detail"]
+    assert (gb / "Moon.gb").read_bytes() == b"owner copy"
+    assert (box / "Moon.gb").read_bytes() == b"synthetic moon"
+    assert [p.name for p in gb.iterdir()] == ["Moon.gb"]
+
+
+def test_files_games_on_storage_without_hard_links(box, monkeypatch):
+    without_links(monkeypatch)
+    gb = box.parents[1] / "gb"
+    (box / "Moon.gb").write_bytes(b"synthetic moon")
+    with client() as c:
+        start(c)
+        found, _ = check(c)
+        assert found["Moon.gb"]["state"] == "filed"
+        assert (gb / "Moon.gb").read_bytes() == b"synthetic moon"
+        # Storage that offers no safe move at all gets nothing.
+        monkeypatch.setattr(inbox, "RENAMES", {})
+        (box / "Sun.gb").write_bytes(b"synthetic sun")
+        found, _ = check(c)
+        assert found["Sun.gb"]["state"] == "held"
+        assert "without risking" in found["Sun.gb"]["detail"]
+        upload = c.post(
+            "/api/v1/inbox/upload", params={"name": "Star.gb"}, content=b"x"
+        )
+        assert upload.status_code == 409 and "safely" in upload.json()["detail"]
+    assert [p.name for p in gb.iterdir()] == ["Moon.gb"]
+    assert [p.name for p in box.iterdir()] == ["Sun.gb"]
+
+
+def test_only_its_own_abandoned_temporary_files_are_removed(box, monkeypatch):
+    gb, digits = box.parents[1] / "gb", "0123456789abcdef"
+    gone = [box / (".upload-" + digits), box / (".import-" + digits)]
+    gone.append(gb / (inbox.FILING + digits))
+    busy = gb / (inbox.FILING + "f" * 16)
+    recent = box / (".upload-" + "f" * 16)
+    kept = [
+        busy,
+        recent,
+        box / ".upload-notes",
+        box / (".upload-" + digits + ".gb"),
+        gb / (".upload-" + digits),
+        gb / ".hidden",
+    ]
+    for path in gone + kept:
+        path.write_bytes(b"synthetic")
+        if path != recent:
+            os.utime(path, (0, 0))
+    linked = gb / (inbox.FILING + "a" * 16)
+    linked.symlink_to(kept[-1])
+    os.utime(linked, (0, 0), follow_symlinks=False)
+    monkeypatch.setattr(inbox, "working", {busy.name})
+    with client() as c:
+        start(c)
+        check(c)
+    assert not [p for p in gone if p.exists()]
+    assert all(p.exists() for p in kept) and linked.is_symlink()
+
+
+def test_a_finished_copy_left_under_its_temporary_name_is_no_duplicate(box):
+    left = box.parents[1] / "gb" / (inbox.FILING + "0" * 16)
+    left.write_bytes(b"synthetic moon")
+    (box / "Moon.gb").write_bytes(b"synthetic moon")
+    with client() as c:
+        start(c)
+        found, _ = check(c)
+        assert found["Moon.gb"]["state"] == "filed"
+    assert left.exists(), "it may belong to another server until it is old"
