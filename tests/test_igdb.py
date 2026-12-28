@@ -4,14 +4,14 @@ import sqlite3
 import time
 from http.client import RemoteDisconnected
 from pathlib import Path
-from threading import Thread
+from threading import Event, Thread
 from types import SimpleNamespace
 from urllib.error import HTTPError
 
 import pytest
 
 from server import igdb, inbox
-from tests.test_api import AUTH, client, folder, view  # noqa: F401
+from tests.test_api import AUTH, check_inbox, client, folder, view  # noqa: F401
 
 COVER = (Path(__file__).parents[1] / "web/public/icon192.png").read_bytes()
 GAMES = {
@@ -460,12 +460,12 @@ def test_the_inbox_does_not_ask_for_a_failed_game_over_and_over(folder, monkeypa
     def drop(c, name):
         (box / (name + ".gb")).write_bytes(b"synthetic " + name.encode())
         for _ in range(100):
-            c.post("/api/v1/inbox/check")
+            check_inbox(c)
             view(c)
             if any(g["title"].startswith(name[:3]) for g in view(c)["games"]):
                 break
         for _ in range(3):
-            c.post("/api/v1/inbox/check")
+            check_inbox(c)
             c.app.state.archive.box.lookup()
             wait(c)
 
@@ -492,3 +492,126 @@ def test_signing_in_with_an_unknown_client_is_explained(folder, monkeypatch):  #
         reply = c.post("/api/v1/igdb/credentials", json=form)
         assert reply.status_code == 400
         assert reply.json()["detail"] == "IGDB refused the credentials."
+
+
+@pytest.fixture
+def slow(request, monkeypatch):
+    """An inbox, and an IGDB that does not answer for screenshots until released."""
+    monkeypatch.setattr(inbox, "SETTLE", 0)
+    box = request.getfixturevalue("folder").parent / ".retroharbor" / "inbox"
+    box.mkdir(parents=True)
+    fake(monkeypatch, shots=("sc1",))
+    answer, reached, released, answered = igdb.http, Event(), Event(), []
+
+    def http(url, body=None, headers=None):
+        if "/t_720p/" in url:
+            reached.set()
+            released.wait(15)
+            answered.append(url)
+        return answer(url, body, headers)
+
+    monkeypatch.setattr(igdb, "http", http)
+    yield SimpleNamespace(
+        box=box, reached=reached, released=released, answered=answered
+    )
+    released.set()
+
+
+def until(check):
+    for _ in range(200):
+        if check():
+            return
+        time.sleep(0.05)
+    raise AssertionError("it did not happen")
+
+
+def counts(c):
+    return c.get("/api/v1/igdb").json()["counts"]
+
+
+def test_games_are_filed_while_a_lookup_runs(folder, slow):  # noqa: F811
+    with client() as c:
+        library(c, folder, [])
+        (slow.box / "Moon.gb").write_bytes(b"synthetic moon")
+        c.post("/api/v1/inbox/check")
+        assert slow.reached.wait(15)
+        name = {"name": "Ocean - Blue Version.gb"}
+        c.post("/api/v1/inbox/upload", params=name, content=b"synthetic ocean")
+        until(lambda: view(c)["total"] == 2)
+        assert not slow.answered and counts(c) == {"matched": 1}
+        slow.released.set()
+        until(lambda: counts(c) == {"matched": 2})
+
+
+def test_a_game_filed_during_a_lookup_is_looked_up_after_it(folder, slow, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(inbox.Inbox, "worker", lambda self, stop, fill: None)
+    slow.released.set()
+    ended = Event()
+    with client() as c:
+        library(c, folder, [])
+        box = c.app.state.archive.box
+        assert box.lookups.start(lambda stop: ended.wait(15) and None)
+        (slow.box / "Moon.gb").write_bytes(b"synthetic moon")
+        assert box.process()
+        view(c)
+        assert box.process(), "it comes back soon while the game waits"
+        assert counts(c) == {}
+        ended.set()
+        wait(c)
+        assert box.process()
+        wait(c)
+        assert counts(c) == {"matched": 1} and not box.process()
+
+
+def test_a_failed_lookup_is_not_repeated_at_once(folder, slow, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(inbox.Inbox, "worker", lambda self, stop, fill: None)
+    working = igdb.http
+
+    def down(*args):
+        raise igdb.Failed("Could not reach IGDB.")
+
+    with client() as c:
+        library(c, folder, [])
+        box = c.app.state.archive.box
+        (slow.box / "Moon.gb").write_bytes(b"synthetic moon")
+        box.process()
+        view(c)
+        monkeypatch.setattr(igdb, "http", down)
+        assert box.process()
+        wait(c)
+        assert not box.process() and not c.get("/api/v1/igdb").json()["running"]
+        monkeypatch.setattr(igdb, "http", working)
+        slow.released.set()
+        box.lookup_due = 0
+        assert box.process()
+        wait(c)
+        assert counts(c) == {"matched": 1}
+
+
+@pytest.mark.parametrize("by_owner", [True, False])
+def test_the_server_stops_without_waiting_for_a_slow_lookup(
+    folder,  # noqa: F811
+    slow,
+    monkeypatch,
+    caplog,
+    by_owner,
+):
+    monkeypatch.setattr(igdb, "CLOSING", 0.1)
+    with client() as c:
+        library(c, folder, ["Moon"] if by_owner else [])
+        if by_owner:
+            assert c.post("/api/v1/igdb/match").status_code == 202
+        else:
+            (slow.box / "Moon.gb").write_bytes(b"synthetic moon")
+            c.post("/api/v1/inbox/check")
+        assert slow.reached.wait(15)
+        lookups = c.app.state.archive.box.lookups
+        stopping = time.monotonic()
+    assert time.monotonic() - stopping < 5 and lookups.busy.locked()
+    slow.released.set()
+    lookups.thread.join(5)
+    assert not lookups.busy.locked()
+    with sqlite3.connect(folder.parents[1] / "data/app.db") as db:
+        assert db.execute("select match,shots from igdb").fetchall() == [(1, None)]
+        assert db.execute("select count(*) from screenshots").fetchone() == (0,)
+    assert "failed" not in caplog.text

@@ -32,7 +32,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import igdb, wants
 from .discs import DESCRIPTORS, TRACKS
-from .library import FORMATS
+from .library import FORMATS, stamped
 
 if TYPE_CHECKING:
     from .archive import Archive
@@ -41,6 +41,7 @@ log = logging.getLogger(__name__)
 
 SETTLE = 30  # seconds a file must sit unchanged, so a copy in progress is left alone
 RETRY = 600  # seconds before trying again to read or file a game that failed
+OUTAGE = 30  # seconds before another lookup after one that failed
 UPLOAD_LIMIT = 4 << 30
 BATCH = 1 << 20  # bytes of an upload to gather before writing them
 DAT_LIMIT = 128 << 20
@@ -338,13 +339,18 @@ def contents(inbox: int, name: str) -> Iterator[bytes]:
 
 
 class Inbox:
-    def __init__(self, db: Engine, root: Path) -> None:
-        self.db, self.root = db, root
+    def __init__(self, db: Engine, root: Path, lookups: igdb.Lookups) -> None:
+        self.db, self.root, self.lookups = db, root, lookups
         self.dats = Dats()
         self.lock = Lock()
         self.wake = Event()
         self.uploaded: set[str] = set()
         self.unanswered: set[str] = set()
+        self.lookup_due = -math.inf
+        self.asked = Event()  # the owner wants a check
+        self.checking = False  # and it has begun
+        # Path in the library to stamp and hash, for one pass over the inbox.
+        self.hashes: dict[str, tuple[str, str]] | None = None
         self.writable = False
         self.swept = -math.inf
 
@@ -378,14 +384,16 @@ class Inbox:
             os.close(root)
             raise
 
-    def process(self, retry: bool = False) -> bool:
-        """One pass over the inbox. True while it waits for a library scan. Files
-        that failed before wait until they are due, or for retry."""
+    def process(self) -> bool:
+        """One pass over the inbox. True to come back soon, for a library scan or
+        a lookup. Files that failed before wait until they are due, or until the
+        owner asks for a check."""
         with self.lock:
             try:
                 root, inbox = self.open()
             except OSError:
                 self.writable = False
+                self.asked.clear()
                 return False
             try:
                 self.writable = os.access(self.root, os.W_OK) and os.access(
@@ -395,13 +403,12 @@ class Inbox:
                     self.swept = time.monotonic()
                     self.tidy(root, inbox)
                 self.dats.load(self.root)
-                waiting = self.pass_(root, inbox, retry)
+                waiting = self.pass_(root, inbox)
             finally:
+                self.checking = False
                 os.close(inbox)
                 os.close(root)
-        if not waiting:
-            self.lookup()
-        return waiting
+        return waiting or self.lookup()
 
     def tidy(self, root: int, inbox: int) -> None:
         """Remove what interrupted uploads and copies left behind."""
@@ -419,7 +426,7 @@ class Inbox:
             except OSError as exc:
                 log.warning("Could not tidy %s: %s", system, exc)
 
-    def pass_(self, root: int, inbox: int, retry: bool) -> bool:
+    def pass_(self, root: int, inbox: int) -> bool:
         # Duplicates are found through the library index, so it must be current.
         with self.db.begin() as c:
             if c.exec_driver_sql(
@@ -431,6 +438,10 @@ class Inbox:
             ).first():
                 c.exec_driver_sql("insert or ignore into jobs(state) values('queued')")
                 return True
+        if self.asked.is_set():
+            self.checking = True  # first, so the check is never seen as over
+            self.asked.clear()
+        self.hashes = None
         names, filed = set(), False
         for entry in os.listdir(inbox):
             if entry.startswith("."):
@@ -453,7 +464,9 @@ class Inbox:
                     "select * from inbox where name=?", (name,)
                 ).first()
             known = row if row is not None and row.stamp == stamp else None
-            due = known and known.retry and (retry or known.retry <= time.time())
+            due = (
+                known and known.retry and (self.checking or known.retry <= time.time())
+            )
             if known and known.state != "ready" and not due:
                 continue
             # A file already checked and unchanged is complete; a new one may
@@ -615,7 +628,16 @@ class Inbox:
         return dict(out, state="filed")
 
     def present(self, root: int, system: str, size: int, sha: str) -> str:
-        """A same-content file added to the system folder since the last scan."""
+        """A same-content file in the system folder. Files whose hash is known,
+        from the index or this pass, are read again only if they changed."""
+        if self.hashes is None:
+            with self.db.connect() as c:
+                self.hashes = {
+                    r.path: (r.stamp, r.sha)
+                    for r in c.exec_driver_sql(
+                        "select path,stamp,sha from files where present=1"
+                    )
+                }
         try:
             folder = opendir(root, system)
         except OSError:
@@ -628,14 +650,21 @@ class Inbox:
                     info = os.stat(name, dir_fd=folder, follow_symlinks=False)
                     if not stat.S_ISREG(info.st_mode) or info.st_size != size:
                         continue
-                    h = hashlib.sha256()
-                    flags = os.O_RDONLY | os.O_NOFOLLOW
-                    with os.fdopen(os.open(name, flags, dir_fd=folder), "rb") as f:
-                        while chunk := f.read(1 << 20):
-                            h.update(chunk)
+                    path, stamp = f"{system}/{name}", stamped(info)
+                    known, found = self.hashes.get(path, ("", ""))
+                    if known != stamp:
+                        h = hashlib.sha256()
+                        flags = os.O_RDONLY | os.O_NOFOLLOW
+                        with os.fdopen(os.open(name, flags, dir_fd=folder), "rb") as f:
+                            while chunk := f.read(1 << 20):
+                                h.update(chunk)
+                            after = stamped(os.fstat(f.fileno()))
+                        found = h.hexdigest()
+                        if after == stamp:
+                            self.hashes[path] = (stamp, found)
                 except OSError:
                     continue
-                if h.hexdigest() == sha:
+                if found == sha:
                     return f"{system}/{shown(name)}"
             return ""
         finally:
@@ -691,8 +720,10 @@ class Inbox:
         finally:
             os.close(folder)
 
-    def lookup(self) -> None:
-        """Fetch IGDB details for filed games once the scan has added them."""
+    def lookup(self) -> bool:
+        """Fetch IGDB details for filed games once the scan has added them, in
+        the background. True while a filed game waits for a lookup, including
+        one that was already running when the game was filed."""
         with self.db.connect() as c:
             waiting = c.exec_driver_sql(
                 """select distinct f.game from inbox i join files f on f.sha=i.sha and f.present=1
@@ -704,14 +735,21 @@ class Inbox:
             # another game, or the owner starts one.
             due = not self.unanswered.issuperset(waiting)
             found = igdb.credentials(c) if due else None
-        if not found or not igdb.busy.acquire(blocking=False):
-            return
-        try:
-            self.unanswered = set(igdb.match(self.db, igdb.Client(*found)))
-        except Exception:
-            log.exception("IGDB lookup for inbox games failed")
-        finally:
-            igdb.busy.release()
+        if not found or time.monotonic() < self.lookup_due:
+            return False
+        client = igdb.Client(*found)
+
+        def work(stop: Event) -> None:
+            try:
+                self.unanswered = set(igdb.match(self.db, client, stop))
+            except InterruptedError:
+                raise
+            except Exception:
+                log.exception("IGDB lookup for inbox games failed")
+                self.lookup_due = time.monotonic() + OUTAGE
+
+        self.lookups.start(work)
+        return True
 
 
 def items(c: Connection) -> list[dict[str, Any]]:
@@ -798,6 +836,8 @@ def register(
             configured = igdb.credentials(c) is not None
         return {
             "writable": box.writable,
+            # In this order, because a check that begins moves from one to the other.
+            "checking": box.asked.is_set() or box.checking,
             "igdb": configured,
             "folders": folders(root),
             "dats": [
@@ -814,7 +854,9 @@ def register(
 
     @admin.post("/inbox/check")
     def check() -> dict[str, Any]:
-        box.process(retry=True)
+        """The worker does the checking, which can take long on slow storage."""
+        box.asked.set()
+        box.wake.set()
         return status()
 
     @admin.post("/inbox/upload", status_code=201)

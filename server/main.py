@@ -147,13 +147,16 @@ def create() -> FastAPI:
                     listener[0].should_exit = True
                     await listener[1]
                 stop.set()
+                lookups.stop.set()
                 box.wake.set()
                 thread.join()
                 filing.join()
+                lookups.close()
                 db.dispose()
 
     state: dict[str, str] = {}
-    box = inbox.Inbox(db, root)
+    lookups = igdb.Lookups()
+    box = inbox.Inbox(db, root, lookups)
     stock = archive.Archive(db, root, archive_dir, box)
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None)
     app.state.archive = stock  # so tests can run a pass without the worker
@@ -462,7 +465,7 @@ def create() -> FastAPI:
     provision.register(private, db, device_files, device_port, device_url, state)
     assets.register(private, members, api, db, root)
     saves.register(private, api, db)
-    igdb.register(private, db)
+    igdb.register(private, db, lookups)
     find.register(members, db, root, box)
     wants.register(members, db)
     inbox.register(private, db, root, box, stock)

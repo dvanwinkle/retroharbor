@@ -13,7 +13,7 @@ from threading import Event
 import pytest
 
 from server import inbox, saves
-from tests.test_api import AUTH, client, folder, view  # noqa: F401
+from tests.test_api import AUTH, check_inbox, client, folder, view  # noqa: F401
 
 WAIT = 5  # far above a normal answer, far below the database's 15-second limit
 
@@ -91,7 +91,7 @@ def ready(c):
     c.post("/api/v1/auth/setup", json=AUTH)
     c.post("/api/v1/scan")
     view(c)
-    assert c.post("/api/v1/inbox/check").json()["writable"]
+    assert check_inbox(c)["writable"]
 
 
 def send(c, body, name="Sun.gb"):
@@ -154,7 +154,7 @@ def test_large_inbox_upload_arrives_whole(box):
         ready(c)
         parts = (body[i : i + 65536] for i in range(0, len(body), 65536))
         assert send(c, parts).status_code == 201
-        c.post("/api/v1/inbox/check")
+        check_inbox(c)
         assert (box.parents[1] / "gb/Sun.gb").read_bytes() == body
 
 
@@ -206,5 +206,5 @@ def test_an_upload_in_progress_is_not_cleaned_up(box, monkeypatch):
 
         assert send(c, parts()).status_code == 201
         assert not left.exists()
-        c.post("/api/v1/inbox/check")
+        check_inbox(c)
     assert (box.parents[1] / "gb/Sun.gb").read_bytes() == b"synthetic sun"

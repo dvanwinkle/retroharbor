@@ -36,6 +36,13 @@ def view(c):
     raise AssertionError("scan timed out")
 
 
+def check_inbox(c):
+    """Ask for a check, and take part in it so that it is over on return."""
+    assert c.post("/api/v1/inbox/check").is_success
+    c.app.state.archive.box.process()
+    return c.get("/api/v1/inbox").json()
+
+
 def reasons(data):
     return {f["path"]: f["reason"] for f in data["job"]["skipped"]["files"]}
 

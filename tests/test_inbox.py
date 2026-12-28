@@ -6,12 +6,13 @@ import signal
 import sqlite3
 import subprocess
 import sys
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
 
-from server import inbox
-from tests.test_api import AUTH, client, folder, view  # noqa: F401
+from server import inbox, main
+from tests.test_api import AUTH, check_inbox, client, folder, view  # noqa: F401
 
 
 @pytest.fixture
@@ -24,7 +25,7 @@ def box(request, monkeypatch):
 
 def check(c):
     view(c)  # the inbox waits for a current library index
-    data = c.post("/api/v1/inbox/check").json()
+    data = check_inbox(c)
     return {i["name"]: i for i in data["items"]}, data
 
 
@@ -184,19 +185,51 @@ def test_players_cannot_use_the_inbox(box):
         assert c.post("/api/v1/inbox/check").status_code == 401
 
 
-def test_finds_copies_added_since_the_last_scan(tmp_path):
-    (tmp_path / "gb").mkdir()
-    (tmp_path / "gb" / "Star.gb").write_bytes(b"added by hand")
-    (tmp_path / "gb" / "Other.gb").write_bytes(b"same size, not it")
-    sha = hashlib.sha256(b"added by hand").hexdigest()
-    root = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        box = inbox.Inbox(None, tmp_path)  # type: ignore[arg-type]
-        assert box.present(root, "gb", 13, sha) == "gb/Star.gb"
-        assert box.present(root, "gb", 13, "0" * 64) == ""
-        assert box.present(root, "snes", 13, sha) == ""
-    finally:
-        os.close(root)
+def by_hand(monkeypatch):
+    """Passes over the inbox run only when a test asks for one."""
+    monkeypatch.setattr(inbox.Inbox, "worker", lambda self, stop, fill: None)
+
+
+def test_library_files_are_read_for_duplicates_only_if_new_or_changed(box, monkeypatch):
+    by_hand(monkeypatch)
+    gb, reads, real = box.parents[1] / "gb", [], os.open
+
+    def counted(path, flags, *args, **kwargs):
+        # The scan opens files with O_NONBLOCK, the inbox does not.
+        writing = flags & (os.O_WRONLY | os.O_NONBLOCK | os.O_DIRECTORY)
+        fd = real(path, flags, *args, **kwargs)
+        if not writing and os.path.exists(gb / path):
+            reads.append(path)
+        return fd
+
+    for name in ("One.gb", "Two.gb", "Edited.gb", "Gone.gb"):
+        (gb / name).write_bytes(f"{name:9}".encode())
+    with client() as c:
+        start(c)
+        before = (gb / "Edited.gb").stat()
+        (gb / "Edited.gb").write_bytes(b"edited 01")
+        os.utime(gb / "Edited.gb", ns=(before.st_atime_ns, before.st_mtime_ns))
+        (gb / "Added.gb").write_bytes(b"added  01")
+        (gb / "Gone.gb").unlink()
+        monkeypatch.setattr(inbox.os, "open", counted)
+        (box / "New.gb").write_bytes(b"new    01")
+        (box / "Copy of edited.gb").write_bytes(b"edited 01")
+        (box / "Copy of added.gb").write_bytes(b"added  01")
+        (box / "Copy of one.gb").write_bytes(b"One.gb   ")
+        found, _ = check(c)
+        monkeypatch.undo()
+    assert {n: i["state"] for n, i in found.items()} == {
+        "New.gb": "filed",
+        "Copy of edited.gb": "duplicate",
+        "Copy of added.gb": "duplicate",
+        "Copy of one.gb": "duplicate",
+    }
+    assert "gb/Edited.gb" in found["Copy of edited.gb"]["detail"]
+    assert "gb/Added.gb" in found["Copy of added.gb"]["detail"]
+    # Once each, however many files are checked, and New.gb after it was filed.
+    assert reads.count("Edited.gb") == reads.count("Added.gb") == 1
+    assert not {"One.gb", "Two.gb"} & set(reads) and reads.count("New.gb") <= 2
+    assert len(list(box.iterdir())) == 3, "duplicates stay for the owner"
 
 
 def test_decisions_on_fresh_uploads_apply_at_once(box, monkeypatch):
@@ -222,7 +255,7 @@ def test_new_folders_and_games_share_the_library_access(tmp_path):
     old = tmp_path / ".retroharbor"
     old.mkdir(mode=0o755)  # made by an earlier version
     old.chmod(0o755)
-    box = inbox.Inbox(None, tmp_path)  # type: ignore[arg-type]
+    box = inbox.Inbox(None, tmp_path, None)  # type: ignore[arg-type]
     root, fd = box.open()
     try:
         (tmp_path / ".retroharbor" / "inbox" / "Sun.gb").write_bytes(b"sun")
@@ -476,7 +509,7 @@ def contents(fd, name):
     os.kill(os.getpid(), signal.SIGKILL)
 
 inbox.contents = contents
-box = inbox.Inbox(None, Path(sys.argv[1]))
+box = inbox.Inbox(None, Path(sys.argv[1]), None)
 root, fd = box.open()
 box.file(root, fd, "Moon.gb", "gb", "Moon.gb", "0" * 64, 3 << 20)
 """
@@ -590,3 +623,43 @@ def test_a_finished_copy_left_under_its_temporary_name_is_no_duplicate(box):
         found, _ = check(c)
         assert found["Moon.gb"]["state"] == "filed"
     assert left.exists(), "it may belong to another server until it is old"
+
+
+def test_check_now_answers_while_the_check_runs(box, monkeypatch):
+    reached, released, real = Event(), Event(), inbox.Inbox.check
+
+    def slow(*args):
+        reached.set()
+        assert released.wait(15)
+        return real(*args)
+
+    with client() as c:
+        start(c)
+        check(c)
+        monkeypatch.setattr(inbox.Inbox, "check", slow)
+        (box / "Moon.gb").write_bytes(b"synthetic moon")
+        try:
+            assert c.post("/api/v1/inbox/check").json()["checking"]
+            assert reached.wait(15), "asking starts the check"
+            data = c.post("/api/v1/inbox/check").json()
+            assert data["checking"] and data["items"] == []
+        finally:
+            released.set()
+        for _ in range(100):  # a second check waits for the scan
+            found, data = check(c)
+            if not data["checking"]:
+                break
+        assert found["Moon.gb"]["state"] == "filed" and not data["checking"]
+
+
+def test_a_check_asked_for_during_a_scan_comes_after_it(box, monkeypatch):
+    by_hand(monkeypatch)
+    monkeypatch.setattr(main, "worker", lambda *args: None)
+    with client() as c:
+        c.post("/api/v1/auth/setup", json=AUTH)
+        c.post("/api/v1/scan")
+        assert check_inbox(c)["checking"], "the library index is not ready"
+        with sqlite3.connect(box.parents[2] / "data" / "app.db") as db:
+            db.execute("update jobs set state='complete'")
+        c.app.state.archive.box.process()
+        assert not c.get("/api/v1/inbox").json()["checking"]

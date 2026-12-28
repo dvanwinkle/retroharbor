@@ -9,7 +9,7 @@ import pytest
 
 from server import inbox
 from server.archive import rank, system
-from tests.test_api import AUTH, client, folder, view  # noqa: F401
+from tests.test_api import AUTH, check_inbox, client, folder, view  # noqa: F401
 from tests.test_find import KEYS, fake
 from tests.test_households import API, add_device, add_user, held, shelf_of, sign_in
 
@@ -50,7 +50,7 @@ def want(who, monkeypatch, row):
 def settle(c):
     """One pass of what the background worker repeats."""
     c.app.state.archive.run()
-    c.post(API + "/inbox/check")
+    check_inbox(c)
     for _ in range(100):
         job = view(c)["job"]
         if job["state"] not in ("queued", "running"):
@@ -185,7 +185,7 @@ def test_a_wanted_game_gets_the_details_of_what_was_wanted(stock, monkeypatch):
         [moon] = start(c, monkeypatch, "Moon")
         want(c, monkeypatch, moon)
         c.app.state.archive.run()
-        c.post(API + "/inbox/check")
+        check_inbox(c)
         view(c)
         # The file's own name would find a different game.
         fake(monkeypatch, [{**moon, "summary": "Synthetic."}])

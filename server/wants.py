@@ -153,13 +153,14 @@ def deliver(db: Engine) -> None:
 
 
 def pending(c: Connection, game: str) -> bool:
-    """A game just filed by the inbox whose details are still being fetched."""
+    """A game just filed by the inbox whose details or age rating are still being
+    fetched."""
     return bool(
         c.exec_driver_sql(
             """select 1 from inbox i join files f on f.sha=i.sha
             where f.game=? and i.state='filed' and i.changed>unixepoch()-?
-            and not exists(select 1 from igdb where game=f.game)
-            and not exists(select 1 from media where game=f.game and kind='json')""",
+            and not exists(select 1 from igdb where game=f.game and (state!='matched' or rating is not null))
+            and not exists(select 1 from media where game=f.game and kind='json' and name not like 'igdb.%')""",
             (game, DETAILS),
         ).first()
     )

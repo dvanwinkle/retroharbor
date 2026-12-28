@@ -112,6 +112,11 @@ def sidecars(
     return {k: v for k, v in found.items() if v}
 
 
+def stamped(info: os.stat_result) -> str:
+    """What the index keeps to tell whether a file changed."""
+    return f"{info.st_dev}/{info.st_ino}/{info.st_size}/{info.st_mtime_ns}/{info.st_ctime_ns}"
+
+
 def index(name: str, fd: int, old: Any, stop: Event) -> tuple[int, str, str, bytes]:
     """The size, stamp and hash of a file, and its text if it lists others."""
     with os.fdopen(
@@ -120,7 +125,7 @@ def index(name: str, fd: int, old: Any, stop: Event) -> tuple[int, str, str, byt
         info = os.fstat(f.fileno())
         if not stat.S_ISREG(info.st_mode):
             raise Changed
-        stamp = f"{info.st_dev}/{info.st_ino}/{info.st_size}/{info.st_mtime_ns}/{info.st_ctime_ns}"
+        stamp = stamped(info)
         text = b""
         if Path(name).suffix.lower() in DESCRIPTORS:
             text = f.read(131073)

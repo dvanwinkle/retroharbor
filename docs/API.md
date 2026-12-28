@@ -108,7 +108,7 @@ Any signed-in user can call these. They return only what that user may see.
 | `POST /devices/{id}/owner` | `{"person": 1}` or `null` | Gives a handheld to a user, or takes it back. A user can have several. |
 | `POST /scan` | none | Queues a library scan |
 | `POST /inbox/upload?name=Game.gb` | the file's bytes | Uploads one game to the inbox, up to 4 GB. A name already in the inbox is a 409, and so is storage that can’t add a file safely. |
-| `POST /inbox/check` | none | Checks the inbox now, including files that couldn’t be read or filed before |
+| `POST /inbox/check` | none | Starts an inbox check, including files that couldn’t be read or filed before, and answers without waiting for it |
 | `POST /inbox/{id}` | `{"action": "add", "system": "gb"}` or `{"action": "remove"}` | Files a waiting game, or permanently deletes the inbox file |
 | `POST /requests/{person}/{offer}/{action}` | `{"was": "pending"}`, optional | Decides a request, or changes a decision. `action` is `approved` or `declined`. |
 | `POST /fulfillment/{offer}` | `{"game": "<id>"}` | Links a library game to an approved request |
@@ -338,6 +338,7 @@ Editing its collection queues a sync by itself. `/sync` and `/assign` return `{"
 ```json
 {
   "writable": true,
+  "checking": false,
   "igdb": true,
   "folders": ["gb"],
   "dats": [{ "system": "gb", "games": 1200 }],
@@ -362,6 +363,7 @@ Editing its collection queues a sync by itself. `/sync` and `/assign` return `{"
 }
 ```
 
+- `checking` is true from `POST /inbox/check` until that check is over. Poll `GET /inbox` for what it found. Servers before this field finished the check before answering.
 - `state`: `ready` is being processed, `held` waits for the reason in `detail`, which is a decision to make or something to fix, such as a file the server can’t read or full storage, `duplicate` is already in the library, `ignored` is not a usable game file, and `filed` is done.
 - `system` and `target` are library folders and paths. Offer `folders` as choices when `system` is empty.
 - `dump`: `good` matches a DAT, `unknown` does not, and `unchecked` means there is no DAT for the system. It can be empty.

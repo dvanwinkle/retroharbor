@@ -11,10 +11,11 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from datetime import UTC, datetime
 from http.client import HTTPException as BrokenReply
 from pathlib import Path
-from threading import Lock, Thread
+from threading import Event, Lock, Thread
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException
@@ -41,6 +42,7 @@ RATINGS = {
 IMAGE = re.compile(r"[A-Za-z0-9_]{1,40}")
 log = logging.getLogger(__name__)
 PAUSE = 0.26  # IGDB allows four requests a second.
+CLOSING = 2  # seconds a shutdown waits for a lookup to stop
 OUTAGE = 6  # games in a row without a proper answer before a lookup gives up
 
 # Library folder names that differ from IGDB's platform slugs.
@@ -287,7 +289,46 @@ def credentials(c: Connection) -> tuple[str, str] | None:
     return None
 
 
-def match(db: Engine, client: Client) -> dict[str, str]:
+class Lookups:
+    """Runs one lookup at a time in the background, whether started from
+    Settings or by the inbox."""
+
+    def __init__(self) -> None:
+        self.busy, self.stop = Lock(), Event()
+        self.thread: Thread | None = None
+
+    def start(self, work: Callable[[Event], None]) -> bool:
+        """False if a lookup is running already."""
+        if not self.busy.acquire(blocking=False):
+            return False
+
+        def run() -> None:
+            try:
+                work(self.stop)
+            except InterruptedError:
+                pass  # the server is shutting down
+            finally:
+                self.busy.release()
+
+        self.thread = Thread(target=run, daemon=True)
+        self.thread.start()
+        return True
+
+    def close(self) -> None:
+        """Stop, without waiting out a slow answer. One that still comes after
+        this is dropped."""
+        self.stop.set()
+        if self.thread:
+            self.thread.join(CLOSING)
+
+
+def proceed(stop: Event) -> None:
+    """Called before each step, so that a lookup ends with the server."""
+    if stop.is_set():
+        raise InterruptedError
+
+
+def match(db: Engine, client: Client, stop: Event) -> dict[str, str]:
     """Identify new games, then fetch missing screenshots. New games go first,
     even when many screenshots are waiting. Returns the titles, by ID, of games
     IGDB could not answer for. They have no answer yet, so the next lookup tries
@@ -296,13 +337,15 @@ def match(db: Engine, client: Client) -> dict[str, str]:
     tried: set[str] = set()
     sent = False
     while True:
-        identify(db, client, skipped)
-        rated = ratings(db, client)
+        proceed(stop)
+        identify(db, client, skipped, stop)
+        rated = ratings(db, client, stop)
+        proceed(stop)
         # Details and ratings decide what handhelds get, screenshots do not.
         if rated or not sent:
             devices.refresh(db)
             sent = True
-        if not screenshots(db, client, tried):
+        if not screenshots(db, client, tried, stop):
             return skipped
 
 
@@ -323,7 +366,7 @@ def rating(found: Any) -> str:
     return ""
 
 
-def ratings(db: Engine, client: Client) -> bool:
+def ratings(db: Engine, client: Client, stop: Event) -> bool:
     """Look up the age ratings of matched games. False if there were none to do."""
     with db.connect() as c:
         waiting = list(
@@ -340,6 +383,7 @@ def ratings(db: Engine, client: Client) -> bool:
             f" where id = ({ids}); limit 500;",
         )
         found = {r.get("id"): rating(r.get("age_ratings")) for r in rows}
+        proceed(stop)
         with db.begin() as c:
             for key in batch:
                 c.exec_driver_sql(
@@ -349,7 +393,7 @@ def ratings(db: Engine, client: Client) -> bool:
     return bool(waiting)
 
 
-def screenshots(db: Engine, client: Client, tried: set[str]) -> bool:
+def screenshots(db: Engine, client: Client, tried: set[str], stop: Event) -> bool:
     """Fetch one batch of matched games' screenshots, or return False."""
     with db.connect() as c:
         waiting = c.exec_driver_sql(
@@ -377,6 +421,7 @@ def screenshots(db: Engine, client: Client, tried: set[str]) -> bool:
         tried.add(g.game)
         found, complete = [], True
         for position, image in enumerate(images.get(g.match, [])):
+            proceed(stop)
             try:
                 body = http(SHOT.format(image))
             except Failed:
@@ -387,6 +432,7 @@ def screenshots(db: Engine, client: Client, tried: set[str]) -> bool:
                 continue
             if body.startswith(b"\xff\xd8\xff") and len(body) <= 2**21:
                 found.append((g.game, image, position, body))
+        proceed(stop)
         with db.begin() as c:
             # The owner may have changed the match or removed the game meanwhile.
             if not c.exec_driver_sql(
@@ -427,7 +473,7 @@ def find(
     return (exact[0]["id"] if len(exact) == 1 else None), candidates
 
 
-def identify(db: Engine, client: Client, skipped: dict[str, str]) -> None:
+def identify(db: Engine, client: Client, skipped: dict[str, str], stop: Event) -> None:
     """Look up every game that has no sidecar metadata and no answer yet, except
     those skipped before. One that IGDB cannot answer for joins them."""
     with db.connect() as c:
@@ -456,6 +502,7 @@ def identify(db: Engine, client: Client, skipped: dict[str, str]) -> None:
     for g in games:
         if g.id in skipped:
             continue
+        proceed(stop)
         chosen, candidates = known.get(g.id), list[dict[str, Any]]()
         try:
             if chosen is None:
@@ -473,6 +520,7 @@ def identify(db: Engine, client: Client, skipped: dict[str, str]) -> None:
                 raise
             continue
         failed = 0
+        proceed(stop)
         with db.begin() as c:
             if chosen is not None:
                 store(c, g.id, meta, cover)
@@ -507,11 +555,7 @@ class Choice(BaseModel):
     match: int | None = Field(default=None, gt=0)
 
 
-# One lookup at a time, whether started from Settings or by the inbox.
-busy = Lock()
-
-
-def register(admin: APIRouter, db: Engine) -> None:
+def register(admin: APIRouter, db: Engine, lookups: Lookups) -> None:
     last: dict[str, str] = {"error": ""}
 
     def client() -> Client:
@@ -523,7 +567,7 @@ def register(admin: APIRouter, db: Engine) -> None:
 
     @admin.get("/igdb")
     def status() -> dict[str, Any]:
-        running = busy.locked()  # read first, so counts are never older
+        running = lookups.busy.locked()  # read first, so counts are never older
         with db.connect() as c:
             counts: dict[str, int] = dict(
                 c.exec_driver_sql(
@@ -585,23 +629,20 @@ def register(admin: APIRouter, db: Engine) -> None:
 
     def launch(igdb: Client) -> bool:
         """Look up games in the background, unless a lookup is running."""
-        if not busy.acquire(blocking=False):
-            return False
 
-        def work() -> None:
+        def work(stop: Event) -> None:
             try:
                 last["error"] = ""
-                last["error"] = report(match(db, igdb))
+                last["error"] = report(match(db, igdb, stop))
             except Failed as exc:
                 last["error"] = str(exc)
+            except InterruptedError:
+                raise
             except Exception:
                 log.exception("IGDB lookup failed")
                 last["error"] = "IGDB lookup failed. Check the server log."
-            finally:
-                busy.release()
 
-        Thread(target=work, daemon=True).start()
-        return True
+        return lookups.start(work)
 
     @admin.post("/igdb/match", status_code=202)
     def start() -> dict[str, bool]:

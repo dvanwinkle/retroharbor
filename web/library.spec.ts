@@ -530,6 +530,33 @@ test("upload games to the inbox and file them", async ({ page }) => {
   });
   await expect(page.getByText("Waiting for you")).toHaveCount(0);
   await page.screenshot({ path: "test-results/inbox.png", fullPage: true });
+  let checking = false;
+  await page.route("**/api/v1/inbox", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: { ...(await response.json()), checking },
+    });
+  });
+  for (const width of [1280, 375]) {
+    await page.setViewportSize({ width, height: 812 });
+    checking = true;
+    await page.getByRole("button", { name: "Check now" }).click();
+    await expect(
+      page.getByRole("button", { name: "Checking…" }),
+    ).toBeDisabled();
+    expect(
+      (await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id),
+    ).toEqual([]);
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    ).toBe(true);
+    await page.screenshot({ path: `test-results/checking-${width}.png` });
+    checking = false;
+    await expect(page.getByRole("button", { name: "Check now" })).toBeEnabled();
+  }
 });
 
 test("create and revoke an API token", async ({ page, playwright }) => {

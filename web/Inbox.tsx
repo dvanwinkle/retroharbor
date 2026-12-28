@@ -26,6 +26,7 @@ type Item = {
 };
 type Status = {
   writable: boolean;
+  checking: boolean;
   igdb: boolean;
   folders: string[];
   dats: { system: string; games: number }[];
@@ -152,10 +153,10 @@ export function Inbox({ api }: { api: Api }) {
           <button
             type="button"
             className="quiet"
-            disabled={busy}
+            disabled={busy || data.checking}
             onClick={() => void run(() => api("inbox/check", {}).then(load))}
           >
-            Check now
+            {data.checking ? "Checking…" : "Check now"}
           </button>
           <button
             type="button"

@@ -129,7 +129,17 @@ def test_waits_for_details(gb, monkeypatch):
         assert states(c) == {"Moon": "arrived"}, "its details are still coming"
 
         with data(gb) as db:
-            db.execute("insert into igdb(game,state) values(?,'none')", (game,))
+            db.execute(
+                "insert into igdb(game,state,match) values(?,'matched',7)", (game,)
+            )
+            db.execute(
+                "insert into media values(?,'json','igdb.json','','{}')", (game,)
+            )
+        choose()
+        assert states(c) == {"Moon": "arrived"}, "its age rating is still coming"
+
+        with data(gb) as db:
+            db.execute("update igdb set rating=''")
         choose()
         [want] = c.get("/api/v1/wants").json()["items"]
         assert (want["state"], want["detail"]) == ("sent", "")
