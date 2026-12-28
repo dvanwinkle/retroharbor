@@ -18,6 +18,7 @@ from . import igdb, shelves, wants
 from .accounts import adult
 from .covers import Covers
 from .inbox import Inbox, folders
+from .pictures import picture
 
 PAGE = 40
 ROOM = 8  # requests that may wait for IGDB, out of the 40 the server can run
@@ -325,4 +326,4 @@ def register(members: APIRouter, db: Engine, root: Path, box: Inbox) -> None:
         adult(req)
         if not re.fullmatch(r"[A-Za-z0-9_]{1,40}", image):
             raise HTTPException(404, "Unknown cover")
-        return Response(await covers.get(image, req.receive), media_type="image/png")
+        return picture(req, await covers.get(image, req.receive), "image/png")

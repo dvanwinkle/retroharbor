@@ -129,7 +129,7 @@ Any signed-in user can call these. They return only what that user may see.
 - Use `editable` on collections and wants to decide which controls to show.
 - `detail` is written for people, so show it as it is. Do not match on its text beyond the cases above.
 - Nothing is pushed. Refresh when the screen opens or is pulled down. While a scan, inbox check or sync is running, poll every few seconds and stop when it settles.
-- Responses are sent with `Cache-Control: no-store`, so keep covers in the app's own cache, keyed by game ID or cover name.
+- Covers and screenshots carry an `ETag` and `Cache-Control: private, no-cache`. Keep them, and send the tag back in `If-None-Match` before each use: 304 means the kept copy is current, 401 or 404 means stop showing it. Everything else is sent with `no-store`.
 - Load covers and screenshots with the Authorization header. A plain image URL gets 401.
 - Accept unknown fields and unknown state values, since both may be added.
 

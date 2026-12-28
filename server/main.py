@@ -272,7 +272,12 @@ def create() -> FastAPI:
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"
         )
-        response.headers["Cache-Control"] = "no-store"
+        if req.url.path.startswith("/assets/") and response.status_code in (200, 304):
+            # The build names these files after their content.
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        else:
+            # Pictures bring their own rule. Everything else is never kept.
+            response.headers.setdefault("Cache-Control", "no-store")
         response.headers["X-Content-Type-Options"] = "nosniff"
         return response
 

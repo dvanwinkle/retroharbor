@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import Connection, Engine
 
 from . import devices, tokens
+from .pictures import picture
 from .policy import ESRB, PEGI, RATING, Rules, permits
 
 
@@ -506,7 +507,7 @@ def register(
             ).scalar()
             if not body:
                 raise HTTPException(404, "No artwork")
-            return Response(body, media_type="image/png")
+            return picture(req, body, "image/png")
 
     @api.post("/player/{offer}/request")
     def request(req: Request, offer: int) -> dict[str, bool]:

@@ -214,6 +214,41 @@ def test_age_ratings_decide_what_a_child_sees(folder, monkeypatch):  # noqa: F81
             assert seen(c) == expected, name
 
 
+def test_a_kept_picture_is_checked_before_each_use(folder, monkeypatch):  # noqa: F811
+    fake(monkeypatch, ["sc1"])
+    (folder / "Moon.gb").write_bytes(b"synthetic moon")
+    form = {"client_id": "synthetic0id", "client_secret": "synthetic0secret"}
+    with client() as c:
+        c.post("/api/v1/auth/setup", json=AUTH)
+        c.post("/api/v1/scan")
+        game = view(c)["games"][0]["id"]
+        c.post("/api/v1/igdb/credentials", json=form)
+        c.post("/api/v1/igdb/match")
+        assert wait(c)["error"] == ""
+        for name, rules in (("teen", {"esrb": "T"}), ("strict", {"esrb": "E"})):
+            kid = {**AUTH, "name": name, "role": "child", "rules": rules}
+            assert c.post("/api/v1/people", json=kid).is_success
+        for url in (f"/api/v1/covers/{game}", f"/api/v1/games/{game}/screenshots/sc1"):
+            c.post("/api/v1/auth/login", json={**AUTH, "name": "teen"})
+            first = c.get(url)
+            assert first.is_success and first.content
+            assert first.headers["cache-control"] == "private, no-cache"
+            tag = first.headers["etag"]
+            for sent in (tag, "W/" + tag, '"other", ' + tag):
+                again = c.get(url, headers={"If-None-Match": sent})
+                assert (again.status_code, again.content) == (304, b"")
+                assert again.headers["cache-control"] == "private, no-cache"
+            kept = {"If-None-Match": tag}
+            assert c.get(url, headers={"If-None-Match": '"other"'}).content
+            # Neither another account's limits nor signing out can be bypassed.
+            c.post("/api/v1/auth/login", json={**AUTH, "name": "strict"})
+            refused = c.get(url, headers=kept)
+            assert refused.status_code == 404
+            assert refused.headers["cache-control"] == "no-store"
+            c.cookies.clear()
+            assert c.get(url, headers=kept).status_code == 401
+
+
 def test_screenshots_are_kept_and_fetched_for_earlier_matches(folder, monkeypatch):  # noqa: F811
     broken = ["sc2"]
     shots = ["sc3", "sc1", "sc2", "../bad", "scpage", *(f"x{i}" for i in range(20))]

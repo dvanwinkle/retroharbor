@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import Connection, Engine
 
 from .accounts import caller
+from .pictures import picture
 from .policy import RATING, blocked
 from .shelves import contents, visible
 
@@ -132,7 +133,7 @@ def register(admin: APIRouter, router: APIRouter, db: Engine, public: str) -> No
             ).scalar()
         if not body:
             raise HTTPException(404, "No such screenshot")
-        return Response(body, media_type="image/jpeg")
+        return picture(req, body, "image/jpeg")
 
     @router.get("/library")
     def library(

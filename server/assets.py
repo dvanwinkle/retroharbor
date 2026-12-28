@@ -16,6 +16,7 @@ from sqlalchemy import Connection, Engine
 
 from .accounts import caller
 from .devices import authorize, open_regular
+from .pictures import picture
 
 # Errors that concern one file. Others mean that the storage itself is failing.
 # None is what open_regular raises for a link or anything else but a file.
@@ -204,7 +205,7 @@ def register(
             ).scalar()
             if not body:
                 raise HTTPException(404, "No artwork")
-            return Response(body, media_type="image/png")
+            return picture(req, body, "image/png")
 
     @api.get("/agent/assets/{key}")
     def asset(req: Request, key: str) -> Response:

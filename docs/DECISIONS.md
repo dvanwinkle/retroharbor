@@ -331,3 +331,9 @@ Details, cover, rating and screenshots are all fetched before one transaction re
 The new rating counts at once: it can take a game off a child's handheld or allow it. Handhelds whose contents stay the same do not sync. The want list follows the match. A game without a match still counts by its title (decision 031). A game already sent to a collection stays there.
 
 A handheld fills only empty fields (decisions 010 and 020) and never replaces a value, so it keeps a title, detail or cover it already shows. The screen and README say so. Replacing them would need the agent to prove that a value is its own, which is left for later.
+
+## 053 · Let browsers keep the app and pictures
+
+Every response said `no-store`, so each visit loaded the app and every cover again. The app's built files are named after their content, so browsers may now keep them for a year. The page that names them is still never kept, so an update shows at once.
+
+Covers and screenshots are kept privately and checked before each use. The server decides about access before it compares the tag, so signing out or a new age rule hides a picture even when the browser has a copy. The saving is the download, not the request. The copy stays in the browser's own storage after signing out, where someone with access to that computer account could find it. That is accepted for box art and screenshots. Accounts, library data, saves and everything sent to handhelds stay `no-store`.
