@@ -6,7 +6,7 @@ COPY web/ .
 RUN npm run build
 
 # The server installs these on handhelds during provisioning (decision 028).
-FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS agent
+FROM --platform=$BUILDPLATFORM golang:1.27-bookworm AS agent
 ARG VERSION=dev
 WORKDIR /src
 COPY agent/ .
