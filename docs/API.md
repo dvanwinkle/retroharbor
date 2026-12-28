@@ -54,7 +54,7 @@ curl -H "Authorization: Bearer $TOKEN" "https://games.example.org/api/v1/library
 - **Read and manage** tokens also use the POST routes. Each such call is audited.
 - A token is shown once, and the server keeps only its hash. Store it in the phone's keychain or a secret store, never in source control or a URL. Revoke it in Settings and it stops working right away.
 - Use the address you open RetroHarbor with. Requests for any other host are refused. Web pages on other sites cannot call the API, because the server sends no CORS headers.
-- Tokens cannot manage accounts, passwords, IGDB credentials, play rules or other tokens. They cannot pair, set up, approve or revoke handhelds, or restore saves. They cannot remove missing games or download game files.
+- Tokens cannot manage accounts, passwords, IGDB credentials, play rules or other tokens. They cannot pair, set up, approve or revoke handhelds, or restore saves. They cannot change an IGDB match, read the activity list, remove missing games or download game files.
 
 POST bodies are JSON unless noted. Errors return `{"detail": "..."}` with 401 for an unknown or revoked token, 403 for something the token may not do, 404 for something unknown, 409 for a conflict and 422 for invalid input. `/openapi.json` lists every route, including ones tokens cannot use. All paths below start with `/api/v1`.
 
@@ -118,7 +118,6 @@ Any signed-in user can call these. They return only what that user may see.
 | `POST /platforms` | `{"source": "...", "label": "Game Boy"}` | Renames a platform. `source` is a key of `mappings` in `/library`. |
 | `POST /igdb/match` | none | Looks up new games |
 | `POST /igdb/review/{game}` | `{"match": <IGDB ID>}` or `null` | Settles an uncertain match |
-| `POST /igdb/games/{id}` | `{"match": <IGDB ID>}` or `{"match": null}`; `match` is required | Replaces a game's match, whatever it was, or leaves it without one |
 
 ## Building an app
 
@@ -432,7 +431,7 @@ Approving does not put a game on a handheld by itself. Send `device`, the ID of 
 - `GET /igdb`: `{"configured", "running", "error", "screenshots_waiting", "counts", "review": [{"game", "title", "platform", "candidates": [{"id", "name", "year"}]}]}`. `counts` maps `matched`, `review` and `none` to numbers and leaves out zeros.
 - `GET /igdb/games/{id}`: `{"state", "match", "own": {"details", "cover"}, "search", "games": [{"id", "name", "year", "cover"}]}`. `state` is `matched`, `review`, `none`, or empty when the game was never looked up. `own` says which of the owner's own files win over IGDB. `search` is the text that was searched. `cover` works with `/find/cover/{cover}`.
 
-`POST /igdb/games/{id}` answers `{"state": "matched"}` or `{"state": "none"}` once title, details, cover, rating and screenshots have changed together. It fetches everything first, so allow it up to a minute. It returns 400 when IGDB does not list the game for the library game's system, 409 without IGDB credentials, 502 when IGDB fails and 503 with `Retry-After` when too many requests are waiting. After any of these the old match is unchanged. `null` needs neither credentials nor IGDB. A game's cover can change this way, so fetch it again after a change.
+Changing a match is for the administrator's web sign-in only, because it can change an age rating. There, `POST /igdb/games/{id}` answers `{"state": "matched"}` or `{"state": "none"}` once title, details, cover, rating and screenshots have changed together. It fetches everything first, so allow it up to a minute. It returns 400 when IGDB does not list the game for the library game's system, 409 without IGDB credentials, 502 when IGDB fails and 503 with `Retry-After` when too many requests are waiting. After any of these the old match is unchanged. `null` needs neither credentials nor IGDB. A game's cover can change this way, so fetch it again after a change.
 - `GET /firmware`: `[{"platform", "name", "sha", "state"}]`
 
 ## Suggested first version

@@ -84,5 +84,15 @@ def test_tokens_reach_only_listed_routes(folder):  # noqa: F811
         for path in ("/tokens", "/people", "/pairing", "/igdb/credentials"):
             assert manage.post(API + path, json={}).status_code == 403, path
         assert manage.get(API + "/tokens").status_code == 403
+        assert manage.get(API + "/audit").status_code == 403
+        # Another match can change an age rating, so apps can't pick one, not
+        # even one the administrator signed in to.
+        login = {**AUTH, "app": "Phone"}
+        signed = app(c, c.post(API + "/auth/token", json=login).json()["token"])
+        for one in (manage, signed):
+            reply = one.post(API + "/igdb/games/1", json={"match": None})
+            assert reply.status_code == 403
+        reply = c.post(API + "/igdb/games/1", json={"match": None})
+        assert reply.status_code != 403
         other = {"Origin": "https://example.org"}
         assert manage.post(API + "/scan", headers=other).status_code == 403

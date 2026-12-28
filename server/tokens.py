@@ -43,7 +43,6 @@ MANAGE = {
     "/devices/{key}/owner",
     "/devices/{key}/sync",
     "/fulfillment/{offer}",
-    "/igdb/games/{game}",
     "/igdb/match",
     "/igdb/review/{game}",
     "/inbox/check",
