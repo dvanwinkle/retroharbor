@@ -26,13 +26,13 @@ New pairings create an Ed25519 signing key in the private state directory and si
 /tmp/retroharbor-agent -state ./private -roms ./roms -servers https://games.example.org -pin "$PIN" -pair Pocket
 ```
 
-To simulate a running game, create a file called running in the state directory. Deployment defers until it is absent. Installed sets appear in platform-specific RetroHarbor directories. Removal moves only full verified directories to hidden .removed-* siblings. Unknown files stop the operation. Archived and abandoned partial directories consume storage. Never share a managed directory between agents.
+To simulate a running game, create a file called running in the state directory. Deployment defers until it is absent. Installed sets appear in platform-specific RetroHarbor directories. Removal moves only full verified directories to hidden .removed-* siblings. A game whose directory was changed or has unknown files is skipped and left as it is. Archived and abandoned partial directories consume storage. Never share a managed directory between agents.
 
 ## KNULLI experimental adapter
 
 Copy the ARM64 binary to a private executable location on persistent storage. First validate the OS release, mount options, CA bundle, permission bits, case sensitivity and free space. Use `-adapter knulli` only with a test copy of the ROM tree. It expects local EmulationStation on loopback port 1234, GET /runningGame returning HTTP 201 with msg NO GAME RUNNING when idle, and GET /reloadgames returning 200. Other status responses defer or fail the operation. These assumptions come from [upstream Batocera code](https://github.com/batocera-linux/batocera-emulationstation/blob/master/es-app/src/services/HttpServerThread.cpp). Idle and running status were checked on one H700. Reload remains unverified. No startup service is installed. Do not enable unattended installation on a real library yet.
 
-Games install under KNULLI's own system folders. Library folders that use other names, such as RomM's `genesis`, `sms`, `ps`, `tg16` or `dc`, map to `megadrive`, `mastersystem`, `psx`, `pcengine` and `dreamcast`. See `knulliFolders` in sync.go for the full list. The agent never creates a missing system folder, so a game whose folder KNULLI lacks fails the whole revision.
+Games install under KNULLI's own system folders. Library folders that use other names, such as RomM's `genesis`, `sms`, `ps`, `tg16` or `dc`, map to `megadrive`, `mastersystem`, `psx`, `pcengine` and `dreamcast`. See `knulliFolders` in sync.go for the full list. The agent never creates a missing system folder, so a game whose folder KNULLI lacks is skipped and the rest are installed.
 
 A single-file game whose exact file (same size and SHA-256) you already keep in that system folder, or up to two subfolders below it, is not copied again. Your copy is used and never moved, renamed or deleted. If an earlier sync already copied it, that managed copy is removed like a game leaving the collection. RetroHarbor's own folders, hidden folders and symlinks don't count. Multi-file games are always copied.
 
@@ -156,7 +156,7 @@ Use a disposable KNULLI installation with a backed-up gamelist, an approved nati
 ./retroharbor-linux-arm64 -adapter knulli -fill-metadata -state ./private -roms /userdata/roms -servers https://games.example.org
 ```
 
-The command checks the assigned game against its managed inventory and file hash, verifies the sidecar checksum, then fills empty description, developer, publisher, genre and player count fields. A game still named after its file, which is EmulationStation's default, gets the sidecar's title. Only counts from 2 through 128 qualify because a missing player count defaults to 1 on the server. Existing ranges are preserved. Names you or a scraper set are preserved. It skips multi-file games and never sends ratings, favorites or history. Each update is read back before counting it. Zero updates can mean no eligible fields. On error, inspect the gamelist before retrying. Earlier writes can remain in place. The frontend has no atomic edit lock. Filled details survived a power cycle on one KNULLI handheld.
+The command checks the assigned game against its managed inventory and file hash, verifies the sidecar checksum, then fills empty description, developer, publisher, genre and player count fields. A game still named after its file, which is EmulationStation's default, gets the sidecar's title. Only counts from 2 through 128 qualify because a missing player count defaults to 1 on the server. Existing ranges are preserved. Names you or a scraper set are preserved. It skips multi-file games and games that are not installed as assigned, and never sends ratings, favorites or history. Each update is read back before counting it. Zero updates can mean no eligible fields. On error, inspect the gamelist before retrying. Earlier writes can remain in place. The frontend has no atomic edit lock. Filled details survived a power cycle on one KNULLI handheld.
 
 The same command then adds an assigned cover (a fully decoded PNG up to 2 MiB) to games whose record has no image. EmulationStation saves an upload as `images/<file name>-image.png` in the system folder and replaces any file already there, even art another game or a scraper uses. So the agent skips a game when any `<file name>-image` file exists in that folder, or when `images` is not a plain folder. Each cover is read back byte for byte before counting it. Covers on hardware have not been tested yet.
 
@@ -196,9 +196,11 @@ Enforced is always false. This snapshot cannot block play, measure elapsed playt
 
 ### Native batch checks
 
-KNULLI and Batocera sync now require existing, non-linked platform directories. Before downloading a batch, the agent checks the assigned platform folders, rejects occupied new destinations and estimates the remaining game bytes across the collection, crediting regular staged partial files. Missing platform folders also block archiving on removal. Check the platform mapping and mounted storage before retrying.
+KNULLI and Batocera sync now require existing, non-linked platform directories. Before downloading, the agent checks the assigned platform folders and new destinations and estimates the remaining game bytes across the collection, crediting regular staged partial files. It skips a game without a platform folder, one that does not fit, one whose files were changed or deleted, and one with something else in its place, and installs the rest, smallest first when space is short ([decision 044](../docs/DECISIONS.md)). The server shows the reason beside each game. A removed game that was changed, or whose platform folder is missing, stays where it is and is tried again at the next sync.
 
-The estimate assumes one ROM filesystem and leaves 1 MiB free. Per-file capacity and hash checks still run. A later failure can leave individual verified games installed without acknowledgment of the full revision.
+If the ROM folder has no platform folders, none of the installed games can be found or the card cannot be read, the sync fails and nothing is removed. Check the mounted storage before retrying. A missing record beside existing game folders also stops the sync, see the recovery steps below.
+
+The estimate assumes one ROM filesystem and leaves 1 MiB free. Per-file capacity and hash checks still run. A later failure, such as a lost connection, can leave individual verified games installed without acknowledgment of the full revision.
 
 ### Measure one KNULLI session offline
 

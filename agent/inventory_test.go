@@ -56,7 +56,7 @@ func TestRejectDamagedInventoryBeforeRemoval(t *testing.T) {
 			if err = save(journal, inv); err != nil {
 				t.Fatal(err)
 			}
-			if err = a.apply(manifest{Revision: 2}); err != conflict {
+			if _, err = a.apply(manifest{Revision: 2}); err != conflict {
 				t.Fatalf("expected conflict, got %v", err)
 			}
 			if _, err = os.Stat(dir); err != nil {

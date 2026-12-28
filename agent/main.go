@@ -119,6 +119,13 @@ func (a *agent) report(revision int64, status string, detail ...string) error {
 	}
 	return a.call("report", body, &struct{}{})
 }
+func (a *agent) applied(revision int64, skipped skips) error {
+	body := map[string]any{"revision": revision, "status": "applied"}
+	if len(skipped) > 0 {
+		body["skipped"] = skipped.list()
+	}
+	return a.call("report", body, &struct{}{})
+}
 func (a *agent) tick() error {
 	if a.identity.Next != "" {
 		if err := a.rotate(); err != nil {
@@ -173,7 +180,8 @@ func (a *agent) tick() error {
 	if err = report("downloading"); err != nil {
 		return err
 	}
-	if err = a.reconcile(m); err != nil {
+	skipped, err := a.reconcile(m)
+	if err != nil {
 		// The game list cannot be read while the frontend rebuilds it.
 		if errors.Is(err, errIndex) && a.indexMisses < indexPatience {
 			a.indexMisses++
@@ -187,13 +195,22 @@ func (a *agent) tick() error {
 		return err
 	}
 	a.indexMisses = 0
+	if len(skipped) > 0 {
+		log.Print(skipped)
+		// "Applied" would claim the skipped games too if the server cannot
+		// tell them apart, as with an older one or an oversized list.
+		if !m.Skips || len(skipped) > skipLimit {
+			_ = report("failed", skipped.Error())
+			return skipped
+		}
+	}
 	if _, ok := a.adapter.(knulli); ok && a.autoFill {
 		a.fillTries = fillRetries
 		// The frontend rebuilds its game lists after answering the reload.
 		time.Sleep(settle)
 		a.fill()
 	}
-	return report("applied")
+	return a.applied(m.Revision, skipped)
 }
 
 const fillRetries = 5
@@ -663,7 +680,7 @@ func main() {
 	}
 }
 
-func (a *agent) reconcile(m manifest) error {
+func (a *agent) reconcile(m manifest) (skips, error) {
 	done := make(chan struct{})
 	finished := make(chan struct{})
 	go func() {
@@ -686,8 +703,8 @@ func (a *agent) reconcile(m manifest) error {
 			}
 		}
 	}()
-	err := a.apply(m)
+	skipped, err := a.apply(m)
 	close(done)
 	<-finished
-	return err
+	return skipped, err
 }

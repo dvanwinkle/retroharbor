@@ -103,7 +103,7 @@ func TestInventoryRecovery(t *testing.T) {
 					t.Fatal("replaced existing inventory")
 				}
 				a.adapter = simulator{state: a.state}
-				if err := a.apply(m); err != nil {
+				if out, err := a.apply(m); err != nil || len(out) != 0 {
 					t.Fatal("reconciliation after recovery", err)
 				}
 			} else {

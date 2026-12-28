@@ -113,7 +113,12 @@ func TestNativeMetadata(t *testing.T) {
 			if posted.Load() != 0 {
 				t.Fatal("preview wrote metadata")
 			}
-			if scenario == "bad hash" || scenario == "wrong path" || scenario == "edited file" {
+			if scenario == "edited file" {
+				// Skipped by the sync too, so it must not hold up other games.
+				if previewErr != nil || report != (metadataReport{}) {
+					t.Fatal("read details for a changed game")
+				}
+			} else if scenario == "bad hash" || scenario == "wrong path" {
 				if previewErr == nil || report != (metadataReport{}) {
 					t.Fatal("unsafe preview")
 				}
@@ -128,7 +133,7 @@ func TestNativeMetadata(t *testing.T) {
 			n, err := a.fillMetadata(k)
 			filled := scenario == "fill" || scenario == "default name"
 			wantPost := filled || scenario == "ignored post" || scenario == "changed history"
-			if (err == nil) != filled || (n == 1) != filled || (posted.Load() == 1) != wantPost {
+			if (err == nil) != (filled || scenario == "edited file") || (n == 1) != filled || (posted.Load() == 1) != wantPost {
 				t.Fatalf("count %d posts %d err %v", n, posted.Load(), err)
 			}
 			if scenario == "fill" {

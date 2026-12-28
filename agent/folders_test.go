@@ -23,14 +23,17 @@ func TestKnulliUsesItsOwnSystemFolders(t *testing.T) {
 	if err != nil || native[f.Game].Target != "megadrive/RetroHarbor-"+f.Game {
 		t.Fatalf("native target %+v, %v", native, err)
 	}
-	if err := a.preflightNative(native, inventory{}); err != errPlatform {
-		t.Fatalf("a missing megadrive folder must stop the install, got %v", err)
+	if err := a.roms.Mkdir("gb", 0755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := a.plan(native, inventory{}, false); err != nil || out[f.Game] != noFolder {
+		t.Fatalf("a missing megadrive folder must skip the game, got %v %v", out, err)
 	}
 	if err := a.roms.Mkdir("megadrive", 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.preflightNative(native, inventory{}); err != nil {
-		t.Fatal(err)
+	if out, err := a.plan(native, inventory{}, false); err != nil || len(out) != 0 {
+		t.Fatal(out, err)
 	}
 
 	// A saved inventory with the KNULLI folder still loads for later syncs.

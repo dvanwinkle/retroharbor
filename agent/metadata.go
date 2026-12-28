@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"net/http"
 	"path"
@@ -59,17 +60,20 @@ func (a *agent) visitSidecars(k knulli, kind string, limit int64, visit func(str
 		}
 		sys := path.Dir(b.Target)
 		old := inv[item.Game]
-		if !systemName.MatchString(sys) || old.Target != b.Target || len(old.Files) != 1 {
-			return count, conflict
+		if !systemName.MatchString(sys) || !sameFiles(old, b) {
+			continue // skipped by the sync, so not installed as assigned
 		}
-		info, err := a.roms.Lstat(sys)
-		if err != nil || !info.IsDir() || a.check(b.Target, b) != nil {
-			return count, conflict
+		if info, err := a.roms.Lstat(sys); errors.Is(err, fs.ErrNotExist) || err == nil && !info.IsDir() {
+			continue
+		} else if err != nil {
+			return count, err
 		}
-		for rel, f := range b.Files {
-			if old.Files[rel].SHA != f.SHA {
-				return count, conflict
-			}
+		if err := a.check(b.Target, b); errors.Is(err, conflict) {
+			continue // changed or deleted on the handheld
+		} else if err != nil {
+			return count, err
+		}
+		for rel := range b.Files {
 			if err := k.idle(); err != nil {
 				return count, err
 			}

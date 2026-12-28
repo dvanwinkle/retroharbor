@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -24,6 +26,7 @@ type manifest struct {
 	Assets   []extra
 	Revision int64
 	Files    []artifact
+	Skips    bool // the server takes a reason per skipped game
 }
 type bundle struct {
 	Target string
@@ -196,13 +199,16 @@ func directories(root *os.Root, dir string) error {
 	}
 	return nil
 }
-func verified(file *os.File, want artifact) bool {
+
+// verified reports a read error apart from different contents, because a
+// failing card must not look like a changed game.
+func verified(file *os.File, want artifact) (bool, error) {
 	if _, err := file.Seek(0, 0); err != nil {
-		return false
+		return false, err
 	}
 	h := sha256.New()
 	n, err := io.Copy(h, file)
-	return err == nil && n == want.Size && hex.EncodeToString(h.Sum(nil)) == want.SHA
+	return n == want.Size && hex.EncodeToString(h.Sum(nil)) == want.SHA, err
 }
 func (a *agent) fetch(dest string, f artifact) error {
 	if err := directories(a.roms, path.Dir(dest)); err != nil {
@@ -227,7 +233,7 @@ func (a *agent) fetch(dest string, f artifact) error {
 			return err
 		}
 		if uint64(disk.Bavail)*uint64(disk.Bsize) < uint64(f.Size-offset)+(1<<20) {
-			return errors.New("insufficient space")
+			return noSpace
 		}
 		res, err := a.request("files/"+f.ID, nil, offset)
 		if err != nil {
@@ -247,7 +253,9 @@ func (a *agent) fetch(dest string, f artifact) error {
 			return err
 		}
 	}
-	if !verified(file, f) {
+	if ok, err := verified(file, f); err != nil {
+		return err
+	} else if !ok {
 		if err = file.Truncate(0); err != nil {
 			return err
 		}
@@ -257,10 +265,14 @@ func (a *agent) fetch(dest string, f artifact) error {
 }
 
 // Verify the entire directory before moving it, including unknown entries.
+// Returns conflict for different contents and other errors for a failed read.
 func (a *agent) check(dir string, b bundle) error {
 	info, err := a.roms.Lstat(dir)
-	if err != nil || !info.IsDir() {
+	if errors.Is(err, fs.ErrNotExist) || err == nil && !info.IsDir() {
 		return conflict
+	}
+	if err != nil {
+		return err
 	}
 	root, err := a.roms.OpenRoot(dir)
 	if err != nil {
@@ -292,141 +304,154 @@ func (a *agent) check(dir string, b bundle) error {
 			return e
 		}
 		defer stream.Close()
-		if !verified(stream, want) {
+		if ok, e := verified(stream, want); e != nil {
+			return e
+		} else if !ok {
 			return conflict
 		}
 		count++
 		return nil
 	})
-	if err != nil || count != len(b.Files) {
+	if err == nil && count != len(b.Files) {
 		return conflict
 	}
-	return nil
+	return err
 }
-func (a *agent) apply(m manifest) error {
+
+// install downloads, verifies and publishes one game, or verifies the copy
+// already in place. A skip leaves whatever is there untouched.
+func (a *agent) install(db, key string, b bundle, managed inventory) error {
+	if err := a.platformDirectory(b); err != nil {
+		return err
+	}
+	old, known := managed[key]
+	if known {
+		if !sameFiles(old, b) {
+			return inTheWay
+		}
+		b.Stage = old.Stage
+	}
+	if _, err := a.roms.Lstat(b.Target); err == nil {
+		if !known {
+			return inTheWay
+		}
+		return onCard(a.check(b.Target, b))
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if !known {
+		if err := a.roms.Mkdir(b.Stage, 0700); err != nil {
+			return onCard(err)
+		}
+		managed[key] = b
+		if err := save(db, managed); err != nil {
+			return err
+		}
+	}
+	for rel, f := range b.Files {
+		if err := a.fetch(path.Join(b.Stage, rel), f); err != nil {
+			return onCard(err)
+		}
+	}
+	if err := a.check(b.Stage, b); err != nil {
+		return onCard(err)
+	}
 	if err := a.adapter.idle(); err != nil {
 		return err
 	}
+	if _, err := a.roms.Lstat(b.Target); err == nil {
+		return inTheWay
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return a.move(b.Stage, b.Target)
+}
+
+// apply installs and removes what it can and returns the games it left alone,
+// including changed ones that should have been removed.
+func (a *agent) apply(m manifest) (skips, error) {
+	if err := a.adapter.idle(); err != nil {
+		return nil, err
+	}
 	desired, err := a.bundles(m)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	db := filepath.Join(a.state, "inventory.json")
 	managed, err := readInventory(db)
-	if errors.Is(err, fs.ErrNotExist) {
+	recorded := !errors.Is(err, fs.ErrNotExist)
+	if !recorded {
 		managed = inventory{}
 	} else if err != nil {
-		return err
+		return nil, err
 	}
-	if _, native := a.adapter.(knulli); native {
-		if err = a.preflightNative(desired, managed); err != nil {
-			return err
+	k, native := a.adapter.(knulli)
+	if native {
+		if err = a.checkCard(desired, managed); err != nil {
+			return nil, err
 		}
 	}
-	for key, b := range desired {
-		if err = a.platformDirectory(b); err != nil {
-			return err
-		}
-		old, known := managed[key]
-		if known {
-			if old.Target != b.Target || len(old.Files) != len(b.Files) {
-				return conflict
-			}
-			for rel, f := range b.Files {
-				if old.Files[rel].SHA != f.SHA {
-					return conflict
-				}
-			}
-			b.Stage = old.Stage
-		}
-		if _, err = a.roms.Lstat(b.Target); err == nil {
-			if !known {
-				return conflict
-			}
-			if err = a.check(b.Target, b); err != nil {
-				return err
-			}
+	skipped, err := a.plan(desired, managed, recorded)
+	if err != nil {
+		return nil, err
+	}
+	installed := inventory{}
+	for _, key := range slices.Sorted(maps.Keys(desired)) {
+		if _, out := skipped[key]; out {
 			continue
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			return err
 		}
-		if !known {
-			if err = a.roms.Mkdir(b.Stage, 0700); err != nil {
-				return err
-			}
-			managed[key] = b
-			if err = save(db, managed); err != nil {
-				return err
-			}
+		if err = skipped.add(key, a.install(db, key, desired[key], managed)); err != nil {
+			return nil, err
 		}
-		for rel, f := range b.Files {
-			if err = a.fetch(path.Join(b.Stage, rel), f); err != nil {
-				return err
-			}
-		}
-		if err = a.check(b.Stage, b); err != nil {
-			return err
-		}
-		if err = a.adapter.idle(); err != nil {
-			return err
-		}
-		if _, err = a.roms.Lstat(b.Target); !errors.Is(err, fs.ErrNotExist) {
-			return conflict
-		}
-		if err = publishSibling(a.roms, b.Stage, b.Target); err != nil {
-			return err
+		if _, out := skipped[key]; !out {
+			installed[key] = desired[key]
 		}
 	}
 	var pending inventory
-	if _, native := a.adapter.(knulli); native {
-		pending, err = a.pendingRemovals(desired, managed)
-		if err != nil {
-			return err
+	if native {
+		// The card may have been taken out during the downloads.
+		if err = a.checkCard(desired, managed); err != nil {
+			return nil, err
+		}
+		if pending, err = a.pendingRemovals(desired, managed); err != nil {
+			return nil, err
 		}
 	}
 	for key, b := range managed {
 		if _, keep := desired[key]; keep {
 			continue
 		}
-		if err = a.platformDirectory(b); err != nil {
-			return err
+		if err = skipped.add(key, a.archive(b)); err != nil {
+			return nil, err
 		}
-		if _, err = a.roms.Lstat(b.Target); err == nil {
-			if err = a.check(b.Target, b); err != nil {
-				return err
-			}
-			if err = a.adapter.idle(); err != nil {
-				return err
-			}
-			if err = publishSibling(a.roms, b.Target, path.Join(path.Dir(b.Target), ".removed-"+randomKey())); err != nil {
-				return err
-			}
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			return err
+		if _, out := skipped[key]; out {
+			// Still installed, so the menu keeps listing it. Try again next sync.
+			delete(pending, key)
+			continue
 		}
 		delete(managed, key)
 		if err = save(db, managed); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if err = a.adapter.idle(); err != nil {
-		return err
+		return nil, err
 	}
 	if err = a.extras(m.Assets); err != nil {
-		return err
+		return nil, err
 	}
-	if k, ok := a.adapter.(knulli); ok {
-		if err = a.refreshNative(k, m.Revision, desired); err != nil || len(pending) == 0 {
-			return err
-		}
-		removed, err := a.indexReport(k, m.Revision, pending, verifyRemoved)
-		if err != nil {
-			return err
-		}
-		if removed.Indexed != 0 {
-			return errIndexPending
-		}
-		return save(filepath.Join(a.state, "native-removals.json"), inventory{})
+	if !native {
+		return skipped, a.adapter.reload()
 	}
-	return a.adapter.reload()
+	if err = a.refreshNative(k, m.Revision, installed); err != nil || len(pending) == 0 {
+		return skipped, err
+	}
+	removed, err := a.indexReport(k, m.Revision, pending, verifyRemoved)
+	if err != nil {
+		return nil, err
+	}
+	if removed.Indexed != 0 {
+		return nil, errIndexPending
+	}
+	return skipped, save(filepath.Join(a.state, "native-removals.json"), inventory{})
 }

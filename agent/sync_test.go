@@ -72,34 +72,34 @@ func TestInterrupted(t *testing.T) {
 	if err := os.WriteFile(busy, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if !errors.Is(a.apply(m), errBusy) || calls.Load() != 0 {
+	if _, err := a.apply(m); !errors.Is(err, errBusy) || calls.Load() != 0 {
 		t.Fatal("must defer")
 	}
 	os.Remove(busy)
-	if a.apply(m) == nil {
+	if _, err := a.apply(m); err == nil {
 		t.Fatal("short read accepted")
 	}
 	if _, err := a.roms.Stat(target); !os.IsNotExist(err) {
 		t.Fatal("published partial")
 	}
-	if err := a.apply(m); err != nil {
+	if _, err := a.apply(m); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.apply(m); err != nil || calls.Load() != 2 {
+	if _, err := a.apply(m); err != nil || calls.Load() != 2 {
 		t.Fatal("duplicate transfer", err)
 	}
 	file := target + "/user.gb"
 	if err := a.roms.WriteFile(file, []byte("private"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if a.apply(manifest{Revision: 2}) == nil {
-		t.Fatal("moved unmanaged files")
+	if out, err := a.apply(manifest{Revision: 2}); err != nil || out[f.Game] != changed {
+		t.Fatal("moved unmanaged files", out, err)
 	}
 	if b, _ := a.roms.ReadFile(file); string(b) != "private" {
 		t.Fatal("lost user content")
 	}
 	a.roms.Remove(file)
-	if err := a.apply(manifest{Revision: 2}); err != nil {
+	if out, err := a.apply(manifest{Revision: 2}); err != nil || len(out) != 0 {
 		t.Fatal(err)
 	}
 	if _, err := a.roms.Stat(target); !os.IsNotExist(err) {
@@ -121,7 +121,7 @@ func TestTrustAndIntegrity(t *testing.T) {
 	if _, err := a.request("redirect", nil, 0); err == nil || requests.Load() != 1 {
 		t.Fatal("redirect followed")
 	}
-	if a.apply(manifest{Revision: 1, Files: []artifact{f}}) == nil {
+	if _, err := a.apply(manifest{Revision: 1, Files: []artifact{f}}); err == nil {
 		t.Fatal("checksum mismatch accepted")
 	}
 	bad, _ := connect([]string{s.URL}, randomKey(), a.client.Transport.(*http.Transport).TLSClientConfig.RootCAs, false)

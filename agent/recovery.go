@@ -43,11 +43,11 @@ func (a *agent) recoverInventory(revision int64) (int, error) {
 	for _, b := range desired {
 		sys := path.Dir(b.Target)
 		if !systemName.MatchString(sys) {
-			return 0, errPlatform
+			return 0, noFolder
 		}
 		info, err := a.roms.Lstat(sys)
 		if err != nil || !info.IsDir() {
-			return 0, errPlatform
+			return 0, noFolder
 		}
 		if err = k.idle(); err != nil {
 			return 0, err

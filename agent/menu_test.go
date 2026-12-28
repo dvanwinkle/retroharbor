@@ -160,7 +160,7 @@ func TestRemovalWaitsForIndexAcrossRestarts(t *testing.T) {
 	defer es.Close()
 	for _, want := range []error{errIndexPending, errIndex, nil, nil} {
 		restart := agent{state: a.state, roms: a.roms, adapter: knulli{endpoint: es.URL}}
-		if err := restart.apply(manifest{Revision: 2}); err != want {
+		if _, err := restart.apply(manifest{Revision: 2}); err != want {
 			t.Fatalf("got %v want %v", err, want)
 		}
 	}
