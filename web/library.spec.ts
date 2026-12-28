@@ -1082,6 +1082,14 @@ test("see which files a scan skipped", async ({ page }) => {
             reason: "Disc 2.chd is missing or can't be used.",
           },
         ],
+        unsupported: {
+          total: 60,
+          extensions: [
+            { extension: ".xyz", count: 40 },
+            { extension: "", count: 12 },
+            { extension: ".bin", count: 3 },
+          ],
+        },
       };
     await route.fulfill({ response, json });
   });
@@ -1089,11 +1097,14 @@ test("see which files a scan skipped", async ({ page }) => {
   await page.getByLabel("Username").fill("player");
   await page.getByLabel("Password").fill("synthetic test password");
   await page.getByText("Sign in", { exact: true }).click();
-  const skipped = page.getByText("140 files skipped in the last scan");
+  const skipped = page.getByText("200 files skipped in the last scan");
   await expect(page.getByText("Disc 2.chd is missing")).toBeHidden();
   await skipped.click();
   await expect(page.getByText("Disc 2.chd is missing")).toBeVisible();
   await expect(page.getByText("Showing the first 2.")).toBeVisible();
+  await expect(page.getByText("60 files didn’t become games")).toBeVisible();
+  for (const line of [".xyz: 40", "No usual extension: 12", "Others: 5"])
+    await expect(page.locator(".skipped li", { hasText: line })).toBeVisible();
   for (const width of [1280, 375]) {
     await page.setViewportSize({ width, height: 812 });
     expect(

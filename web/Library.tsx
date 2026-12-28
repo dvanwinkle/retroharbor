@@ -40,7 +40,14 @@ export type LibraryData = {
   job: null | {
     state: string;
     message: string;
-    skipped?: { total: number; files: { path: string; reason: string }[] };
+    skipped?: {
+      total: number;
+      files: { path: string; reason: string }[];
+      unsupported: {
+        total: number;
+        extensions: { extension: string; count: number }[];
+      };
+    };
   };
 };
 export type Filters = {
@@ -114,6 +121,10 @@ export function Library({
   const job = data.job;
   const scanning = job?.state === "queued" || job?.state === "running";
   const skipped = job?.state === "complete" ? job.skipped : undefined;
+  const unsupported = skipped?.unsupported;
+  const unlisted =
+    (unsupported?.total ?? 0) -
+    (unsupported?.extensions ?? []).reduce((sum, e) => sum + e.count, 0);
   const systems = [...new Set(Object.values(data.mappings))].sort();
   const shelf = data.collections.find((c) => c.id === filters.shelf);
   const visible = data.games;
@@ -235,27 +246,52 @@ export function Library({
       </section>
       {scanning && <progress className="progress" aria-label="Scan progress" />}
       {alert}
-      {skipped && skipped.files.length > 0 && (
-        <details className="removed more skipped">
-          <summary>
-            {plural(skipped.total, "file")} skipped in the last scan
-          </summary>
-          <p>
-            Games already in the library stay as they were. Fix these files,
-            then rescan.
-          </p>
-          {skipped.total > skipped.files.length && (
-            <p>Showing the first {skipped.files.length}.</p>
-          )}
-          <ul>
-            {skipped.files.map((f, i) => (
-              <li key={i}>
-                <b>{f.path}</b>: {f.reason}
-              </li>
-            ))}
-          </ul>
-        </details>
-      )}
+      {skipped &&
+        unsupported &&
+        skipped.files.length + unsupported.extensions.length > 0 && (
+          <details className="removed more skipped">
+            <summary>
+              {plural(skipped.total + unsupported.total, "file")} skipped in the
+              last scan
+            </summary>
+            {skipped.files.length > 0 && (
+              <>
+                <p>
+                  Games already in the library stay as they were. Fix these
+                  files, then rescan.
+                </p>
+                {skipped.total > skipped.files.length && (
+                  <p>Showing the first {skipped.files.length}.</p>
+                )}
+                <ul>
+                  {skipped.files.map((f, i) => (
+                    <li key={i}>
+                      <b>{f.path}</b>: {f.reason}
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+            {unsupported.extensions.length > 0 && (
+              <>
+                <p>
+                  {plural(unsupported.total, "file")} didn’t become games,
+                  because RetroHarbor doesn’t know the format or the file is a
+                  disc track that no CUE, GDI or M3U file lists. Files that
+                  aren’t games are fine to leave. By extension:
+                </p>
+                <ul>
+                  {unsupported.extensions.map((e) => (
+                    <li key={e.extension}>
+                      <b>{e.extension || "No usual extension"}</b>: {e.count}
+                    </li>
+                  ))}
+                  {unlisted > 0 && <li>Others: {unlisted}</li>}
+                </ul>
+              </>
+            )}
+          </details>
+        )}
       {!data.total ? (
         <section className="empty">
           <h2>Bring your games aboard</h2>
