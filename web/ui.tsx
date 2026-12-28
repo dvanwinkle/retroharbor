@@ -281,6 +281,9 @@ export function useAction() {
   return { run, busy, alert };
 }
 
+/** The server refused a sign-in. The app checks whether it has ended. */
+export const refused = () => dispatchEvent(new Event("sign-in-refused"));
+
 /** Polls a GET endpoint while mounted. */
 export function usePoll<T>(api: Api, path: string, ms: number) {
   const [data, setData] = useState<T>();

@@ -3,6 +3,7 @@ import {
   Pill,
   ago,
   bytes,
+  refused,
   useAction,
   useConfirm,
   usePoll,
@@ -80,6 +81,9 @@ function Steps({ item, igdb }: { item: Item; igdb: boolean }) {
   );
 }
 
+const copyInstead =
+  "copy the file into .retroharbor/inbox in your library instead.";
+
 export function Inbox({ api }: { api: Api }) {
   const { data, error, load } = usePoll<Status>(api, "inbox", 3000);
   const { run, busy, alert } = useAction();
@@ -102,11 +106,22 @@ export function Inbox({ api }: { api: Api }) {
           },
           body: file,
         },
-      );
+      ).catch(() => {
+        throw Error(
+          `${file.name}: The upload was cut off. If this keeps happening, ${copyInstead}`,
+        );
+      });
+      if (r.status === 401) refused();
       if (!r.ok) {
         const detail = await r.json().catch(() => ({}));
         throw Error(
-          `${file.name}: ${typeof detail.detail === "string" ? detail.detail : "Upload failed."}`,
+          `${file.name}: ${
+            typeof detail.detail === "string"
+              ? detail.detail
+              : r.status === 413
+                ? `A proxy or tunnel in front of RetroHarbor doesn’t allow files this large. Raise its limit, or ${copyInstead}`
+                : "Upload failed."
+          }`,
         );
       }
     }

@@ -1695,3 +1695,92 @@ test("correct a wrong IGDB match", async ({ page }) => {
   await expect(dialog.getByRole("status")).toContainText("no IGDB match now");
   expect(sent).toEqual([{ match: 5 }, { match: null }]);
 });
+
+test("an expired sign-in returns to the same page", async ({
+  page,
+  context,
+}) => {
+  const signIn = async () => {
+    await page.getByLabel("Username").fill("player");
+    await page
+      .getByLabel("Password", { exact: true })
+      .fill("synthetic test password");
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  };
+  await page.goto(base + "/#devices");
+  await signIn();
+  const nav = page.getByRole("navigation", { name: "Sections" });
+  await expect(nav).toBeVisible();
+  // A wrong password gets the same answer but does not end the sign-in.
+  await page.getByRole("button", { name: "Password", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  for (const box of await dialog.locator("input").all())
+    await box.fill("not the right password");
+  const asked = page.waitForResponse("**/api/v1/session");
+  await dialog.locator("form button:not([type=button])").click();
+  await asked;
+  await expect(dialog.getByRole("alert")).toContainText("Check your username");
+  for (const width of [1280, 375]) {
+    await page.setViewportSize({ width, height: 812 });
+    // The dialog from before is still open the first time.
+    await context.clearCookies();
+    await expect(
+      page.getByText("Your sign-in has ended. Sign in again to continue."),
+    ).toBeVisible({ timeout: 20000 });
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(nav).toHaveCount(0);
+    expect(
+      (await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id),
+    ).toEqual([]);
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    ).toBe(true);
+    await page.screenshot({ path: `test-results/ended-${width}.png` });
+    await signIn();
+    await expect(nav).toBeVisible();
+    expect(new URL(page.url()).hash).toBe("#devices");
+    await expect(
+      page.getByRole("heading", { name: "Add a handheld" }),
+    ).toBeVisible();
+  }
+});
+
+test("an upload a proxy refuses says what to do instead", async ({ page }) => {
+  await page.goto(base + "/#inbox");
+  await page.getByLabel("Username").fill("player");
+  await page
+    .getByLabel("Password", { exact: true })
+    .fill("synthetic test password");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  let cut = false;
+  await page.route("**/api/v1/inbox/upload?*", (route) =>
+    cut
+      ? route.abort("connectionreset")
+      : route.fulfill({ status: 413, body: "<h1>Too large</h1>" }),
+  );
+  for (const [width, message] of [
+    [1280, "doesn’t allow files this large"],
+    [375, "The upload was cut off"],
+  ] as const) {
+    await page.setViewportSize({ width, height: 812 });
+    cut = width === 375;
+    await page.locator("input[type=file]").setInputFiles({
+      name: "Large.gb",
+      mimeType: "application/octet-stream",
+      // Playwright runs in Node, but the web build's types leave out its Buffer.
+      buffer: (
+        globalThis as unknown as { Buffer: { from(s: string): never } }
+      ).Buffer.from("synthetic"),
+    });
+    const alert = page.getByRole("alert").filter({ hasText: message });
+    await expect(alert).toContainText("copy the file into .retroharbor/inbox");
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    ).toBe(true);
+    await page.screenshot({ path: `test-results/refused-${width}.png` });
+  }
+});

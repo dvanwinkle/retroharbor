@@ -15,6 +15,7 @@ import {
   applyLook,
   Cover,
   PasswordDialog,
+  refused,
   Skeleton,
   useAction,
   usePoll,
@@ -56,6 +57,7 @@ async function api<T>(path: string, body?: unknown): Promise<T> {
       `The server did not answer this request (HTTP ${r.status}). If RetroHarbor is behind a proxy or tunnel, check that it passes /api/v1/${path} through.`,
     );
   }
+  if (r.status === 401) refused();
   if (!r.ok)
     throw Error(
       typeof result.detail === "string"
@@ -200,9 +202,11 @@ function Brand() {
 
 function SignIn({
   setup,
+  ended,
   onDone,
 }: {
   setup: boolean;
+  ended: boolean;
   onDone: () => Promise<void>;
 }) {
   const { run, busy, alert } = useAction();
@@ -232,7 +236,9 @@ function SignIn({
         <p>
           {setup
             ? "This account manages your server and library."
-            : "Sign in to your library."}
+            : ended
+              ? "Your sign-in has ended. Sign in again to continue."
+              : "Sign in to your library."}
         </p>
         {alert}
         <label>
@@ -433,6 +439,7 @@ function User({ child }: { child: boolean }) {
 function App() {
   const [session, setSession] = useState<Session>();
   const [changing, setChanging] = useState(false);
+  const [ended, setEnded] = useState(false);
   const [error, setError] = useState("");
   const { run, busy } = useAction();
   async function load() {
@@ -442,6 +449,18 @@ function App() {
   }
   useEffect(() => {
     load().catch((e) => setError(e.message));
+    // A wrong password is refused the same way, so ask before leaving the page.
+    const check = () =>
+      void api<Session>("session")
+        .then((next) => {
+          if (next.signed) return;
+          setChanging(false);
+          setEnded(true);
+          setSession(next);
+        })
+        .catch(() => {});
+    addEventListener("sign-in-refused", check);
+    return () => removeEventListener("sign-in-refused", check);
   }, []);
   const admin = session?.signed && session.role === "admin";
   return (
@@ -494,7 +513,7 @@ function App() {
         </main>
       ) : !session.signed ? (
         <main className="content">
-          <SignIn setup={session.setup} onDone={load} />
+          <SignIn setup={session.setup} ended={ended} onDone={load} />
         </main>
       ) : admin ? (
         <Admin />
