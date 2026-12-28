@@ -573,6 +573,9 @@ small {
   padding: 2px 14px;
   margin: 8px 0;
 }
+.skipped li {
+  overflow-wrap: anywhere;
+}
 .grid {
   list-style: none;
   padding: 0;

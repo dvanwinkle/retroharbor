@@ -36,7 +36,11 @@ export type LibraryData = {
   endpoint: string;
   games: Game[];
   collections: Shelf[];
-  job: null | { state: string; message: string };
+  job: null | {
+    state: string;
+    message: string;
+    skipped?: { total: number; files: { path: string; reason: string }[] };
+  };
 };
 export type Filters = {
   query: string;
@@ -107,6 +111,7 @@ export function Library({
   const last = useRef(-1);
   const job = data.job;
   const scanning = job?.state === "queued" || job?.state === "running";
+  const skipped = job?.state === "complete" ? job.skipped : undefined;
   const systems = [...new Set(Object.values(data.mappings))].sort();
   const shelf = data.collections.find((c) => c.id === filters.shelf);
   const visible = data.games;
@@ -228,6 +233,27 @@ export function Library({
       </section>
       {scanning && <progress className="progress" aria-label="Scan progress" />}
       {alert}
+      {skipped && skipped.files.length > 0 && (
+        <details className="removed more skipped">
+          <summary>
+            {plural(skipped.total, "file")} skipped in the last scan
+          </summary>
+          <p>
+            Games already in the library stay as they were. Fix these files,
+            then rescan.
+          </p>
+          {skipped.total > skipped.files.length && (
+            <p>Showing the first {skipped.files.length}.</p>
+          )}
+          <ul>
+            {skipped.files.map((f, i) => (
+              <li key={i}>
+                <b>{f.path}</b>: {f.reason}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
       {!data.total ? (
         <section className="empty">
           <h2>Bring your games aboard</h2>

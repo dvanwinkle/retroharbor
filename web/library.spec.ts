@@ -1037,3 +1037,46 @@ test("change a decision and ask again after a no", async ({ page }) => {
   await expect(ask).toHaveCount(0);
   expect(added).toEqual({ add: ["a"] });
 });
+
+test("see which files a scan skipped", async ({ page }) => {
+  await page.route("**/api/v1/library?*", async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    if (json.job)
+      json.job.skipped = {
+        total: 140,
+        files: [
+          {
+            path: "gb/Pok\\xe9 " + "long".repeat(30) + ".gb",
+            reason: "Its name or folder is not UTF-8. Rename it.",
+          },
+          {
+            path: "psx/Set.m3u",
+            reason: "Disc 2.chd is missing or can't be used.",
+          },
+        ],
+      };
+    await route.fulfill({ response, json });
+  });
+  await page.goto(base);
+  await page.getByLabel("Username").fill("player");
+  await page.getByLabel("Password").fill("synthetic test password");
+  await page.getByText("Sign in", { exact: true }).click();
+  const skipped = page.getByText("140 files skipped in the last scan");
+  await expect(page.getByText("Disc 2.chd is missing")).toBeHidden();
+  await skipped.click();
+  await expect(page.getByText("Disc 2.chd is missing")).toBeVisible();
+  await expect(page.getByText("Showing the first 2.")).toBeVisible();
+  for (const width of [1280, 375]) {
+    await page.setViewportSize({ width, height: 812 });
+    expect(
+      (await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id),
+    ).toEqual([]);
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    ).toBe(true);
+    await page.screenshot({ path: `test-results/skipped-${width}.png` });
+  }
+});
