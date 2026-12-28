@@ -472,6 +472,8 @@ test("a cover that came too late is tried again", async ({ page }) => {
   await page.getByText("Sign in", { exact: true }).click();
   await page.getByRole("link", { name: /^Find games/ }).click();
   const card = page.locator(".card");
+  // The library's cards can still be there right after the click.
+  await expect(card).toHaveCount(1);
   await expect(card.locator("svg.art")).toBeVisible();
   await page.screenshot({ path: "test-results/find-cover-late.png" });
   await page.setViewportSize({ width: 375, height: 812 });
