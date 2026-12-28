@@ -9,7 +9,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import Engine, create_engine, event
 
 from tests.test_api import AUTH, URL, client, folder, view  # noqa: F401
 
@@ -949,3 +949,56 @@ def test_a_handheld_says_which_games_it_skipped_and_why(home):
     assert report().is_success
     assert counts() == (0, 0)
     assert {s for s, _ in states().values()} == {"installed"}
+
+
+def test_firmware_is_added_once_per_handheld(home):
+    c, folder, ids, ann, _ = home  # noqa: F811
+    bios = folder.parent / ".retroharbor" / "bios"
+    bios.mkdir(parents=True)
+    names = {f"b{i}.bin" for i in range(50)}
+    for name in names:
+        (bios / name).write_bytes(name.encode())
+    c.post(API + "/scan")
+    view(c)
+
+    def firmware():
+        with data(folder) as db:
+            return db.execute(
+                "select name,game from extras where device='ann1' and kind='bios'"
+            ).fetchall()
+
+    shelf = f"{API}/collections/{shelf_of(c, 'ann1')['id']}"
+    statements = []
+
+    def record(conn, cursor, statement, *_):
+        if "extras" in statement or "firmware" in statement:
+            statements.append(statement)
+
+    event.listen(Engine, "before_cursor_execute", record)
+    try:
+        assert c.post(shelf, json={"add": list(ids.values())}).is_success
+    finally:
+        event.remove(Engine, "before_cursor_execute", record)
+    assert len(statements) < 2 * len(names), "not once for every game"
+    rows = firmware()
+    assert len(rows) == len(names) and {r[0] for r in rows} == names
+
+    # The game stored with firmware is only a label: another one is no change.
+    confirm(folder, "ann1")
+    before = revision(folder, "ann1")
+    with data(folder) as db:
+        db.execute(
+            "update extras set game=? where device='ann1' and kind='bios'",
+            (max(ids.values()),),
+        )
+    c.post(API + "/scan")
+    view(c)
+    assert c.post(shelf, json={}).is_success
+    assert revision(folder, "ann1") == before
+
+    # Firmware outlives the game it was stored with, and leaves with the last.
+    first, *rest = sorted(ids.values())
+    assert c.post(shelf, json={"remove": [first]}).is_success
+    assert sorted(firmware()) == sorted((name, rest[0]) for name in names)
+    assert c.post(shelf, json={"remove": rest}).is_success
+    assert firmware() == []

@@ -412,6 +412,7 @@ def test_device_lifecycle(folder, monkeypatch, signer):
         )
         firmware = [a for a in manifest.json()["assets"] if a["kind"] == "bios"]
         assert [a["name"] for a in firmware] == ["dc/boot.bin"], "conflicts stay home"
+        assert firmware[0]["game"] == game, "agents refuse assets without a game"
         body = c.get(agent + "assets/" + firmware[0]["id"], auth=device_key).content
         assert body == b"synthetic firmware"
         target = agent + "files/" + manifest.json()["files"][0]["id"]

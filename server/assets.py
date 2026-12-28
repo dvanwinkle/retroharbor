@@ -154,27 +154,29 @@ def firmware(root: Path) -> list[tuple[str, str, str, str]]:
     return rows
 
 
-def include(c: Connection, key: str, game: str) -> None:
-    for row in c.exec_driver_sql(
-        "select kind,name,sha from media where game=?", (game,)
-    ):
-        c.exec_driver_sql(
-            "insert into extras values(?,?,?,?,?,?)",
-            (key, secrets.token_hex(16), row.kind, game, row.name, row.sha),
+def include(c: Connection, key: str, games: list[str]) -> None:
+    """Offer a handheld its games' artwork and details, and all usable firmware
+    once. It installs only the firmware that its own system lists."""
+    if not games:
+        return
+    rows = [
+        (r.kind, game, r.name, r.sha)
+        for game in games
+        for r in c.exec_driver_sql(
+            "select kind,name,sha from media where game=?", (game,)
         )
-    # Every device is offered all usable firmware; it installs only what its
-    # own system lists.
-    for row in c.exec_driver_sql(
+    ]
+    offered: dict[str, str] = {}
+    for r in c.exec_driver_sql(
         "select name,sha from firmware where state in ('verified','available')"
     ):
-        if not c.exec_driver_sql(
-            "select 1 from extras where device=? and kind='bios' and name=?",
-            (key, row.name),
-        ).first():
-            c.exec_driver_sql(
-                "insert into extras values(?,?,?,?,?,?)",
-                (key, secrets.token_hex(16), "bios", game, row.name, row.sha),
-            )
+        offered.setdefault(r.name, r.sha)
+    # Agents refuse any asset without a valid game, so firmware names the first.
+    rows += [("bios", games[0], name, sha) for name, sha in offered.items()]
+    for row in rows:
+        c.exec_driver_sql(
+            "insert into extras values(?,?,?,?,?,?)", (key, secrets.token_hex(16), *row)
+        )
 
 
 def register(

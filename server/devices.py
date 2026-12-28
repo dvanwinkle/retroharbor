@@ -317,8 +317,7 @@ def sync(c: Connection, key: str, force: bool = False) -> int:
         before_rename = known.get(game, [])
         same = sorted(r[1] for r in now) == sorted(r[1] for r in before_rename)
         rows += before_rename if same else now
-    for game in sorted({r[3] for r in rows}):
-        include(c, key, game)
+    include(c, key, sorted({r[3] for r in rows}))
     for row in rows:
         c.exec_driver_sql(
             "insert into desired(device,id,path,sha,size,game,held) values(?,?,?,?,?,?,?)",
