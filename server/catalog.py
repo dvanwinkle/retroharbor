@@ -48,9 +48,14 @@ def describe(row: Any, shelves: set[int]) -> dict[str, Any]:
 def scan_job(row: Any, admin: bool) -> dict[str, Any]:
     """Only the administrator sees file names, which can include games that a
     user's play rules hide."""
-    skipped = json.loads(row.skipped or '{"total":0,"files":[]}')
+    skipped = {
+        "total": 0,
+        "files": [],
+        "unsupported": {"total": 0, "extensions": []},
+    } | json.loads(row.skipped or "{}")
     if not admin:
         skipped["files"] = []
+        skipped["unsupported"]["extensions"] = []
     return dict(row._mapping, skipped=skipped)
 
 

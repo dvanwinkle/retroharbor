@@ -663,3 +663,37 @@ def test_a_check_asked_for_during_a_scan_comes_after_it(box, monkeypatch):
             db.execute("update jobs set state='complete'")
         c.app.state.archive.box.process()
         assert not c.get("/api/v1/inbox").json()["checking"]
+
+
+def test_formats_of_one_system_are_filed_and_shared_ones_wait(box):
+    (box.parents[1] / "neo-geo-pocket").mkdir()
+    ours = {
+        "ngp": "neo-geo-pocket",
+        "wsc": "wswanc",
+        "32x": "sega32x",
+        "col": "colecovision",
+    }
+    shared = ("pbp", "cso", "cdi", "rvz", "rom")
+    parts = ("gdi", "raw")
+    for kind in (*ours, *shared, *parts):
+        (box / f"Game.{kind}").write_bytes(kind.encode())
+    with client() as c:
+        c.post("/api/v1/auth/setup", json=AUTH)
+        c.post("/api/v1/scan")
+        found, _ = check(c)
+        for kind, system in ours.items():
+            assert found[f"Game.{kind}"]["target"] == f"{system}/Game.{kind}"
+        for kind in shared:
+            assert found[f"Game.{kind}"]["state"] == "held"
+            assert "Choose which system" in found[f"Game.{kind}"]["detail"]
+        for kind in parts:
+            assert found[f"Game.{kind}"]["state"] == "held"
+            assert "several files" in found[f"Game.{kind}"]["detail"]
+        pick = {"action": "add", "system": "psp"}
+        assert c.post(f"/api/v1/inbox/{found['Game.pbp']['id']}", json=pick).is_success
+        found, _ = check(c)
+        assert found["Game.pbp"]["target"] == "psp/Game.pbp"
+
+
+def test_every_filed_extension_is_one_the_scan_knows():
+    assert set(inbox.EXTENSIONS) <= inbox.FORMATS

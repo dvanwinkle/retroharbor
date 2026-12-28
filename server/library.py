@@ -3,8 +3,10 @@ import hashlib
 import json
 import logging
 import os
+import re
 import stat
 import tempfile
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from threading import Event
@@ -13,32 +15,43 @@ from typing import IO, Any
 from sqlalchemy import Connection, Engine
 
 from . import assets, devices
-from .discs import DESCRIPTORS, TRACKS, InvalidDisc, identities, references
+from .discs import DESCRIPTORS, TRACKS, InvalidDisc, identities, references, track
 
 log = logging.getLogger(__name__)
+# Formats that are a whole game in one file, from KNULLI's system list
+# (decision 047 has the source and what is left out).
 FORMATS = set(
-    [
-        "nes",
-        "sfc",
-        "smc",
-        "gb",
-        "gbc",
-        "gba",
-        "nds",
-        "n64",
-        "z64",
-        "v64",
-        "md",
-        "gen",
-        "gg",
-        "sms",
-        "chd",
-        "iso",
-        "zip",
-        "7z",
-        "pce",
-    ]
+    """
+    zip 7z squashfs chd iso
+    nes unf unif fds sfc smc fig swc gd3 gd7 dx2 bsx bs n64 z64 v64 ndd
+    gb gbc gba gb2 gbc2 nds 3ds 3dsx cxi vb min mgw
+    gcm gcz ciso rvz wbfs wad
+    md gen smd sg sms gg 32x cdi
+    pbp cso cbn nrg
+    pce sgx ngp ngc ws wsc
+    a26 a52 a78 lnx lyx bll j64 jag atr atx xfd xex cas car cdm
+    col int vec gam chf sv tgc vms uze v32
+    d64 d71 d81 g64 nib t64 tap prg crt
+    adf adz dms ipf lha hdf uae
+    st msa stx dim dsk cdt sna cpr rom mx1 mx2 openmsx
+    tzx z80 rzx scl trd mgt sad sbt
+    d88 88d u88 d98 98d d77 t77 hdm 2hd xdf dup fdi fdd hdi thd nhd hdd hdn
+    dx1 2d tfd cmt fd sap k7 m5 m7
+    do po woz edd hdv 2mg ssd dsd uef csw adl adm ads apd jfd ccc rpk vz
+    p8 tic wasm nx jar swf hex dosz solarus pyxapp
+    """.split()
 )
+# Files that commonly sit beside games and would only be noise in a scan result.
+BESIDE = set(
+    """
+    json xml txt nfo pdf htm html url ini cfg log bak db
+    png jpg jpeg gif webp bmp svg mp4 mkv avi webm mp3 ogg
+    srm sav rtc eep sra fla mpk dsv auto ips bps ups xdelta cht
+    md5 sha1 sha256 sfv
+    """.split()
+)
+EXTENSION = re.compile(r"\.[a-z0-9][a-z0-9_+-]{0,11}")
+KINDS = 20  # unsupported extensions kept by name; the total counts them all
 LISTED = 100  # skipped files kept by name; the total counts them all
 RETRY = 5  # seconds to wait after the scan worker itself hits an error
 
@@ -62,7 +75,17 @@ def shown(text: Path | str) -> str:
     return raw.decode("utf-8", "backslashreplace")
 
 
-def summary(skipped: Skipped) -> str:
+def extension(name: str) -> str | None:
+    """The lowercase extension to report for a file that is not a known format,
+    empty if there is no plain one, or None if the file is not worth reporting.
+    Text after a dot can be anything, such as the end of a title."""
+    suffix = Path(name).suffix.lower()
+    if suffix[1:] in BESIDE or re.fullmatch(r"\.state\d*", suffix):
+        return None
+    return suffix if EXTENSION.fullmatch(suffix) else ""
+
+
+def summary(skipped: Skipped, unsupported: Counter[str]) -> str:
     files = sorted((shown(path), shown(reason)) for path, reason in skipped)
     return json.dumps(
         {
@@ -71,6 +94,15 @@ def summary(skipped: Skipped) -> str:
                 {"path": path[-300:], "reason": reason[:300]}
                 for path, reason in files[:LISTED]
             ],
+            "unsupported": {
+                "total": unsupported.total(),
+                "extensions": [
+                    {"extension": kind, "count": count}
+                    for kind, count in sorted(
+                        unsupported.items(), key=lambda e: (-e[1], e[0])
+                    )[:KINDS]
+                ],
+            },
         }
     )
 
@@ -159,6 +191,7 @@ def scan(db: Engine, root: Path, mapping: dict[str, str], stop: Event) -> None:
     links: dict[Path, list[Path]] = {}
     broken: dict[Path, list[str]] = {}  # descriptors, and the files they name
     skipped: Skipped = []
+    unsupported: Counter[str] = Counter()
     read = 0
 
     def platform(path: Path) -> str:
@@ -189,9 +222,12 @@ def scan(db: Engine, root: Path, mapping: dict[str, str], stop: Event) -> None:
                 raise InterruptedError
             path = Path(folder, name).relative_to(root)
             suffix = path.suffix.lower()
-            if name.startswith(".") or (
-                suffix[1:] not in FORMATS and suffix not in DESCRIPTORS | TRACKS
-            ):
+            if name.startswith("."):
+                continue
+            if suffix[1:] not in FORMATS and suffix not in DESCRIPTORS | TRACKS:
+                kind = extension(name)
+                if kind is not None:
+                    unsupported[kind] += 1
                 continue
             try:
                 if not stat.S_ISREG(
@@ -238,7 +274,7 @@ def scan(db: Engine, root: Path, mapping: dict[str, str], stop: Event) -> None:
                 except InvalidDisc as e:
                     skipped.append((path, str(e)))
                     broken[path] = e.names
-    # Playlists can name CUE sheets, so sheets are checked first.
+    # Playlists can name CUE and GDI sheets, so sheets are checked first.
     for path in sorted(links, key=lambda p: p.suffix.lower()):
         lost = next((r for r in links[path] if r not in items or r in broken), None)
         if lost:
@@ -252,6 +288,10 @@ def scan(db: Engine, root: Path, mapping: dict[str, str], stop: Event) -> None:
     roots = identities({p: item[3] for p, item in items.items()}, links)
     named = held(broken)
     present = {r.game for r in known.values() if r.game}
+    used = {part for refs in links.values() for part in refs}
+    for path in items:
+        if track(path) and path not in used and not named(path):
+            unsupported[path.suffix.lower()] += 1
     games = {}
     for path, content in roots.items():
         if path in broken:
@@ -274,7 +314,7 @@ def scan(db: Engine, root: Path, mapping: dict[str, str], stop: Event) -> None:
     data = str(Path(db.url.database or "").parent)
     with tempfile.SpooledTemporaryFile(max_size=64 << 20, dir=data) as bodies:
         media = sidecars(db, assets.Local(root), games, bodies, skipped, stop)
-        save(db, items, links, games, bios, media, bodies, skipped)
+        save(db, items, links, games, bios, media, bodies, skipped, unsupported)
 
 
 def held(broken: dict[Path, list[str]]) -> Callable[[Path], bool]:
@@ -297,9 +337,11 @@ def save(
     media: dict[tuple[str, str], tuple[str, int, int]],
     bodies: IO[bytes],
     skipped: Skipped,
+    unsupported: Counter[str],
 ) -> None:
     """Publish a finished scan at once. It must not read from the library,
     because nothing else can write to the database meanwhile."""
+    missed = len(skipped) + unsupported.total()
     with db.begin() as c:
         if bios is not None:
             c.exec_driver_sql("delete from firmware")
@@ -333,8 +375,8 @@ def save(
             "update jobs set state='complete',message=?,skipped=? where state='running'",
             (
                 f"{len(items)} files indexed"
-                + (f", {len(skipped)} skipped" if skipped else ""),
-                summary(skipped),
+                + (f", {missed} skipped" if missed else ""),
+                summary(skipped, unsupported),
             ),
         )
 

@@ -10,6 +10,12 @@ from test_api import AUTH, client, folder, reasons, view  # noqa: F401
 
 from server import library
 
+NOTHING = {
+    "total": 0,
+    "files": [],
+    "unsupported": {"total": 0, "extensions": []},
+}
+
 
 @pytest.fixture
 def scan(folder):  # noqa: F811
@@ -177,7 +183,7 @@ def test_a_new_broken_playlist_does_not_split_into_games(folder, scan, text):  #
     (folder / "Set.m3u").write_text("Disc 1.cue\nDisc 2.chd")
     data = scan()
     assert titles(data) == {"Moon": 1, "Set": 1}
-    assert data["job"]["skipped"] == {"total": 0, "files": []}
+    assert data["job"]["skipped"] == NOTHING
 
 
 def test_a_new_broken_sheet_does_not_split_into_games(folder, scan):  # noqa: F811
@@ -253,6 +259,7 @@ def test_bad_details_keep_the_last_good_ones(folder, scan):  # noqa: F811
 def test_the_skipped_list_is_bounded_and_private(folder, scan, monkeypatch):  # noqa: F811
     monkeypatch.setattr(library, "LISTED", 2)
     (folder / "Moon.gb").write_bytes(b"moon")
+    (folder / "Star.xyz").write_bytes(b"star")
     for i in range(5):
         (folder / f"Set {i}.m3u").write_text("Lost.chd")
     skipped = scan()["job"]["skipped"]
@@ -264,4 +271,135 @@ def test_the_skipped_list_is_bounded_and_private(folder, scan, monkeypatch):  # 
     c.post("/api/v1/logout")
     child.pop("role")
     assert c.post("/api/v1/auth/login", json=child).is_success
-    assert view(c)["job"]["skipped"] == {"total": 5, "files": []}
+    assert view(c)["job"]["skipped"] == {
+        "total": 5,
+        "files": [],
+        "unsupported": {"total": 1, "extensions": []},
+    }
+
+
+def unsupported(data):
+    found = data["job"]["skipped"]["unsupported"]
+    return found["total"], {e["extension"]: e["count"] for e in found["extensions"]}
+
+
+def test_formats_for_systems_the_app_names(folder, scan):  # noqa: F811
+    formats = "ngp ngc ws wsc 32x lnx a26 fds pbp cso rvz cdi vb sg col D64".split()
+    for kind in formats:
+        (folder / f"Game {kind}.{kind}").write_bytes(kind.encode())
+    data = scan()
+    assert set(titles(data)) == {f"Game {kind}" for kind in formats}
+    assert data["job"]["message"] == "16 files indexed"
+    assert data["job"]["skipped"] == NOTHING
+
+
+def test_an_update_that_adds_formats_keeps_every_game(folder, scan, monkeypatch):  # noqa: F811
+    (folder / "Moon.gb").write_bytes(b"moon")
+    (folder / "Star.rvz").write_bytes(b"star")
+    cue(folder / "Disc.cue", "A.bin")
+    (folder / "A.bin").write_bytes(b"track")
+    with monkeypatch.context() as old:
+        old.setattr(library, "FORMATS", {"gb"})
+        before = scan()
+    assert titles(before) == {"Disc": 1, "Moon": 1}
+    assert unsupported(before) == (1, {".rvz": 1})
+    data = scan()
+    assert titles(data) == {"Disc": 1, "Moon": 1, "Star": 1}
+    assert all(g in data["games"] for g in before["games"])
+
+
+def test_the_scan_counts_formats_it_does_not_know(folder, scan):  # noqa: F811
+    for name in (
+        "Moon.gb",
+        "Moon.gb.json",
+        "Moon.gb.png",
+        "Moon.srm",
+        "Moon.state2",
+        "gamelist.xml",
+        "_info.txt",
+        ".hidden.xyz",
+        "One.xyz",
+        "Two.XYZ",
+        "Lone.bin",
+        "Plain",
+        "Mr. <b>Star",
+        "Long." + "x" * 60,
+    ):
+        body = b'{"title":"Moon"}' if name.endswith(".json") else name.encode()
+        (folder / name).write_bytes(body)
+    (folder / "Moon.gb.png").unlink()
+    (folder / "cover.png").write_bytes(b"cover")
+    data = scan()
+    assert titles(data) == {"Moon": 1}
+    assert unsupported(data) == (6, {"": 3, ".xyz": 2, ".bin": 1})
+    assert data["job"]["message"].endswith("indexed, 6 skipped")
+
+
+def test_the_list_of_formats_is_bounded(folder, scan):  # noqa: F811
+    (folder / "Moon.gb").write_bytes(b"moon")
+    for i in range(30):
+        (folder / f"Star.x{i}").write_bytes(b"star")
+    total, kinds = unsupported(scan())
+    assert total == 30 and len(kinds) == library.KINDS
+
+
+def gdi(path, *tracks, count=None):
+    lines = [f"{i} {i * 450} 4 2352 {t} 0" for i, t in enumerate(tracks, 1)]
+    path.write_text("\n".join([str(count or len(tracks)), *lines]) + "\n")
+
+
+def test_a_gdi_is_one_game(folder, scan):  # noqa: F811
+    (folder / "Set.m3u").write_text("Disc 1.gdi\nDisc 2.gdi")
+    gdi(folder / "Disc 1.gdi", "track01.bin", "track02.raw", '"track 03.bin"')
+    gdi(folder / "Disc 2.gdi", "d2.iso")
+    gdi(folder / "Alone.gdi", "alone.bin")
+    names = ("track01.bin", "track02.raw", "track 03.bin", "d2.iso", "alone.bin")
+    for name in names:
+        (folder / name).write_bytes(name.encode())
+    before = scan()
+    assert titles(before) == {"Alone": 1, "Set": 1}
+    assert before["job"]["skipped"] == NOTHING
+    # A track that goes missing later leaves the set as it was.
+    (folder / "track02.raw").unlink()
+    data = scan()
+    assert data["games"] == before["games"]
+    assert set(reasons(data)) == {"gb/Disc 1.gdi", "gb/Set.m3u"}
+
+
+@pytest.mark.parametrize(
+    ("text", "reason"),
+    [
+        ("1\n1 0 4 2352 ../gb/disc.iso 0", "not a relative path"),
+        ("1\n1 0 4 2352 /gb/disc.iso 0", "not a relative path"),
+        ("1\n1 0 4 2352 Lost.bin 0\n", "missing"),
+        ("2\n1 0 4 2352 disc.iso 0", "should name 2 tracks but names 1"),
+        ("1 0 4 2352 disc.iso 0", "not the number of tracks"),
+        ("1\n1 0 4 2352 My disc.iso 0", "track lines is not valid"),
+        ("1\n1 0 4 2352 Other.cue 0", "another list"),
+        ("129\n" + "1 0 4 2352 disc.iso 0\n" * 129, "more than 128"),
+        ("1\n1 0 4 2352 disc.iso 0\n" + "#" * 131073, "larger than 128 KiB"),
+        ("0", "names no files"),
+        ("", "names no files"),
+    ],
+)
+def test_a_broken_gdi_is_skipped_with_a_reason(folder, scan, text, reason):  # noqa: F811
+    (folder / "Moon.gb").write_bytes(b"moon")
+    name = "My disc.iso" if "My disc.iso" in text else "disc.iso"
+    if name in text:
+        (folder / name).write_bytes(b"disc")
+    (folder / "Set.gdi").write_text(text)
+    data = scan()
+    assert titles(data) == {"Moon": 1}, "its tracks are not games"
+    assert list(reasons(data)) == ["gb/Set.gdi"]
+    assert reason in reasons(data)["gb/Set.gdi"]
+
+
+def test_a_lone_bin_is_a_game_only_for_cartridges(folder, scan):  # noqa: F811
+    for system in ("Megadrive", "atari2600", "psx"):
+        (folder.parent / system).mkdir()
+        (folder.parent / system / f"{system}.bin").write_bytes(system.encode())
+    cue(folder.parent / "Megadrive" / "Disc.cue", "Track.bin")
+    (folder.parent / "Megadrive" / "Track.bin").write_bytes(b"track")
+    data = scan()
+    assert titles(data) == {"Megadrive": 1, "atari2600": 1, "Disc": 1}
+    assert unsupported(data) == (1, {".bin": 1})
