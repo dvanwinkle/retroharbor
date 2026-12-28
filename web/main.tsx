@@ -57,7 +57,8 @@ async function api<T>(path: string, body?: unknown): Promise<T> {
       `The server did not answer this request (HTTP ${r.status}). If RetroHarbor is behind a proxy or tunnel, check that it passes /api/v1/${path} through.`,
     );
   }
-  if (r.status === 401) refused();
+  // A wrong password while signing in does not end anything.
+  if (r.status === 401 && !path.startsWith("auth/")) refused();
   if (!r.ok)
     throw Error(
       typeof result.detail === "string"
