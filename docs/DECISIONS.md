@@ -351,3 +351,15 @@ Tokens can no longer change an IGDB match (decision 052), including those of app
 The inbox called a file a duplicate because the last scan had seen the same content, and never looked again. If the library file had been deleted since, removing the inbox file could delete the only copy.
 
 Now the library file must be there, with the content the index has for it or, if it changed since the scan, after reading it again. This is repeated on every pass over the inbox while the file waits, which costs one look at the file's timestamps. When the copy is gone, the file is handled like any new one, so it is normally filed. Removing a duplicate looks once more at that moment and refuses if the copy is gone or can't be read. Storage that gives no clear answer is never taken as "gone" for filing: the file waits and is tried again.
+
+## 056 · Free the space of removed games when the owner asks
+
+Removing a game only hides its verified files on the card, so that a mistake or an interrupted sync never destroys anything. Nothing ever deleted them, so a card filled up as its collection shrank. The handheld now reports the size of its card and of these leftovers, and the device card shows both with a button that deletes them.
+
+The server keeps a counter of requests and the last one the handheld finished. The request rides on the heartbeat until it is acknowledged, so a lost answer or a restart repeats it harmlessly, and only the handheld says that it is done. It waits while a game is running. Something it can't delete is reported once, and the owner can ask again. A game removed after the request but before the handheld gets it is deleted with the others.
+
+The agent only takes directories with a name it gives itself, a prefix and 64 hexadecimal digits, directly inside a platform folder, and never follows links. Leftovers from before this decision have the same names, so they count too. It does not read the files again first: they were verified when they were hidden, and reading gigabytes to delete them helps nobody.
+
+An unfinished download of a game that is no longer assigned is not worth asking about, so it goes by itself, only with the files the assignment listed. Without a readable inventory the agent can't tell which downloads are still wanted, so it leaves them.
+
+A user may do this on their own handheld, like syncing it. Tokens made in Settings may not, because it deletes files.

@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"maps"
 	random "math/rand/v2"
 	"os"
 	"path/filepath"
@@ -23,6 +24,8 @@ type identity struct{ Token, Next, Pin, ID, Destination, Scheme, Trust string }
 type heartbeat struct {
 	ID, State         string
 	Revision, Applied int64
+	// The owner's request to delete removed games, or 0.
+	Cleanup int64
 }
 type agent struct {
 	media, bios *os.Root
@@ -36,6 +39,8 @@ type agent struct {
 	cache       *cache    // only during a sync or a fill that follows one
 	hashed      int64     // bytes read to check files
 	indexMisses int       // polls in a row the game list could not be read after a sync
+	removed     *uint64   // bytes of removed games on the card, once measured
+	measured    time.Time
 	*connection
 	state       string
 	roms        *os.Root
@@ -77,13 +82,21 @@ func (a *agent) useCredential(secret string) {
 	a.token, a.signing, a.device = secret, a.identity.Scheme == "ed25519", a.identity.ID
 }
 func (a *agent) persist() error { return save(filepath.Join(a.state, "identity.json"), a.identity) }
-func (a *agent) ping() (heartbeat, error) {
+func (a *agent) ping(more ...map[string]any) (heartbeat, error) {
 	var disk syscall.Statfs_t
 	if err := syscall.Statfs(a.roms.Name(), &disk); err != nil {
 		return heartbeat{}, err
 	}
 	var h heartbeat
-	err := a.call("heartbeat", map[string]any{"version": version, "free": uint64(disk.Bavail) * uint64(disk.Bsize)}, &h)
+	body := map[string]any{"version": version, "free": uint64(disk.Bavail) * uint64(disk.Bsize), "total": uint64(disk.Blocks) * uint64(disk.Bsize)}
+	a.measure(time.Now())
+	if a.removed != nil {
+		body["removed"] = *a.removed
+	}
+	for _, m := range more {
+		maps.Copy(body, m)
+	}
+	err := a.call("heartbeat", body, &h)
 	if err == nil && a.identity.ID != "" && h.ID != a.identity.ID {
 		err = errors.New("wrong device identity")
 	}
@@ -166,6 +179,12 @@ func (a *agent) tick() error {
 	}
 	if a.pause {
 		return nil
+	}
+	if h.Cleanup > 0 {
+		// Before the sync, which may need the room.
+		if err = a.free(h.Cleanup); err != nil && !errors.Is(err, errBusy) {
+			return err
+		}
 	}
 	if h.Revision == 0 || h.Revision == h.Applied {
 		if a.fillTries == 0 && a.refillDue(time.Now()) {

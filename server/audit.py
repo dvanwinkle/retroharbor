@@ -111,6 +111,10 @@ WORDS = [
             "provision (?P<setup>.+) (?P<text>.+) failed",
             "Setup of {setup} failed at the {text} step",
         ),
+        (
+            "space freed on (?P<device>.+)",
+            "Removed games were set to be deleted from {device}",
+        ),
         ("backup .+", "A save was backed up"),
         ("restore requested .+", "A save restore was requested"),
         ("token (?P<token>.+) created for .+", "An API token was created: {token}"),

@@ -2100,3 +2100,80 @@ test("a duplicate stays when its copy in the library is gone", async ({
     await alert.getByRole("button", { name: "Dismiss" }).click();
   }
 });
+
+test("free up space on a handheld", async ({ page }) => {
+  // The handheld is simulated; its own tests cover what gets deleted.
+  const device = {
+    id: "pocket",
+    person: null,
+    name: "Pocket",
+    state: "approved",
+    version: "1",
+    seen: 1798016279,
+    free: 2 * 1024 ** 3,
+    total: 32 * 1024 ** 3,
+    removed: 300 * 1024 ** 2,
+    freeing: 0,
+    cleanup_error: "",
+    online: 1,
+    revision: 3,
+    applied: 3,
+    report: "applied",
+    report_detail: "",
+    skipped: 0,
+    kept: 0,
+  };
+  const sent: unknown[] = [];
+  await page.route("**/api/v1/devices", (route) =>
+    route.fulfill({ json: [device] }),
+  );
+  await page.route("**/api/v1/devices/pocket/free", (route) => {
+    sent.push(route.request().postDataJSON());
+    device.freeing = 1;
+    return route.fulfill({ json: { ok: true } });
+  });
+  await page.goto(base + "/#devices");
+  await page.getByLabel("Username").fill("player");
+  await page
+    .getByLabel("Password", { exact: true })
+    .fill("synthetic test password");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  const card = page.getByRole("article", { name: "Pocket" });
+  await expect(card).toContainText("2.0 GB free of 32 GB");
+  await expect(card).toContainText("Removed games still use 300 MB");
+  const button = card.getByRole("button", { name: "Free up space" });
+  const look = async (name: string) => {
+    for (const width of [1280, 375]) {
+      await page.setViewportSize({ width, height: 812 });
+      expect(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth <= innerWidth,
+        ),
+      ).toBe(true);
+      expect(
+        (await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id),
+      ).toEqual([]);
+      await page.screenshot({ path: `test-results/${name}-${width}.png` });
+    }
+  };
+  await card.scrollIntoViewIfNeeded();
+  await look("space");
+  await button.click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("all saves stay");
+  await look("space-confirm");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  expect(sent).toEqual([]);
+  await button.click();
+  await dialog.getByRole("button", { name: "Free up space" }).click();
+  await expect(card).toContainText("Waiting for the handheld");
+  await expect(button).toHaveCount(0);
+  expect(sent).toEqual([{ removed: 300 * 1024 ** 2 }]);
+  Object.assign(device, { freeing: 0, cleanup_error: "Some games stayed." });
+  await expect(card).toContainText("The handheld said: Some games stayed.", {
+    timeout: 10000,
+  });
+  Object.assign(device, { removed: 0, cleanup_error: "" });
+  await expect(card).not.toContainText("Removed games", { timeout: 10000 });
+  await expect(button).toHaveCount(0);
+});

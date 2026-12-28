@@ -1128,3 +1128,70 @@ def test_saving_rules_keeps_extra_time(folder):  # noqa: F811
         assert saved["extension"] == given["extension"]
         assert saved["rules"]["daily"] == 45
         assert saved["revision"] == given["revision"] + 1
+
+
+def test_free_space_when_the_owner_asks(folder):  # noqa: F811
+    with client() as c:
+        c.post(API + "/auth/setup", json=AUTH)
+        ann, bob = add_user(c, "Ann"), add_user(c, "Bob")
+        add_device(c, folder, "ann1", ann)
+        secret = "5" * 64
+        with data(folder) as db:
+            db.execute(
+                "update devices set token=?",
+                (hashlib.sha256(secret.encode()).hexdigest(),),
+            )
+
+        def beat(**more):
+            reply = c.post(
+                API + "/agent/heartbeat",
+                headers={"Authorization": "Bearer " + secret},
+                json={"version": "1", "free": 100, **more},
+            )
+            assert reply.is_success, reply.text
+            return reply.json()["cleanup"]
+
+        def card():
+            [device] = c.get(API + "/devices").json()
+            return [device[k] for k in ("total", "removed", "freeing", "cleanup_error")]
+
+        def free(size, who=c):
+            return who.post(f"{API}/devices/ann1/free", json={"removed": size})
+
+        # An older agent says nothing about it, so there is nothing to free.
+        assert beat() == 0
+        assert card() == [None, None, 0, ""]
+        assert free(5).status_code == 409 and free(0).status_code == 422
+        assert beat(total=1000, removed=50) == 0
+        assert card() == [1000, 50, 0, ""]
+        assert free(49).status_code == 409, "not what the owner was shown"
+        assert (
+            sign_in(c, "Bob")[0]
+            .post(f"{API}/devices/ann1/free", json={"removed": 50})
+            .status_code
+            == 404
+        )
+        token = c.post(API + "/tokens", json={"name": "S", "access": "manage"}).json()
+        script = TestClient(
+            c.app, base_url=URL, headers={"Authorization": "Bearer " + token["token"]}
+        )
+        assert free(50, script).status_code == 403
+        assert bob
+
+        # Asked once, repeated until the handheld says it is done.
+        assert free(50, sign_in(c, "Ann")[0]).is_success
+        assert free(50).is_success
+        assert [beat(total=1000, removed=50) for _ in range(2)] == [1, 1]
+        assert beat(total=1000, removed=50, cleaned=7) == 1, "not this request"
+        assert card() == [1000, 50, 1, ""]
+        assert beat(total=1000, removed=0, cleaned=1) == 0
+        assert beat(total=1000, removed=0, cleaned=1) == 0, "said twice"
+        assert card() == [1000, 0, 0, ""]
+
+        # A failure ends the request, and asking again clears it.
+        beat(total=1000, removed=20)
+        assert free(20).is_success
+        assert beat(removed=20, cleaned=2, cleanup_error="Some stayed.") == 0
+        assert card() == [None, 20, 0, "Some stayed."]
+        assert free(20).is_success
+        assert card() == [None, 20, 1, ""]

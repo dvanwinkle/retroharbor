@@ -240,7 +240,7 @@ func (a *agent) archive(b bundle) error {
 		return err
 	}
 	if _, err := a.roms.Lstat(b.Target); errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return a.discard(b)
 	} else if err != nil {
 		return err
 	}
@@ -256,6 +256,7 @@ func (a *agent) archive(b bundle) error {
 // move changes what the menu should list, so the last reload no longer counts.
 // A retry of the same revision can install a game an earlier try skipped.
 func (a *agent) move(from, to string) error {
+	a.removed = nil // measure again
 	if err := os.Remove(filepath.Join(a.state, "native-refresh.json")); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}

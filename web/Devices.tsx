@@ -21,6 +21,11 @@ export type Device = {
   version: string;
   seen: number | null;
   free: number;
+  /** Null until the agent on the handheld reports them. */
+  total?: number | null;
+  removed?: number | null;
+  freeing?: number;
+  cleanup_error?: string;
   online: number;
   revision: number;
   applied: number;
@@ -86,6 +91,39 @@ function Sync({ d }: { d: Device }) {
         <Pill tone="warn">Deferred until the device is idle</Pill>
       )}
     </div>
+  );
+}
+
+/** What removed games still take up on the card, and a way to delete them. */
+function Space({
+  d,
+  busy,
+  onFree,
+}: {
+  d: Device;
+  busy: boolean;
+  onFree: () => void;
+}) {
+  if (d.freeing)
+    return (
+      <p role="status">
+        <Pill tone="warn">Freeing up space</Pill> Waiting for the handheld to
+        delete its removed games.
+      </p>
+    );
+  if (!d.removed) return null;
+  return (
+    <>
+      <p className="row">
+        <span>Removed games still use {bytes(d.removed)} on the card.</span>
+        <button className="quiet small" disabled={busy} onClick={onFree}>
+          Free up space
+        </button>
+      </p>
+      {d.cleanup_error && (
+        <p className="note">The handheld said: {d.cleanup_error}</p>
+      )}
+    </>
   );
 }
 
@@ -226,9 +264,33 @@ export function Devices({ api, people, remote, onChange }: Props) {
           </div>
           <p className="note">
             {d.seen
-              ? bytes(d.free) + " free · agent " + d.version
+              ? bytes(d.free) +
+                " free" +
+                (d.total ? " of " + bytes(d.total) : "") +
+                " · agent " +
+                d.version
               : "Not seen yet"}
           </p>
+          <Space
+            d={d}
+            busy={busy}
+            onFree={async () => {
+              if (
+                await confirm({
+                  title: "Free up space on " + d.name + "?",
+                  points: [
+                    `Deletes ${bytes(d.removed ?? 0)} of games you already removed from it.`,
+                    "Games in its collection and all saves stay.",
+                    "Your library keeps its files, so you can add a game again.",
+                    "It happens once the handheld is online with no game running.",
+                  ],
+                  confirm: "Free up space",
+                  danger: true,
+                })
+              )
+                void act("devices/" + d.id + "/free", { removed: d.removed });
+            }}
+          />
           <Sync d={d} />
           <div className="row">
             <label>

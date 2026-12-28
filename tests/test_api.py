@@ -128,7 +128,7 @@ def test_library(folder):
         assert rom.read_bytes() == b"synthetic"
     with sqlite3.connect(folder.parents[1] / "data/app.db") as db:
         assert db.execute("select version_num from alembic_version").fetchone() == (
-            "027",
+            "028",
         )
         db.execute("insert into jobs(state,attempts) values('running',1)")
     with client() as c:

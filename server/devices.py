@@ -33,6 +33,15 @@ class Enrollment(BaseModel):
 class Heartbeat(BaseModel):
     version: str = Field(min_length=1, max_length=40)
     free: int = Field(ge=0, lt=2**63)
+    # Older agents send none of these.
+    total: int | None = Field(default=None, ge=0, lt=2**63)
+    removed: int | None = Field(default=None, ge=0, lt=2**63)
+    cleaned: int = Field(default=0, ge=0, lt=2**63)
+    cleanup_error: str = Field(default="", max_length=200)
+
+
+class Cleanup(BaseModel):
+    removed: int = Field(ge=1, lt=2**63)
 
 
 class Rotate(BaseModel):
@@ -374,7 +383,7 @@ def register(
             return [
                 dict(row._mapping)
                 for row in c.exec_driver_sql(
-                    "select id,person,name,state,collection,seen,version,free,revision,applied,report,report_detail,coalesce(seen>unixepoch()-90,0) online,"
+                    "select id,person,name,state,collection,seen,version,free,total,removed,cleanup>cleaned freeing,cleanup_error,revision,applied,report,report_detail,coalesce(seen>unixepoch()-90,0) online,"
                     "(select count(*) from skips s where s.device=devices.id and s.game in (select game from desired where device=devices.id)) skipped,"
                     "(select count(*) from skips s where s.device=devices.id and s.game not in (select game from desired where device=devices.id)) kept from devices where :admin or (person=:person and state='approved') order by name",
                     {"admin": who.admin, "person": who.person},
@@ -465,14 +474,21 @@ def register(
             c.exec_driver_sql("begin immediate")
             d = authorize(c, req, True)
             c.exec_driver_sql(
-                "update devices set seen=unixepoch(),version=?,free=? where id=?",
-                (form.version, form.free, d.id),
+                "update devices set seen=unixepoch(),version=?,free=?,total=?,removed=? where id=?",
+                (form.version, form.free, form.total, form.removed, d.id),
             )
+            finished = form.cleaned == d.cleanup and d.cleanup > d.cleaned
+            if finished:
+                c.exec_driver_sql(
+                    "update devices set cleaned=?,cleanup_error=? where id=?",
+                    (form.cleaned, form.cleanup_error, d.id),
+                )
             return {
                 "id": d.id,
                 "state": d.state,
                 "revision": d.revision,
                 "applied": d.applied,
+                "cleanup": 0 if finished or d.cleanup <= d.cleaned else d.cleanup,
             }
 
     @api.post("/agent/rotate")
@@ -521,6 +537,28 @@ def register(
             c.exec_driver_sql("begin immediate")
             own(c, req, key)
             return {"revision": sync(c, key, force=True)}
+
+    @members.post("/devices/{key}/free")
+    def free(req: Request, key: str, form: Cleanup) -> dict[str, bool]:
+        """Ask a handheld to delete the games it removed. It names the size the
+        owner was shown, and is refused if the handheld has reported another."""
+        with db.begin() as c:
+            c.exec_driver_sql("begin immediate")
+            device = own(c, req, key)
+            if device.cleanup > device.cleaned:
+                return {"ok": True}
+            if form.removed != device.removed:
+                raise HTTPException(
+                    409, "The space used by removed games changed. Check it again."
+                )
+            c.exec_driver_sql(
+                "update devices set cleanup=cleanup+1,cleanup_error='' where id=?",
+                (key,),
+            )
+            c.exec_driver_sql(
+                "insert into audit(event) values(?)", (f"space freed on {key}",)
+            )
+        return {"ok": True}
 
     @admin.post("/devices/{key}/owner")
     def owner(key: str, form: Owner) -> dict[str, bool]:

@@ -26,7 +26,7 @@ New pairings create an Ed25519 signing key in the private state directory and si
 /tmp/retroharbor-agent -state ./private -roms ./roms -servers https://games.example.org -pin "$PIN" -pair Pocket
 ```
 
-To simulate a running game, create a file called running in the state directory. Deployment defers until it is absent. Installed sets appear in platform-specific RetroHarbor directories. Removal moves only full verified directories to hidden .removed-* siblings. A game whose directory was changed or has unknown files is skipped and left as it is. Archived and abandoned partial directories consume storage. Never share a managed directory between agents.
+To simulate a running game, create a file called running in the state directory. Deployment defers until it is absent. Installed sets appear in platform-specific RetroHarbor directories. Removal moves only full verified directories to hidden .removed-* siblings. A game whose directory was changed or has unknown files is skipped and left as it is. Archived directories consume storage until the owner chooses **Free up space** on the device card. The agent then deletes hidden .removed-* directories, and .partial-* ones its inventory does not list, in the platform folders. It only takes names it made itself, with a 64-digit token, waits until no game is running, and leaves a directory that holds links or other special files. The unfinished download of a game that is no longer assigned is deleted by itself, without anything else in its directory ([decision 056](../docs/DECISIONS.md)). Never share a managed directory between agents.
 
 ## KNULLI experimental adapter
 

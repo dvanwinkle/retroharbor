@@ -96,6 +96,7 @@ Any signed-in user can call these. They return only what that user may see.
 | `POST /collections/{id}` | `{"name": "...", "add": [], "remove": [], "follow": [], "unfollow": []}`, all optional | Edits a collection and syncs the handhelds that get games from it |
 | `POST /collections/{id}/remove` | none | Deletes a collection. Its games stay in the library. |
 | `POST /devices/{id}/sync` | none | Sends a handheld its collection again |
+| `POST /devices/{id}/free` | `{"removed": <bytes>}` from `GET /devices` | Has the handheld delete the games it already removed. 409 if the size changed. Not for tokens made in Settings. |
 | `POST /devices/{id}/assign` | `{"collection": 1}` or `null` | Makes the handheld follow just this collection, or none. Games added to it singly stay. |
 | `POST /wants` | `{"id": <IGDB ID>, "system": "", "collection": 5}`; only `id` is required | Wants a game for the household |
 | `POST /wants/{id}/arrival` | `{"collection": 1}` or `null` | Chooses where it goes when it arrives |
@@ -317,6 +318,10 @@ There is no total: load the next page while `more` is true. `owned` names the sy
     "seen": 1798016279,
     "version": "v0.1.0",
     "free": 1000000000,
+    "total": 32000000000,
+    "removed": 0,
+    "freeing": 0,
+    "cleanup_error": "",
     "revision": 2,
     "applied": 1,
     "report": "queued",
