@@ -31,6 +31,31 @@ export function plural(n: number, what: string) {
   return n + " " + what + (n === 1 ? "" : "s");
 }
 
+const letters: Record<string, string> = {
+  æ: "ae",
+  œ: "oe",
+  ø: "o",
+  ł: "l",
+  đ: "d",
+  ð: "d",
+  þ: "th",
+  ħ: "h",
+  ı: "i",
+  ß: "ss",
+  ς: "σ",
+};
+
+/** Text without case and accents, by the same rules as fold in
+ * server/catalog.py. */
+export function fold(text: string) {
+  return text
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[æœøłđðþħıßς]/g, (c) => letters[c])
+    .normalize("NFC");
+}
+
 export function Pill({
   tone = "",
   children,

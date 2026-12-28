@@ -1505,3 +1505,88 @@ test("approve a game onto a handheld", async ({ page }) => {
     "Game linked. finch: Can’t go to Pocket: play rules block it.",
   );
 });
+
+test("find games and backups without typing accents", async ({ page }) => {
+  await page.route("**/api/v1/saves", (route) =>
+    route.fulfill({
+      json: {
+        versions: ["Tidal Café", "Moon Bay"].map((title, i) => ({
+          id: "v" + i,
+          person: null,
+          game: "g" + i,
+          title,
+          device: "Handheld",
+          name: "save" + i + ".srm",
+          sha: "0".repeat(64),
+          size: 8192,
+          created: 1750000000 + i,
+        })),
+        restores: [],
+      },
+    }),
+  );
+  await page.goto(base);
+  await page.getByLabel("Username").fill("player");
+  await page.getByLabel("Password").fill("synthetic test password");
+  await page.getByText("Sign in", { exact: true }).click();
+  const shot = async (name: string) => {
+    for (const width of [1280, 375]) {
+      await page.setViewportSize({ width, height: 812 });
+      expect(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth <= innerWidth,
+        ),
+      ).toBe(true);
+      expect(
+        (await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id),
+      ).toEqual([]);
+      await page.screenshot({ path: `test-results/${name}-${width}.png` });
+    }
+    await page.setViewportSize({ width: 1280, height: 812 });
+  };
+  const search = page.getByLabel("Search games");
+  const cards = page.locator(".card");
+  for (const [query, title] of [
+    ["cafe", "Tidal Café"],
+    ["CAFÉ", "Tidal Café"],
+    ["móón", "Moon Bay"],
+  ]) {
+    await search.fill(query);
+    await expect(cards).toHaveCount(1);
+    await expect(cards).toContainText(title);
+  }
+  await search.fill("cafés");
+  await expect(cards).toHaveCount(0);
+  await search.fill("cafe");
+  await expect(cards).toHaveCount(1);
+  await shot("accents-library");
+
+  await page.getByRole("link", { name: /^Collections/ }).click();
+  await page.getByLabel("New collection for everyone").fill("Accents");
+  await page.getByRole("button", { name: "Create" }).click();
+  const results = page.getByRole("list", { name: "Search results" });
+  for (const [query, title] of [
+    ["MÓÓN", "Moon Bay"],
+    ["CAFE", "Tidal Café"],
+  ]) {
+    await page.getByLabel("Add a game").fill(query);
+    await expect(results.getByRole("listitem")).toHaveCount(1);
+    await expect(results).toContainText(title);
+  }
+  await shot("accents-picker");
+  await page.getByRole("button", { name: "Add Tidal Café" }).click();
+  await expect(
+    page.getByRole("button", { name: "Remove Tidal Café" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Close" }).click();
+
+  await page.getByRole("link", { name: /^Backups/ }).click();
+  const backups = page.getByRole("article");
+  await expect(backups).toHaveCount(2);
+  await page.getByLabel("Filter backups").fill("CAFE");
+  await expect(backups).toHaveCount(1);
+  await expect(backups).toContainText("Tidal Café");
+  await shot("accents-saves");
+  await page.getByLabel("Filter backups").fill("cafés");
+  await expect(backups).toHaveCount(0);
+});

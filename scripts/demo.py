@@ -8,7 +8,7 @@ root.mkdir(parents=True)
 for system, titles in {
     "gb": ["Moon Bay", "Seabird", "Pocket Pier"],
     "gba": ["Night Ferry", "Coral Run", "Drift Circuit"],
-    "nes": ["Sky Port", "Harbor Lights", "Tiny Tides", "Lighthouse Trail"],
+    "nes": ["Sky Port", "Harbor Lights", "Tidal Café", "Lighthouse Trail"],
 }.items():
     (root / system).mkdir()
     for title in titles:

@@ -5,6 +5,7 @@ import {
   Skeleton,
   ago,
   bytes,
+  fold,
   plural,
   useAction,
   useConfirm,
@@ -52,13 +53,10 @@ export function Saves({ api }: { api: Api }) {
     return saves.error ? <p role="alert">{saves.error}</p> : <Skeleton />;
   const items = [...saves.data.versions].sort((a, b) => b.created - a.created);
   const ready = devices.data?.filter((d) => d.state === "approved") ?? [];
-  const q = query.toLowerCase();
+  const q = fold(query);
   const groups = new Map<string, Version[]>();
   for (const v of items)
-    if (
-      !q ||
-      (v.title + " " + v.device + " " + v.name).toLowerCase().includes(q)
-    )
+    if (fold(v.title + " " + v.device + " " + v.name).includes(q))
       groups.set(v.game, [...(groups.get(v.game) ?? []), v]);
 
   async function restore(v: Version, device: string) {
