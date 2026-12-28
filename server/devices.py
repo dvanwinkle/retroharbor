@@ -160,9 +160,17 @@ def download(req: Request, root: Path, row: Any, path: str) -> Response:
 
 
 def resync(c: Connection, collection: int) -> None:
-    """Sync every handheld that gets games from a changed collection."""
+    """Sync every handheld that gets games from a changed collection. Adding a
+    game to a child's handheld can approve it, which counts on their others too."""
     from .shelves import users
 
+    person = c.exec_driver_sql(
+        "select d.person from collections s join devices d on d.id=s.device where s.id=?",
+        (collection,),
+    ).scalar()
+    if person is not None:
+        resync_person(c, person)
+        return
     for device in users(c, collection):
         sync(c, device.id)
 

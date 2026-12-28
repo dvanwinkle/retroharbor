@@ -259,3 +259,13 @@ The inbox used to look up a filed game itself and wait for the result. A lookup 
 Stopping the server stops a lookup before its next step. It waits up to two seconds for that, and an answer that arrives later is dropped, so the lookup is repeated after the restart.
 
 A file in the system folder with the size of a new one used to be read in full to compare them. The hash in the library index is used instead when the file's identity, size and both timestamps are what the scan recorded. Any other file is read, at most once per pass over the inbox. An index entry for a file that has changed or gone therefore never hides a duplicate or invents one in that comparison.
+
+## 046 · Put an approved game on a handheld in the same step
+
+Approval says a player may have a game, and a handheld's collection says what is installed on it (decision 036). Approving a shared game changed only the first, so the player saw it approved and it never arrived. The administrator can now name one of the player's handhelds with the approval, which adds the game to that handheld's collection in the same transaction. The two stay separate: approving alone is still possible, and older apps that name no handheld work as before. The web app picks the only handheld by itself and asks when there are several, rather than putting the game on all of them, because storage differs and removing it again is more work than adding it.
+
+A title can be approved before it has a file. The chosen handheld is then stored with the request and used once, when a file is linked. It is cleared when the approval is taken back, and checked again when the file is linked, so a handheld that was revoked or given to someone else gets nothing. Linking also syncs the other handhelds of every player approved for that title, because one may already list the game.
+
+Each request now shows the player's handhelds that list the game and its state there, taken from the handheld's collection, so the screen never claims more than the sync does. Play rules refuse an approval of a blocked game. A title's rating is only known once it is linked, so a game blocked then stays in the collection as blocked, as when the administrator adds one there, and the player is not told it is available.
+
+The administrator adding a game to one of a child's handhelds approves it for the child. That now syncs the child's other handhelds too, where it used to leave one that already listed the game waiting for its next change.

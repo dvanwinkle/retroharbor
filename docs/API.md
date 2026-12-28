@@ -110,8 +110,8 @@ Any signed-in user can call these. They return only what that user may see.
 | `POST /inbox/upload?name=Game.gb` | the file's bytes | Uploads one game to the inbox, up to 4 GB. A name already in the inbox is a 409, and so is storage that can’t add a file safely. |
 | `POST /inbox/check` | none | Starts an inbox check, including files that couldn’t be read or filed before, and answers without waiting for it |
 | `POST /inbox/{id}` | `{"action": "add", "system": "gb"}` or `{"action": "remove"}` | Files a waiting game, or permanently deletes the inbox file |
-| `POST /requests/{person}/{offer}/{action}` | `{"was": "pending"}`, optional | Decides a request, or changes a decision. `action` is `approved` or `declined`. |
-| `POST /fulfillment/{offer}` | `{"game": "<id>"}` | Links a library game to an approved request |
+| `POST /requests/{person}/{offer}/{action}` | `{"was": "pending", "device": "d1"}`, both optional | Decides a request, or changes a decision. `action` is `approved` or `declined`. `device` puts an approved game on that handheld. |
+| `POST /fulfillment/{offer}` | `{"game": "<id>"}` | Links a library game to an approved title and sends it to the handhelds chosen for it |
 | `POST /share` | `{"people": [1], "collection": 1}` or a `title` | Shares games with players |
 | `POST /policies/{person}/extend` | none | Adds 15 minutes of play time |
 | `POST /platforms` | `{"source": "...", "label": "Game Boy"}` | Renames a platform. `source` is a key of `mappings` in `/library`. |
@@ -240,7 +240,7 @@ Everything from `description` to `rating` can be null. `cover` is 0 or 1; ask `/
 | `blocked` | The owner's play rules do not allow it |
 | `approval` | A child's game that needs approval |
 
-A game that cannot be sent never holds up the others. A child adding a game to their handheld asks for it, and it is sent once approved under Requests. For a game that is only followed, add it to ask. The administrator adding it approves it. A game in the `approval` state also has `request`: the status of the child's request for it, or null if they have not asked. After `declined`, adding the game again asks again.
+A game that cannot be sent never holds up the others. A child adding a game to their handheld asks for it, and it is sent once approved under Requests. For a game that is only followed, add it to ask. The administrator adding it approves it, for all of that child's handhelds that list it. A game in the `approval` state also has `request`: the status of the child's request for it, or null if they have not asked. After `declined`, adding the game again asks again.
 
 ### Want list
 
@@ -381,7 +381,7 @@ Hide uploads when `writable` is false. Send the raw file as the body, not a mult
   "people": [{ "id": 1, "name": "junior", "role": "child" }],
   "devices": [{ "id": "d1", "name": "Handheld", "person": 1, "revision": 0 }],
   "requests": [
-    { "person": 1, "offer": 1, "name": "junior", "title": "Future", "status": "pending", "game": null }
+    { "person": 1, "offer": 1, "name": "junior", "title": "Future", "status": "pending", "game": null, "handhelds": [] }
   ],
   "waiting": [{ "id": 1, "title": "Future" }],
   "games": 120,
@@ -390,6 +390,10 @@ Hide uploads when `writable` is false. Send the raw file as the body, not a mult
 ```
 
 `role` is `child` or `standard`. `name` in a request is the player's name, and `status` is `pending`, `approved`, `declined` or `cancelled`. The latest activity comes first. Decide one with its `person` and `offer`. Send the `status` you showed as `was`, for example `{"was": "approved"}` to take back an approval; without it, only a `pending` request can be decided. If the status is no longer that one, because someone else decided or the player asked again or cancelled, nothing changes and the answer is a 409: load the list again. Taking back an approval syncs a child's handhelds without the game. A player asking again after a no makes the same request `pending` again. `games` and `unrated` count the library and its games without an age rating. A null `game` means the library has no file for it yet, and `waiting` lists approved titles that need one.
+
+Approving does not put a game on a handheld by itself. Send `device`, the ID of one of the player's handhelds from `devices`, to approve the game and add it to that handheld's collection in one step. A handheld that is not approved or not theirs is a 409 and nothing changes; `device` with `declined` is a 422. A game the player's play rules block cannot be approved (403). For a title without a file, the choice is kept until `POST /fulfillment/{offer}` links one. It is dropped if the approval is taken back, and not used while the handheld is revoked or someone else's.
+
+`handhelds` in a request lists the player's handhelds that have the game in their collection, as `{"id": "d1", "name": "Handheld", "state": "queued"}` with the same [states](#collections) as a collection, and `reason` when it is `skipped`. For an approved title without a file, it has the chosen handheld as `missing`. An approved request with an empty list is not on a handheld yet. The approval's answer is `{"status": "approved", "handhelds": […]}`. Linking a file answers `{"available": true, "requests": […]}` with every approved request for the title in the form above. Show the states instead of assuming the game was sent: its rating is only known once it is linked, so play rules can still block it.
 
 `GET /policies`:
 

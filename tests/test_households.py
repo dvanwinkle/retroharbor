@@ -481,6 +481,184 @@ def test_taking_back_an_approval_covers_every_title_linked_to_the_game(home):
     assert {r["status"] for r in listed} == {"declined"}
 
 
+def outcome(reply):
+    """The handhelds an approval reached, and what became of the game there."""
+    assert reply.is_success, reply.text
+    return {h["name"]: h["state"] for h in reply.json()["handhelds"]}
+
+
+def test_approving_a_game_can_put_it_on_a_handheld(home):
+    c, folder, ids, *_ = home  # noqa: F811
+    shared = make(c, "Everyone", ids["Star"], ids["Moon"], ids["Fog"], ids["Tide"])
+    kid = add_user(c, "Kid", "child")
+    c.post(API + "/share", json={"collection": shared, "people": [kid]})
+    k, _ = sign_in(c, "Kid")
+    offers = {o["title"]: o["id"] for o in k.get(API + "/player").json()["choices"]}
+
+    def approve(title, **body):
+        k.post(f"{API}/player/{offers[title]}/request")
+        return c.post(f"{API}/requests/{kid}/{offers[title]}/approved", json=body)
+
+    def status(title):
+        listed = c.get(API + "/family").json()["requests"]
+        return next(r["status"] for r in listed if r["title"] == title)
+
+    assert outcome(approve("Star")) == {}, "no handheld to put it on"
+    add_device(c, folder, "kid1", kid)
+    add_device(c, folder, "kid2", kid)
+    add_device(c, folder, "kid3", kid)
+    c.post(f"{API}/devices/kid3/access/revoke")
+
+    # Only an approved handheld of this child, and nothing changes otherwise.
+    for wrong in ("ann1", "kid3", "unknown"):
+        assert approve("Moon", device=wrong).status_code == 409
+    assert status("Moon") == "pending"
+    decline = f"{API}/requests/{kid}/{offers['Moon']}/declined"
+    assert c.post(decline, json={"device": "kid1"}).status_code == 422
+    rules = {"unknown": True, "deny": [ids["Moon"]]}
+    c.post(f"{API}/policies/{kid}", json=rules)
+    blocked = approve("Moon", device="kid1")
+    assert blocked.status_code == 403 and "play rules" in blocked.json()["detail"]
+    assert status("Moon") == "pending"
+    c.post(f"{API}/policies/{kid}", json={"unknown": True})
+    assert held(folder, "kid1") == set()
+
+    assert outcome(approve("Moon", device="kid1")) == {"kid1": "queued"}
+    assert held(folder, "kid1") == {"Moon"} and held(folder, "kid2") == set()
+    assert shelf_of(c, "kid1")["games"] == [ids["Moon"]]
+    confirm(folder, "kid1")
+    [moon] = [
+        r for r in c.get(API + "/family").json()["requests"] if r["title"] == "Moon"
+    ]
+    assert moon["handhelds"] == [{"id": "kid1", "name": "kid1", "state": "installed"}]
+    with data(folder) as db:
+        db.execute("insert into skips values('kid1',?,'space')", (ids["Moon"],))
+    [moon] = [
+        r for r in c.get(API + "/family").json()["requests"] if r["title"] == "Moon"
+    ]
+    assert moon["handhelds"][0]["state"] == "skipped"
+    assert moon["handhelds"][0]["reason"] == "Not enough room on the card."
+    # A stale second decision neither wins nor adds the game elsewhere.
+    assert approve("Moon", device="kid2").status_code == 409
+    assert held(folder, "kid2") == set()
+
+    assert outcome(approve("Fog")) == {}, "approving alone adds nothing"
+    assert held(folder, "kid1") == {"Moon"}
+    (folder / "Tide.gb").unlink()
+    c.post(API + "/scan")
+    eventually(lambda: view(c)["missing"] == 1)
+    assert outcome(approve("Tide", device="kid2")) == {"kid2": "missing"}
+
+
+def test_linking_a_title_puts_it_on_the_handheld_it_was_approved_for(home):
+    c, folder, ids, *_ = home  # noqa: F811
+    kids = {n: add_user(c, n, "child") for n in ("Kid", "Lee", "Max", "Ned", "Oda")}
+    for name, key in kids.items():
+        add_device(c, folder, name.lower(), key)
+    # Oda has the game listed already, through a followed collection.
+    shared = make(c, "Everyone", ids["Fog"])
+    shelf = shelf_of(c, "oda")["id"]
+    c.post(f"{API}/collections/{shelf}", json={"follow": [shared]})
+    body = {"title": "Future", "people": list(kids.values())}
+    [offer] = c.post(API + "/share", json=body).json()["offers"]
+    decide = lambda name, action, **body: c.post(  # noqa: E731
+        f"{API}/requests/{kids[name]}/{offer}/{action}", json=body
+    )
+    for name in kids:
+        k, _ = sign_in(c, name)
+        k.post(f"{API}/player/{offer}/request")
+        device = {} if name == "Oda" else {"device": name.lower()}
+        expected = {} if name == "Oda" else {name.lower(): "missing"}
+        assert outcome(decide(name, "approved", **device)) == expected
+
+    # Lee's handheld goes to someone else, and Max's is revoked.
+    c.post(f"{API}/devices/lee/owner", json={"person": kids["Kid"]})
+    c.post(f"{API}/devices/max/access/revoke")
+    # Ned's approval is taken back, then given again without a handheld.
+    assert decide("Ned", "declined", was="approved").is_success
+    assert outcome(decide("Ned", "approved", was="declined")) == {}
+    listed = c.get(API + "/family").json()["requests"]
+    assert {r["name"]: [h["id"] for h in r["handhelds"]] for r in listed} == {
+        "Kid": ["kid"],
+        "Lee": [],
+        "Max": [],
+        "Ned": [],
+        "Oda": [],
+    }
+
+    assert held(folder, "oda") == set()
+    reply = c.post(f"{API}/fulfillment/{offer}", json={"game": ids["Fog"]})
+    assert {
+        r["name"]: {h["id"]: h["state"] for h in r["handhelds"]}
+        for r in reply.json()["requests"]
+    } == {
+        "Kid": {"kid": "queued"},
+        "Lee": {},
+        "Max": {},
+        "Ned": {},
+        "Oda": {"oda": "queued"},
+    }
+    got = {d: held(folder, d) for d in ("kid", "lee", "max", "ned", "oda")}
+    assert got == {
+        "kid": {"Fog"},
+        "lee": set(),
+        "max": set(),
+        "ned": set(),
+        "oda": {"Fog"},
+    }
+    with data(folder) as db:
+        assert (
+            db.execute("select 1 from requests where device is not null").fetchall()
+            == []
+        )
+        assert db.execute("pragma foreign_key_check").fetchall() == []
+
+
+def test_linking_a_game_that_cannot_be_sent_says_so(home):
+    c, folder, ids, *_ = home  # noqa: F811
+    kid, lee = add_user(c, "Kid", "child"), add_user(c, "Lee", "child")
+    add_device(c, folder, "kid1", kid)
+    add_device(c, folder, "lee1", lee)
+    c.post(f"{API}/policies/{kid}", json={"unknown": True, "deny": [ids["Fog"]]})
+    body = {"title": "Future", "people": [kid, lee]}
+    [offer] = c.post(API + "/share", json=body).json()["offers"]
+    signed = {}
+    for name, person, device in (("Kid", kid, "kid1"), ("Lee", lee, "lee1")):
+        signed[name], _ = sign_in(c, name)
+        signed[name].post(f"{API}/player/{offer}/request")
+        path = f"{API}/requests/{person}/{offer}/approved"
+        assert c.post(path, json={"device": device}).is_success
+    # An approval taken back before the file arrives adds nothing.
+    back = f"{API}/requests/{lee}/{offer}/declined"
+    assert c.post(back, json={"was": "approved"}).is_success
+
+    reply = c.post(f"{API}/fulfillment/{offer}", json={"game": ids["Fog"]})
+    [row] = reply.json()["requests"]
+    assert (row["name"], row["handhelds"]) == (
+        "Kid",
+        [{"id": "kid1", "name": "kid1", "state": "blocked"}],
+    )
+    assert held(folder, "kid1") == held(folder, "lee1") == set()
+    assert shelf_of(c, "lee1")["games"] == []
+    told = signed["Kid"].get(API + "/player").json()["notices"]
+    assert [n["message"] for n in told] == ["Future · approved"]
+
+
+def test_adding_a_game_approves_it_on_every_handheld_of_the_child(home):
+    c, folder, ids, *_ = home  # noqa: F811
+    kid = add_user(c, "Kid", "child")
+    add_device(c, folder, "kid1", kid)
+    add_device(c, folder, "kid2", kid)
+    shared = make(c, "Everyone", ids["Fog"])
+    one, two = (f"{API}/collections/{shelf_of(c, d)['id']}" for d in ("kid1", "kid2"))
+    assert c.post(two, json={"follow": [shared]}).is_success
+    before = revision(folder, "kid1")
+    assert held(folder, "kid2") == set()
+    assert c.post(one, json={"add": [ids["Fog"]]}).is_success
+    assert held(folder, "kid1") == held(folder, "kid2") == {"Fog"}
+    assert revision(folder, "kid1") == before + 1
+
+
 def test_racing_decisions_and_the_latest_request_first(home):
     c, folder, ids, ann, bob = home  # noqa: F811
     for title in ("First", "Second"):
@@ -545,6 +723,9 @@ def test_upgrade_keeps_collections_and_what_handhelds_hold(tmp_path):
             "insert into desired values('d1','f1','gb/Star.gb','s',1,'g1'),('d2','f2','gb/Moon.gb','s',1,'g2')",
             "insert into wants(id,name,systems,folders,collection) values(7,'Fog','[]','[]',5)",
             "insert into tokens(name,hash,manage) values('Phone','h',1)",
+            "insert into people(id,name,password,role) values(1,'Kid','h','child')",
+            "insert into offers values(1,'Star','g1')",
+            "insert into requests values(1,1,'approved')",
         ):
             c.exec_driver_sql(sql)
     upgrade("head")
@@ -571,6 +752,7 @@ def test_upgrade_keeps_collections_and_what_handhelds_hold(tmp_path):
             ("f2", 1),
         ]
         assert rows("select collection from wants") == [(5,)]
+        assert rows("select * from requests") == [(1, 1, "approved", None)]
         assert rows("select login,person from tokens") == [(0, None)]
         assert rows("pragma foreign_key_check") == []
 
