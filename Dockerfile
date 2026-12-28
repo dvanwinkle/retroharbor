@@ -14,7 +14,7 @@ RUN for arch in arm64 amd64; do \
       GOOS=linux GOARCH=$arch CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "-X main.version=$VERSION" -o /out/retroharbor-linux-$arch . ; \
     done && cp knulli/install.sh /out/
 
-FROM python:3.14-slim
+FROM python:3.15-slim
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt && mkdir /data /library && chown 10001:10001 /data
