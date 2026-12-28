@@ -174,13 +174,13 @@ Everything from `description` to `rating` can be null. `cover` is 0 or 1; ask `/
   "platforms": { "Game Boy": 1 },
   "mappings": { "Game Boy": "Game Boy" },
   "collections": [{ "id": 1, "name": "Trip", "kind": "global", "games": [] }],
-  "job": { "id": 1, "state": "complete", "attempts": 1, "message": "1 files indexed, 1 skipped", "started": 1798016279, "skipped": { "total": 1, "files": [{ "path": "psx/Set.m3u", "reason": "Disc 2.chd is missing or can't be used." }] } },
+  "job": { "id": 1, "state": "complete", "attempts": 1, "message": "1 files indexed, 4 skipped", "started": 1798016279, "skipped": { "total": 1, "files": [{ "path": "psx/Set.m3u", "reason": "Disc 2.chd is missing or can't be used." }], "unsupported": { "total": 3, "extensions": [{ "extension": ".xyz", "count": 2 }, { "extension": "", "count": 1 }] } } },
   "endpoint": "https://games.example.org",
   "firmware": []
 }
 ```
 
-`matched` counts games that fit the filters, so the last page is `ceil(matched / 40) - 1`. `total`, `missing`, `duplicates` and `platforms` ignore the filters. With `page` set, `games` inside `collections` is always empty: use `GET /collections`. `job` is null before the first scan, and its `state` is `queued`, `running`, `complete` or `failed`. A complete scan can have skipped files that need fixing: `skipped.total` counts them all, and `skipped.files` names the first 100 by path. Only the administrator gets names; for others `files` is empty. Bytes in a name that are not UTF-8 are written like `\xff`.
+`matched` counts games that fit the filters, so the last page is `ceil(matched / 40) - 1`. `total`, `missing`, `duplicates` and `platforms` ignore the filters. With `page` set, `games` inside `collections` is always empty: use `GET /collections`. `job` is null before the first scan, and its `state` is `queued`, `running`, `complete` or `failed`. A complete scan can have skipped files that need fixing: `skipped.total` counts them all, and `skipped.files` names the first 100 by path. `skipped.unsupported` counts files that did not become games because their format is not known or no sheet lists them as a track: `total` counts them all, and `extensions` has the 20 most common, in lowercase with the dot. An empty `extension` stands for files without a usual one. The two totals do not overlap, and `message` has their sum. Only the administrator gets names and extensions; for others `files` and `extensions` are empty. Bytes in a name that are not UTF-8 are written like `\xff`.
 
 ### Collections
 

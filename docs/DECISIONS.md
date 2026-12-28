@@ -269,3 +269,15 @@ A title can be approved before it has a file. The chosen handheld is then stored
 Each request now shows the player's handhelds that list the game and its state there, taken from the handheld's collection, so the screen never claims more than the sync does. Play rules refuse an approval of a blocked game. A title's rating is only known once it is linked, so a game blocked then stays in the collection as blocked, as when the administrator adds one there, and the player is not told it is available.
 
 The administrator adding a game to one of a child's handhelds approves it for the child. That now syncs the child's other handhelds too, where it used to leave one that already listed the game waiting for its next change.
+
+## 047 · Take KNULLI's single-file formats and count the rest
+
+A scan ignored every extension outside a short list without a word. The list now has the formats that are a whole game in one file, taken from KNULLI's own [system definitions](https://github.com/knulli-cfw/distribution/blob/ab3a6809286b3cff1648fb8c96a0200bc869beb6/package/batocera/emulationstation/batocera-es-system/es_systems.yml). One list serves every folder, because folder names are the owner's. A format RetroHarbor accepts may still need a system or emulator that a particular handheld lacks. Agents never looked at extensions, so older ones install the new formats too.
+
+Left out on purpose are formats that need other files beside them (such as CCD, MDS, TOC and MDF), programs, scripts and markers for a folder, extensions that mostly belong to other things (such as PNG, DAT, PAK, GZ and single digits or letters), and systems whose emulators KNULLI [builds only for PCs](https://github.com/knulli-cfw/distribution/blob/ab3a6809286b3cff1648fb8c96a0200bc869beb6/package/batocera/core/batocera-system/Config.in), such as Switch, Wii U and PlayStation 3.
+
+GDI files are handled like CUE sheets, with the same limits, path checks and rules of decision 043, and a playlist can name them. The number of tracks must match, so a cut-off file is not taken for a complete game. A BIN is a disc track on some systems and a whole cartridge on others. It is a game only in the folder of a console for which KNULLI lists BIN but not CUE, and only when no sheet names it. The inbox still holds every BIN, because it cannot tell which it is.
+
+Games already in the library keep their identity, because it depends only on contents and platform. The exception is an ISO track that was listed as a game of its own while its GDI was ignored: it becomes part of the GDI's game, and its old entry shows as missing.
+
+The scan result counts what it left out by extension, up to 20 of them. Text after the last dot in a name can be anything, even part of a title, so only short plain extensions are kept and the rest are counted together. Users other than the administrator get the count alone. Common companions of games, such as details, covers, saves and notes, are not counted. In the inbox, an extension that belongs mostly to one system files a game there. One shared by several, such as PBP, CSO, CDI or RVZ, waits for the owner's choice.
