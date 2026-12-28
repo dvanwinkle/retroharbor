@@ -234,6 +234,7 @@ Everything from `description` to `rating` can be null. `cover` is 0 or 1; ask `/
 | --- | --- |
 | `installed` | The handheld confirmed it, even if a newer sync is waiting |
 | `queued` | It downloads at the next sync |
+| `skipped` | The handheld left it alone at its last finished sync. `reason` says why, as text to show. |
 | `waiting` | Not sent yet: sync the handheld |
 | `missing` | The library's file is gone |
 | `blocked` | The owner's play rules do not allow it |
@@ -319,12 +320,14 @@ There is no total: load the next page while `more` is true. `owned` names the sy
     "applied": 1,
     "report": "queued",
     "report_detail": "",
-    "online": 1
+    "online": 1,
+    "skipped": 0,
+    "kept": 0
   }
 ]
 ```
 
-`person` is the user it belongs to, or null for the administrator. `collection` is its own collection, where its games are chosen. `state` is `pending`, `approved` or `revoked`. `online` is 0 or 1, and `free` is in bytes. `person`, `seen`, `version` and `free` can be null. `report` is empty, `queued`, `downloading`, `deferred`, `applied` or `failed`, with the reason in `report_detail`. The handheld is up to date when `applied` equals `revision`.
+`person` is the user it belongs to, or null for the administrator. `collection` is its own collection, where its games are chosen. `state` is `pending`, `approved` or `revoked`. `online` is 0 or 1, and `free` is in bytes. `person`, `seen`, `version` and `free` can be null. `report` is empty, `queued`, `downloading`, `deferred`, `applied` or `failed`, with the reason in `report_detail`. The handheld is up to date when `applied` equals `revision` and `skipped` is 0. `skipped` counts games in its collection that it left alone at its last finished sync; the collection has the reasons. `kept` counts removed games that are still on it, because their files were changed or their system's folder is missing. It tries them again at the next sync, which `/sync` can start.
 
 Editing its collection queues a sync by itself. `/sync` and `/assign` return `{"revision": 2}` and queue one even if nothing changed. A handheld fetches it when it is next on, so say "queued", not "synced". Taking a game out of its collection makes the handheld remove that game, so confirm large changes first.
 

@@ -690,3 +690,80 @@ def test_upgrade_frees_handhelds_stuck_on_a_former_owners_rules(tmp_path):
         command.upgrade(config, "023")
         found = c.exec_driver_sql("select revision from policies order by person")
         assert found.scalars().all() == [10, 6, 8]
+
+
+def test_a_handheld_says_which_games_it_skipped_and_why(home):
+    c, folder, ids, *_ = home  # noqa: F811
+    kid = add_user(c, "Kid", "child")
+    add_device(c, folder, "kid1", kid)
+    add_device(c, folder, "kid2", kid)
+    token = "b" * 64
+    with data(folder) as db:
+        db.execute(
+            "update devices set token=? where id='kid1'",
+            (hashlib.sha256(token.encode()).hexdigest(),),
+        )
+    headers = {"Origin": URL, "X-Requested-With": "web"}
+    headers["Authorization"] = "Bearer " + token
+    agent = TestClient(c.app, base_url=URL, headers=headers)
+    k, _ = sign_in(c, "Kid")
+    edit = f"{API}/collections/{shelf_of(c, 'kid1')['id']}"
+
+    def report(status="applied", **skipped):
+        body = {"revision": revision(folder, "kid1"), "status": status}
+        if skipped:
+            body["skipped"] = [
+                {"game": ids.get(g, "f" * 64), "reason": r} for g, r in skipped.items()
+            ]
+        return agent.post(API + "/agent/report", json=body)
+
+    def states():
+        return {
+            g["title"]: (g["state"], g.get("reason", ""))
+            for g in c.get(edit).json()["contents"]
+        }
+
+    def player():
+        return {
+            g["title"]: g["status"] for g in k.get(API + "/player").json()["choices"]
+        }
+
+    def counts():
+        device = next(d for d in c.get(API + "/devices").json() if d["id"] == "kid1")
+        return device["skipped"], device["kept"]
+
+    assert c.post(edit, json={"add": [ids["Star"], ids["Moon"], ids["Fog"]]}).is_success
+    assert agent.get(API + "/agent/manifest").json()["skips"] is True
+    assert report("failed", Moon="folder").is_success
+    assert states()["Moon"] == ("queued", ""), "only a finished sync settles it"
+    assert report(Moon="../x").status_code == 422
+    assert report(Moon="folder", Fog="later", Unknown="space").is_success
+    now = states()
+    assert now["Star"] == ("installed", "")
+    assert now["Moon"] == ("skipped", "The handheld has no folder for this system.")
+    assert now["Fog"] == ("skipped", "The handheld could not install it.")
+    assert counts() == (2, 0), "a game it was never sent is ignored"
+    assert player() == {"Star": "ready", "Moon": "failed", "Fog": "failed"}
+
+    # The reasons stay while the next sync waits, then follow its report. An
+    # installed game changed on the handheld is not called installed.
+    assert c.post(edit, json={"add": [ids["Tide"]]}).is_success
+    assert states()["Moon"][0] == "skipped" and states()["Tide"][0] == "queued"
+    assert report(Star="changed").is_success
+    assert states()["Star"][0] == "skipped" and states()["Moon"][0] == "installed"
+    assert player()["Star"] == "failed" and player()["Moon"] == "ready"
+
+    # One that could not be removed is counted, and keeps the name it has there.
+    assert c.post(edit, json={"remove": [ids["Star"]]}).is_success
+    assert report(Star="changed").is_success
+    assert counts() == (0, 1) and "Star" not in states()
+    (folder / "Star.gb").rename(folder / "Star (USA).gb")
+    c.post(API + "/scan")
+    eventually(lambda: view(c)["job"]["state"] == "complete")
+    assert c.post(edit, json={"add": [ids["Star"]]}).is_success
+    assert "Star" in held(folder, "kid1")
+
+    # An older agent names none, and installs everything or fails.
+    assert report().is_success
+    assert counts() == (0, 0)
+    assert {s for s, _ in states().values()} == {"installed"}

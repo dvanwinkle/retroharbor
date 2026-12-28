@@ -42,10 +42,27 @@ class Rotate(BaseModel):
     token: str | None = Field(default=None, pattern="^[0-9a-f]{64}$")
 
 
+# Why a handheld left a game alone, by the code its agent reports.
+SKIPS = {
+    "folder": "The handheld has no folder for this system.",
+    "space": "Not enough room on the card.",
+    "changed": "Its files were changed on the handheld, so they were left alone.",
+    "deleted": "It was deleted on the handheld. To install it again, remove it here, let the handheld sync, then add it back.",
+    "occupied": "Something else is in its place on the handheld and was left alone.",
+}
+
+
+class Skip(BaseModel):
+    game: str = Field(pattern="^[a-f0-9]{64}$")
+    # Newer agents may have reasons this server does not know.
+    reason: str = Field(pattern="^[a-z]{1,20}$")
+
+
 class Report(BaseModel):
     revision: int = Field(gt=0, lt=2**63)
     status: Literal["downloading", "deferred", "applied", "failed"]
     detail: str = Field(default="", max_length=1000)
+    skipped: list[Skip] = Field(default_factory=list, max_length=5000)
 
 
 class Assignment(BaseModel):
@@ -199,8 +216,9 @@ def skipped(c: Connection, device: Any, games: list[str]) -> dict[str, str]:
     return {g: r for g, r in reasons.items() if g in games}
 
 
-def states(c: Connection, key: str) -> dict[str, str]:
-    """What became of each game in a handheld's collection."""
+def states(c: Connection, key: str) -> dict[str, dict[str, str]]:
+    """What became of each game in a handheld's collection. One the handheld
+    skipped keeps its reason until the next finished sync."""
     from .shelves import contents
 
     device = c.exec_driver_sql("select * from devices where id=?", (key,)).one()
@@ -211,12 +229,19 @@ def states(c: Connection, key: str) -> dict[str, str]:
             "select game,min(held) from desired where device=? group by game", (key,)
         ).all()
     )
-    return {
-        g: ("installed" if sent[g] else "queued")
-        if g in sent
-        else reasons.get(g, "waiting")
-        for g in games
-    }
+    left: dict[str, str] = dict(
+        c.exec_driver_sql("select game,reason from skips where device=?", (key,)).all()
+    )
+
+    def state(game: str) -> dict[str, str]:
+        if game not in sent:
+            return {"state": reasons.get(game, "waiting")}
+        if game in left:
+            why = SKIPS.get(left[game], "The handheld could not install it.")
+            return {"state": "skipped", "reason": why}
+        return {"state": "installed" if sent[game] else "queued"}
+
+    return {g: state(g) for g in games}
 
 
 def snapshot(c: Connection, key: str) -> set[tuple[Any, ...]]:
@@ -334,7 +359,9 @@ def register(
             return [
                 dict(row._mapping)
                 for row in c.exec_driver_sql(
-                    "select id,person,name,state,collection,seen,version,free,revision,applied,report,report_detail,coalesce(seen>unixepoch()-90,0) online from devices where :admin or (person=:person and state='approved') order by name",
+                    "select id,person,name,state,collection,seen,version,free,revision,applied,report,report_detail,coalesce(seen>unixepoch()-90,0) online,"
+                    "(select count(*) from skips s where s.device=devices.id and s.game in (select game from desired where device=devices.id)) skipped,"
+                    "(select count(*) from skips s where s.device=devices.id and s.game not in (select game from desired where device=devices.id)) kept from devices where :admin or (person=:person and state='approved') order by name",
                     {"admin": who.admin, "person": who.person},
                 )
             ]
@@ -526,6 +553,8 @@ def register(
             return JSONResponse(
                 {
                     "revision": d.revision,
+                    # Reports may name skipped games instead of failing.
+                    "skips": True,
                     "files": files,
                     "assets": [
                         dict(r._mapping)
@@ -578,11 +607,21 @@ def register(
                     ),
                 )
                 if form.status == "applied":
+                    c.exec_driver_sql("delete from skips where device=?", (d.id,))
+                    for skip in form.skipped:
+                        # Only games this handheld was sent.
+                        c.exec_driver_sql(
+                            "insert or replace into skips select device,game,? from sent where device=? and game=? limit 1",
+                            (skip.reason, d.id, skip.game),
+                        )
+                    # A skipped game keeps what was known about it, and its
+                    # names if it could not be removed.
                     c.exec_driver_sql(
-                        "update desired set held=1 where device=?", (d.id,)
+                        "update desired set held=1 where device=:id and game not in (select game from skips where device=:id)",
+                        {"id": d.id},
                     )
                     c.exec_driver_sql(
-                        "delete from sent where device=:id and game not in (select game from desired where device=:id)",
+                        "delete from sent where device=:id and game not in (select game from desired where device=:id union select game from skips where device=:id)",
                         {"id": d.id},
                     )
             return {"ok": True}

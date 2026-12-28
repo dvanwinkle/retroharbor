@@ -325,8 +325,8 @@ def register(
                 "choices": rows(
                     c,
                     """select o.id,o.game,o.title,case when r.status='approved' then
-    case when exists(select 1 from desired d join devices v on v.id=d.device where v.person=e.person and v.state='approved' and d.game=o.game and v.applied=v.revision) then 'ready'
-    when exists(select 1 from desired d join devices v on v.id=d.device where v.person=e.person and v.state='approved' and d.game=o.game and v.report='failed') then 'failed'
+    case when exists(select 1 from desired d join devices v on v.id=d.device where v.person=e.person and v.state='approved' and d.game=o.game and v.applied=v.revision and not exists(select 1 from skips s where s.device=d.device and s.game=d.game)) then 'ready'
+    when exists(select 1 from desired d join devices v on v.id=d.device where v.person=e.person and v.state='approved' and d.game=o.game and (v.report='failed' or exists(select 1 from skips s where s.device=d.device and s.game=d.game))) then 'failed'
     when exists(select 1 from desired d join devices v on v.id=d.device where v.person=e.person and v.state='approved' and d.game=o.game) then 'deploying'
     when exists(select 1 from files where game=o.game and present) then 'available' else 'waiting' end
     else coalesce(r.status,'eligible') end status,

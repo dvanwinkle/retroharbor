@@ -197,10 +197,10 @@ def register(members: APIRouter, db: Engine) -> None:
                     "cover": g.cover,
                     "own": bool(g.own),
                     "from": json.loads(g.sources),
-                    **({"state": states.get(g.id, "")} if row.device else {}),
+                    **(states.get(g.id, {"state": ""}) if row.device else {}),
                     **(
                         {"request": asked.get(g.id)}
-                        if states.get(g.id) == "approval"
+                        if states.get(g.id, {}).get("state") == "approval"
                         else {}
                     ),
                 }
